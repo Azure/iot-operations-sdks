@@ -147,7 +147,7 @@ would require gap detection plus retransmission, which is a much bigger protocol
 | Wire marker | One `__stream` user property, three tagged forms: `d` data, `c` control, `s` status |
 | End of a stream | Standalone **`last`** control message (`c:<idx>:last`) |
 | Completion | Exchange completes only when **both** streams have closed |
-| Timeout | Single **exchange budget**, local timers on both sides, remaining value on every request |
+| Timeout | Single **exchange budget**, local timers on both sides, remaining value on every request; opt-in **liveness** (heartbeats, 3× silence window) detects a dead peer separately |
 | Cancellation | `Canceled` status, `__stat` `499` — one message both initiates and confirms |
 | Errors | Protocol violations end the exchange; a producer's stream failure ends it with a `Failed` status (ADR 21 headers for application errors) |
 | Flow control | Producer takes its next entry only after the broker accepts the previous one; bounded consumer buffer — full ends the exchange with `Overflow` (`429`) |
@@ -360,13 +360,14 @@ Every streaming PUBLISH carries exactly one `__stream` value, in one of three **
 ```txt
 <property_value> ::= <stream_entity_metadata> | <stream_control_metadata> | <stream_status_metadata>
 
-<stream_entity_metadata>  ::= "d" ":" <message_index> [ ":" <timeout_length> ]
-<stream_control_metadata> ::= "c" ":" <message_index> ":" <control_command_word> [ ":" <timeout_length> ]
-<stream_status_metadata>  ::= "s" ":" <message_index> [ ":" <timeout_length> ]
+<stream_entity_metadata>  ::= "d" ":" <message_index> [ ":" <timeout_length> [ ":" <liveness_interval> ] ]
+<stream_control_metadata> ::= "c" ":" <message_index> ":" <control_command_word> [ ":" <timeout_length> [ ":" <liveness_interval> ] ]
+<stream_status_metadata>  ::= "s" ":" <message_index> [ ":" <timeout_length> [ ":" <liveness_interval> ] ]
 
 <message_index>         ::= <uint>
 <timeout_length>        ::= <uint>
-<control_command_word>  ::= "last"
+<liveness_interval>     ::= <uint>
+<control_command_word>  ::= "last" | "alive"
 ```
 
 Because the form is **tagged**, a message only ever carries the fields that apply to it —
@@ -383,12 +384,13 @@ which forced every reader to know which slots were meaningful for which message 
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `message_index` | uint | **d / c**: position in the **producer's** stream — data and control share one counter. **s**: index of the **received** message the status is about (the *peer's* counter). |
-| `control_command_word` | `last` | **c** only — the standalone final message that closes the producer's stream. No payload, no app user properties. |
+| `message_index` | uint | **d**: position in the **producer's** stream — each data message takes the next index. **c**: entries sent so far — takes no index. **s**: index of the **received** message the status is about (the *peer's* counter). |
+| `control_command_word` | `last`, `alive` | **c** only — `last` closes the producer's stream; `alive` is a liveness heartbeat. No payload, no app user properties. |
 | `timeout_length` | uint | Invoker's **remaining exchange budget in seconds**. **Request direction only**; omitted executor → invoker. |
+| `liveness_interval` | uint | Invoker's **liveness interval in seconds**, after the timeout. **Request direction only**, present only when liveness is on. |
 
 Companion property on status messages: `__stat` (`499` = `Canceled`, `500` = `Failed`, `429` = `Overflow`,
-`412` = `Incomplete`,
+`412` = `Incomplete`, `408` = `Unresponsive`,
 or a `400`/`505` protocol error), plus optional human-readable `__stMsg`.
 
 <!--
@@ -405,12 +407,13 @@ d and c count my own stream, s points at your message.
 | Value | Meaning |
 | --- | --- |
 | `d:0:10` | data entry 0; 10 s of exchange budget left |
-| `c:4:last:6` | request stream's final message at index 4; budget down to 6 s |
+| `c:4:last:6` | request stream's final message, after entries 0–3; budget down to 6 s |
 | `s:1:10` | status about the **received response 1** — `__stat` carries the code |
 | `s:0:10` + `__stat=499` | cancel the whole exchange (index 0 is meaningless here) |
+| `d:0:7200:10` / `c:1:alive:7189:10` | with liveness: 2-hour budget, 10 s interval; a heartbeat after 10 s quiet |
 
-**Response direction** (executor → invoker) — identical forms, timeout omitted:
-`d:0` · `c:7:last` · `s:3` · `s:0`
+**Response direction** (executor → invoker) — identical forms, timeout and liveness omitted:
+`d:0` · `c:7:last` · `c:7:alive` · `s:3` · `s:0`
 
 <!--
 Walk one request-direction and one response-direction value out loud, character by
@@ -450,8 +453,8 @@ Cheap slide, but it closes off a question that came up in every previous review.
   and it never resets. Configurable default; positive, finite, rounded up to whole seconds
 - Both sides run **local** countdowns: invoker from sending request 0, executor from the first
   request-direction message it receives, using that message's remaining budget
-- On expiry a side reports the timeout to its own app and stops — **no timeout status is ever sent**;
-  the peer reaches its own timeout independently
+- On expiry a side reports the timeout to its own app and stops — **no timeout status is sent** for
+  the budget; the peer reaches its own timeout independently
 - Every request-direction message repeats the **remaining** budget, so a replacement executor
   inherits the true time left
 
@@ -460,9 +463,31 @@ finite — a message can never outlive its exchange, and a missing or zero expir
 The receiver reuses it as the de-dup cache lifetime.
 
 <!--
-Rejected alternative worth naming: an idle timeout with heartbeats. It supports unbounded
-streams but adds heartbeat traffic and a second, clashing timeout semantic. Deferred until
-a customer actually needs an unbounded stream — flag it as an open discussion item.
+The budget caps how long an exchange may run. On its own it is also the only way a dead peer is noticed,
+so a 2-hour backfill would hang 2 hours after its executor dies — that is what liveness (next slide) fixes.
+-->
+
+---
+
+## Liveness: run long, detect failure fast
+
+- **Two settings, two jobs:** the exchange budget caps how long the exchange may run; the opt-in
+  **liveness interval `L`** caps how long a dead or stuck peer goes unnoticed
+- The invoker sets `L` per exchange; it rides after the timeout on every request-direction message
+- **Heartbeat:** `c:<next index>:alive` after `L` with nothing else sent — takes no index, never surfaced,
+  expiry `L`. Busy streams send none. Continues after own `last` and while `Canceling`
+- **Detection:** a 3×`L` timer, restarted by any message from the peer → liveness timeout + best-effort
+  **`Unresponsive`** (`s:0`, `__stat=408`); only one side noticed, so it is announced
+- **Signal source:** automatic (SDK timer — process is alive), or, executor only, **reported progress**
+  (heartbeats only while the app reports progress — catches a hung handler). Executor default,
+  per-exchange override
+
+<!--
+History: an idle timeout + SDK heartbeat replaced the budget for two days in July and was set aside
+(complexity, no customer case, and an SDK heartbeat masks a hung handler). Alex's backfill case brought it
+back in a different shape: alongside the budget rather than instead of it, opt-in, and with an app-level
+progress mode that answers the hung-handler objection. Bonus: a crashed executor that already acked the
+single request (takeover gap) is detected in 3×L instead of at the budget.
 -->
 
 ---
@@ -604,7 +629,8 @@ discussion rather than discovered later.
 var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(
     requests,                       // IAsyncEnumerable<StreamingExtendedRequest<TReq>>
     streamMetadata,                 // RequestStreamMetadata
-    exchangeTimeout: TimeSpan.FromSeconds(30));
+    exchangeTimeout: TimeSpan.FromHours(2),
+    livenessInterval: TimeSpan.FromSeconds(10));   // optional: dead executor detected within ~30 s
 
 await foreach (var r in responses.Entries) { /* r.Payload, r.Metadata.Index, .Timestamp */ }
 await exchange.Completion;          // faults or cancels on any non-graceful terminal
@@ -612,6 +638,7 @@ await exchange.Completion;          // faults or cancels on any non-graceful ter
 // Executor: request stream in, response stream out.
 executor.OnStreamingCommandReceived = (requests, requestMeta, exchange) => (responses, responseMeta);
 executor.AutomaticallyAcknowledgeRequests = true;   // false -> ack each entry yourself
+executor.DefaultLivenessMode = LivenessMode.ReportedProgress;   // handler calls exchange.ReportProgress()
 invoker.StreamBufferLimit = 1000;                    // full buffer ends the exchange with Overflow
 ```
 
@@ -638,8 +665,8 @@ Decisions I want from this room:
    (ADR 34)
 4. **Application errors** — reopened: a terminal `Failed` status with ADR 21 headers, now that the
    streaming-responses scenarios require failures to surface as stream errors
-5. **Timeout model** — total exchange budget now; idle + heartbeat deferred. Does anyone have a
-   customer scenario that needs an unbounded stream?
+5. **Timeout model** — total exchange budget, plus opt-in liveness (heartbeats, 3× window,
+   `Unresponsive` `408`) so long exchanges still detect a dead peer quickly
 6. **Flow control** — producer paced by broker acceptance, bounded consumer buffer with `Overflow`
    (`429`), consumer-set pace via the request stream; no credit signal
 
@@ -682,11 +709,12 @@ a crash. The invoker cannot resume a response stream after a crash, so it would 
 **"Does `last` mean the exchange is over?"** No — it closes **one** stream. Control still flows; the
 exchange ends only when both close, or on cancel / failure / overflow / incomplete / timeout / protocol violation.
 
-**"What if the peer never sends `last`?"** The exchange timeout is the backstop; each side terminates
-locally without needing the peer.
+**"What if the peer never sends `last`?"** With liveness on, its silence ends the exchange within 3×`L`;
+otherwise the exchange timeout is the backstop. Each side terminates locally without needing the peer.
 
-**"Can we add idle timeout later?"** Possible, but two timeout semantics would clash. Better to decide
-now if there is a real unbounded-stream scenario.
+**"Don't two timers clash?"** Not when they have separate jobs: the budget limits how long the exchange
+may run, liveness limits how long failure goes unnoticed. Whichever fires first ends the exchange and
+says which one it was.
 
 **"Why not slow the producer by holding acks?"** MQTT acks go out in order per connection, so holding
 one for a slow stream stalls every other stream on that client. Acks are not a pacing mechanism.
@@ -699,11 +727,11 @@ one for a slow stream stalls every other stream on that client. Acks are not a p
 | --- | --- |
 | Executor decides per-invocation whether to stream | Forces the streaming API on every caller; awkward for the 1:1 case |
 | Same protocol as unary RPC | Unrepresentable states, optional-handler problem, cache mismatch |
-| Idle timeout kept alive by heartbeats | Heartbeat traffic + per-message resets + extra failure modes; revisit only for a real unbounded stream |
+| Idle timeout kept alive by SDK heartbeats, **instead of** a budget | No cap on duration, and an SDK heartbeat masks a hung handler — liveness keeps the budget and adds a progress mode |
 | Account for broker-side time so both sides expire together | Extra metadata for an uncommon case |
 | gRPC-style "time from final request to final response" | Assumes a live connection; blind to a crashed peer |
 | First message's expiry interval = exchange timeout | Misuses message expiry; risks long broker retention |
-| Send a terminal status on local timeout | Needs its own delivery budget; may arrive after the peer is already terminal |
+| Send a terminal status when the budget expires | Needs its own delivery budget; may arrive after the peer is already terminal (a liveness timeout *is* announced) |
 
 ---
 

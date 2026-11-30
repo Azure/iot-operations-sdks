@@ -1,6 +1,6 @@
 # ADR 25: Scenario Coverage
 
-A reading guide: for each item in the PM paper *Streaming Responses in the AIO SDK*, the sections of [ADR 25](./0025-rpc-streaming.md) that address it. **Partly** marks an item covered with a stated limit.
+A reading guide: for each item in the PM paper *Streaming Responses in the AIO SDK*, the sections of [ADR 25](./0025-rpc-streaming.md) that address it.
 
 All four scenarios are one request answered by a stream of responses; in ADR 25 terms, a request stream of one entry followed by `last`. When the consumer may be slower than the producer, the same scenarios use batch pull instead: the request stream stays open and each request entry asks for the next batch (see back-pressure below).
 
@@ -9,7 +9,7 @@ All four scenarios are one request answered by a stream of responses; in ADR 25 
 | Paper item | Read | How |
 | ---- | ---- | ---- |
 | Bespoke chunk identifiers, completion markers, correlation | [`__stream`](./0025-rpc-streaming.md#streaming-user-property), [completion](./0025-rpc-streaming.md#exchange-completion), [routing](./0025-rpc-streaming.md#topics-and-routing) | The protocol owns the entry index, `last`, and the correlation GUID |
-| Requests over 10 minutes (**Partly**) | [Timeout](./0025-rpc-streaming.md#timeout-support), [alternatives](./0025-rpc-streaming.md#alternative-timeout-designs-considered) | One total exchange budget set by the caller; a crashed peer is noticed only when it runs out; an inactivity timeout is set aside |
+| Requests over 10 minutes | [Timeout](./0025-rpc-streaming.md#timeout-support), [liveness](./0025-rpc-streaming.md#liveness) | The caller sets a total exchange budget as long as it needs, and, separately, an opt-in liveness interval: heartbeats during quiet periods, so a crashed or stuck peer is detected within 3 intervals instead of at the end of the budget. A long history read can report progress per page to keep its heartbeats going |
 | `await foreach (var item in client.ExecuteStreamingAsync(request))` | [Invoker](./0025-rpc-streaming.md#invoker-behavior), [errors](./0025-rpc-streaming.md#reporting-errors-to-the-application) | SDK shortcut: one request in, a plain async sequence out; terminal errors are raised from the loop |
 
 ## Representative scenarios

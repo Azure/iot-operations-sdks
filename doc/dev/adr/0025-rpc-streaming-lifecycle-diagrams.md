@@ -33,7 +33,7 @@ stateDiagram-v2
     Active --> Canceled: receive Canceled, answer it
     Canceling --> Canceled: receive peer's Canceled,<br/>or exchange timeout
     Canceling --> Failed: Failed, Overflow, or<br/>protocol error status received
-    Active --> TimedOut: exchange timeout
+    Active --> TimedOut: exchange timeout,<br/>or liveness timeout (sends Unresponsive 408)
     Active --> Failed: local failure, Failed status received,<br/>or protocol violation
 
     Completed --> [*]
@@ -143,7 +143,8 @@ sequenceDiagram
 ## 4. Exchange Timeout
 
 The exchange timeout is a single overall budget for the whole exchange, not an inactivity timer — it
-does **not** reset on activity. The invoker starts its countdown when it sends its first request; the
+does **not** reset on activity. The optional liveness timer, which does reset on every message from the
+peer, is separate (see §11). The invoker starts its countdown when it sends its first request; the
 executor starts when it receives its first request-direction message, from that message's remaining
 budget. Each request-direction message carries the invoker's
 **remaining** budget in `__stream` (`d:0:T`, `c:…:T`, `s:…:T`), so a replacement executor can resume
@@ -367,8 +368,9 @@ crashed peer sends nothing, so its peer reaches its own timeout.
 This classifier assumes correlation lookup has found an active exchange or a retained
 terminal tombstone. Initial request validation is outside this diagram. Data is de-duplicated
 before any other rule, so a redelivery never counts as a sequencing break. A timeout is never
-received as a packet — it is a local event (see §4) — so it does not appear here. A side that is
-`Canceling` is not terminal: it still delivers data and processes `last`.
+received as a packet — it is a local event (see §4 and §11) — so it does not appear here. A side that is
+`Canceling` is not terminal: it still delivers data and processes `last`. With liveness on, every packet
+that reaches the exchange also restarts the liveness timer.
 
 ```mermaid
 flowchart TD
@@ -379,6 +381,9 @@ flowchart TD
     RC -- "Yes" --> RA["Re-send Canceled"]
     RC -- "No" --> AI["Acknowledge and ignore"]
     T -- "No" --> TAG{"__stream tag"}
+    TAG -- "c : alive" --> SA{"Strict completeness on and index<br/>or producer not the expected one?"}
+    SA -- "Yes" --> IN
+    SA -- "No" --> AL["Liveness timer restarted<br/>nothing surfaced to the app"]
     TAG -- "c : last" --> SL{"Strict completeness on<br/>and index not the expected one?"}
     SL -- "Yes" --> IN["Send Incomplete 412 about this message<br/>report incomplete stream to the app, enter Failed"]
     SL -- "No" --> HC["Ignore if already closed<br/>else close this data stream"]
@@ -392,6 +397,7 @@ flowchart TD
     ST -- "Failed 500" --> FA["Report the stream error to the app<br/>stop production, enter Failed"]
     ST -- "Overflow 429" --> OR["Report the peer's overflow to the app<br/>stop production, enter Failed"]
     ST -- "Incomplete 412" --> IR["Report the peer's incomplete-stream error<br/>to the app, stop production, enter Failed"]
+    ST -- "Unresponsive 408" --> UR["Report the peer's liveness timeout<br/>to the app, stop production, enter TimedOut"]
     ST -- "400 or 505" --> PE["Protocol error<br/>surface to app, end the exchange"]
     TAG -- "d data" --> D["Deduplicate by correlation, index, and timestamp"]
     D --> SD{"Strict completeness on and index<br/>or producer not the expected one?"}
@@ -405,6 +411,7 @@ flowchart TD
     OR --> TS
     IN --> TS
     IR --> TS
+    UR --> TS
     OV --> TS
     CO --> TS
     PE --> TS
@@ -413,38 +420,81 @@ flowchart TD
 ## 10. `__stream` Property Anatomy
 
 Every streaming PUBLISH carries a `__stream` user property whose value takes one of **three tagged
-forms**, chosen by a leading tag: **data** (`d`) for a stream entry, **control** (`c`) whose only
-command word is `last`, and **status** (`s`) for an outcome — either an error about a received message
-or cancellation of the whole exchange — with the details in the companion `__stat`. Because the form is
-tagged, a value only ever carries the fields that apply to it. Data and control messages share a single
-per-producer index counter; a status message's index instead names the **received** (peer's) message it
-reports on, and is `0` and meaningless for cancellation, which is exchange-scoped. The optional trailing
-timeout — the invoker's remaining exchange budget in whole seconds — appears **only on request-direction
-messages** (invoker → executor) and is omitted on the response direction, since the invoker sets it and
-cannot be recovered mid-stream. See [the ADR](0025-rpc-streaming.md#streaming-user-property) for the
-authoritative grammar.
+forms**, chosen by a leading tag: **data** (`d`) for a stream entry, **control** (`c`) whose command word
+is `last` or the liveness heartbeat `alive`, and **status** (`s`) for an outcome — an error about a
+received message, a failure, a liveness timeout, or cancellation of the whole exchange — with the
+details in the companion `__stat`. Because the form is tagged, a value only ever carries the fields that
+apply to it. Each data message takes the next index in the producer's stream; a control message takes
+none and carries the number of entries sent so far. A status message's index instead names the
+**received** (peer's) message it reports on, and is `0` and meaningless for outcomes about the whole
+exchange. The optional trailing timeout — the invoker's remaining exchange budget in whole seconds — and,
+after it, the optional liveness interval appear **only on request-direction messages** (invoker →
+executor) and are omitted on the response direction, since the invoker sets them. See
+[the ADR](0025-rpc-streaming.md#streaming-user-property) for the authoritative grammar.
 
 ```mermaid
 flowchart TD
     V["__stream value"] --> TAG{"leading tag"}
 
-    TAG -->|d| D["Data form<br/>d : index [ : timeout ]"]
-    TAG -->|c| C["Control form<br/>c : index : last [ : timeout ]"]
-    TAG -->|s| S["Status form<br/>s : index [ : timeout ]"]
+    TAG -->|d| D["Data form<br/>d : index [ : timeout [ : liveness ] ]"]
+    TAG -->|c| C["Control form<br/>c : index : last or alive [ : timeout [ : liveness ] ]"]
+    TAG -->|s| S["Status form<br/>s : index [ : timeout [ : liveness ] ]"]
 
-    D --> DN["index = position in the producer stream<br/>data and control share one counter"]
-    C --> CN["index = position in the producer stream, same counter<br/>last is the only command word"]
-    S --> SN["index = the received peer message this reports on<br/>0 and meaningless for exchange cancellation<br/>outcome details carried in __stat"]
+    D --> DN["index = position in the producer stream<br/>each data message takes the next index"]
+    C --> CN["index = entries sent so far, takes no index<br/>last closes the stream, alive is a heartbeat"]
+    S --> SN["index = the received peer message this reports on<br/>0 and meaningless for whole-exchange outcomes<br/>outcome details carried in __stat"]
 
-    DN --> TN["optional timeout = exchange time remaining in seconds<br/>present on request-direction messages only, invoker to executor<br/>omitted on response-direction messages, executor to invoker"]
+    DN --> TN["optional timeout = exchange time remaining in seconds<br/>optional liveness = heartbeat interval in seconds<br/>present on request-direction messages only, invoker to executor<br/>omitted on response-direction messages, executor to invoker"]
     CN --> TN
     SN --> TN
 ```
 
 Concrete values — **request direction** (invoker → executor), timeout `T` present: `d:0:T` (data entry
-0), `c:2:last:T` (the request stream's final message at producer index 2), `s:1:T` (an error status
-about received response 1), `s:0:T` with `__stat` `499` (cancel the exchange). **Response direction**
-(executor → invoker), timeout omitted: `d:0`, `c:7:last`, `s:3`, `s:0`.
+0), `c:2:last:T` (the request stream's final message after entries 0 and 1), `s:1:T` (an error status
+about received response 1), `s:0:T` with `__stat` `499` (cancel the exchange); with liveness interval
+`L`: `d:0:T:L`, `c:1:alive:T:L`. **Response direction** (executor → invoker), timeout and liveness
+omitted: `d:0`, `c:7:last`, `c:7:alive`, `s:3`, `s:0`.
+
+## 11. Liveness
+
+The optional liveness interval `L` separates *how long an exchange may run* (the exchange timeout, §4)
+from *how quickly a dead or unresponsive peer is noticed*. Each side sends an `alive` heartbeat after `L`
+without sending anything else, and ends the exchange after 3×`L` without hearing from the peer, with a
+best-effort `Unresponsive` (`408`) status. The trace shows a backfill with a 2-hour budget and `L` = 10 s
+whose executor crashes mid-stream.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant IA as Invoker app
+    participant IS as Invoker SDK
+    participant B as MQTT broker
+    participant ES as Executor SDK
+    participant EA as Executor app
+
+    IS->>B: request[0]<br/>__stream=d:0:7200:10, $partition=P
+    IS->>B: last request<br/>__stream=c:1:last:7199:10
+    B->>ES: request[0], last request
+    ES->>EA: Deliver request[0]
+    EA-->>ES: yield record[0..41]
+    ES->>B: response[0..41]<br/>__stream=d:0 .. d:41
+    B->>IS: response[0..41]
+    IS-->>IA: deliver records 0-41
+    Note over EA: Waiting on the historian,<br/>reports progress on each empty page
+    ES->>B: heartbeat<br/>__stream=c:42:alive
+    B->>IS: heartbeat - liveness timer restarted
+    IS->>B: heartbeat<br/>__stream=c:1:alive:7189:10
+    B->>ES: heartbeat - liveness timer restarted
+    Note over ES,EA: Executor crashes
+    Note over IS: 30 s with nothing from the executor
+    IS->>B: Unresponsive<br/>__stream=s:0:7135:10, __stat=408
+    IS-->>IA: response stream ends with a liveness timeout - exchange TimedOut
+    Note over IS,ES: Without liveness the invoker would wait<br/>for the rest of its 2-hour budget
+```
+
+In reported-progress mode, a hung handler that stops reporting progress has the same effect as a crash:
+its heartbeats stop and the invoker times out. A peer that is alive but stuck receives `Unresponsive`,
+stops producing, and reports the liveness timeout to its application.
 
 ## Coverage
 
@@ -458,5 +508,6 @@ about received response 1), `s:0:T` with `__stat` `499` (cancel the exchange). *
 | Executor cancellation | Cancellation after stream-close, invoker's answering `Canceled` on the command topic |
 | Protocol error | Terminal status about a violating message, ends the exchange for both sides |
 | Stream failure | `Failed` (`500`) status for an application error (ADR 21 headers) or an execution failure; entries before it still delivered; not answered |
-| Packet classification | `__stream` tag routing, terminal precedence, late packets, `Canceling` answer vs. re-answer, strict completeness checks and `Incomplete` (`412`), bounded consumer buffer and `Overflow` (`429`) |
-| `__stream` anatomy | The three tagged value forms, shared data/control index counter, `last` as the only control word, status `__stat`, request-direction-only timeout |
+| Packet classification | `__stream` tag routing, terminal precedence, late packets, `Canceling` answer vs. re-answer, `alive` heartbeats, strict completeness checks and `Incomplete` (`412`), `Unresponsive` (`408`), bounded consumer buffer and `Overflow` (`429`) |
+| `__stream` anatomy | The three tagged value forms, data messages take indexes and control messages carry the count, `last` and `alive` control words, status `__stat`, request-direction-only timeout and liveness interval |
+| Liveness | Liveness interval separate from the exchange timeout, `alive` heartbeats, 3× silence window, best-effort `Unresponsive` (`408`), dead executor detected in seconds |

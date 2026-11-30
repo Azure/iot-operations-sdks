@@ -129,13 +129,15 @@ message only ever carries the fields that apply to it:
 
 | Form | Shape | Meaning |
 | --- | --- | --- |
-| Data | `d:<index>[:<timeout>]` | One stream entry at that index. |
-| Control | `c:<index>:last[:<timeout>]` | The producer's stream ends here (shares the data index counter). |
-| Status | `s:<index>[:<timeout>]` | An outcome, detailed in `__stat` — a protocol error about the received message at that index, or `499` to cancel the exchange (index then meaningless). |
+| Data | `d:<index>[:<timeout>[:<liveness>]]` | One stream entry; each takes the next index. |
+| Control | `c:<index>:last` or `c:<index>:alive`, `[:<timeout>[:<liveness>]]` | `last`: the producer's stream ends here. `alive`: a liveness heartbeat. Takes no index; `<index>` is the number of entries sent so far. |
+| Status | `s:<index>[:<timeout>[:<liveness>]]` | An outcome, detailed in `__stat` — an error about the received message at that index, or an outcome for the whole exchange (index then meaningless) such as `499` to cancel it. |
 
 The trailing `<timeout>` is the invoker's **remaining** exchange budget in seconds. It rides on
 request-direction messages only, and is a live countdown — that is what lets a replacement executor
-pick up an exchange mid-stream.
+pick up an exchange mid-stream. The optional `<liveness>` after it is the invoker's liveness interval:
+when present, each side sends `alive` after that many seconds without other traffic and gives up on a
+peer that is silent for three intervals.
 
 ## 2. Protocol state machine
 
@@ -173,7 +175,7 @@ stateDiagram-v2
     Active --> Canceling: I send Canceled 499
     Active --> Canceled: peer's Canceled 499<br/>received and answered
     Canceling --> Canceled: peer's answer arrives,<br/>or exchange budget elapsed
-    Active --> TimedOut: exchange budget elapsed
+    Active --> TimedOut: exchange budget elapsed,<br/>or peer silent for 3 liveness intervals
     Active --> Failed: protocol violation,<br/>stream failure, or local fault
 
     note right of Canceling
@@ -199,7 +201,7 @@ stateDiagram-v2
 | --- | --- | --- |
 | `Completed` | Both producers sent `last`. | Its own `last` messages. |
 | `Canceled` | The peer's `Canceled` (`499`) status arrived. The receiver answers it and ends at once; the sender waits in `Canceling`, still delivering in-flight entries, until that answer arrives or its budget elapses. | The same `Canceled` message — it both initiates and confirms. |
-| `TimedOut` | This side's exchange budget elapsed before completion. | Nothing. Timeout is purely local, and the peer times out independently. |
+| `TimedOut` | This side's exchange budget elapsed before completion, or — with liveness on — nothing arrived from the peer for three liveness intervals. | Exchange budget: nothing — the peer times out independently. Liveness: a best-effort `Unresponsive` (`408`) status, since only this side noticed the silence. |
 | `Failed` | A producer's stream failed (an application error or an execution failure), a consumer's buffer overflowed, a consumer's strict completeness check failed, a correlation-matched message broke the wire contract, or the local side faulted. | A `Failed` (`500`) status — carrying ADR 21's `AppErrCode` for an application error — an `Overflow` (`429`) status about the entry that did not fit, an `Incomplete` (`412`) status about the message that failed the check, or, for a protocol violation, a `400`/`505` status about the offending message. |
 
 ## 3. Protocol workflow
@@ -288,11 +290,17 @@ sequenceDiagram
         B->>ES: Incomplete
         ES->>EA: exchange ended - peer reports an incomplete stream
         Note over IS,ES: Off unless required - without it the consumer would get 0-2 and 4<br/>and could only notice the gap from the indexes
-    else Timeout - the exchange budget elapses
+    else Timeout - the exchange budget elapses, or the peer goes silent
         Note over ES,EA: Executor stalls or crashes
-        Note over IS: Budget T elapses before both streams close
-        IS-->>IA: exchange TimedOut
-        Note over IS,ES: Purely local - no timeout message is ever sent,<br/>the peer reaches its own timeout independently
+        alt Liveness on - interval L
+            Note over IS: No alive or other message for 3 x L
+            IS->>B: Unresponsive<br/>__stream=s:0:T:L, __stat=408
+            IS-->>IA: exchange TimedOut - liveness
+        else Liveness off
+            Note over IS: Budget T elapses before both streams close
+            IS-->>IA: exchange TimedOut
+            Note over IS,ES: Purely local - no timeout message is ever sent,<br/>the peer reaches its own timeout independently
+        end
     else Protocol violation - a malformed in-exchange message
         IS->>B: request[2]<br/>__stream=d:2:T, payload cannot be deserialized
         B->>ES: request[2]
@@ -309,8 +317,8 @@ Reading notes for section **A**: the invocation returns as soon as the mandatory
 published — not when the request stream ends. Otherwise a full-duplex application deadlocks, because
 request *n+1* may depend on response *n*, which the app cannot read until the call returns.
 
-Reading notes for section **C**: only *cancellation*, *failure*, *overflow*, *incomplete* and *protocol violation* put
-anything on the wire to end the exchange. Graceful completion is just both `last` messages having arrived, and timeout
+Reading notes for section **C**: only *cancellation*, *failure*, *overflow*, *incomplete*, *protocol violation* and a *liveness timeout* put
+anything on the wire to end the exchange. Graceful completion is just both `last` messages having arrived, and the exchange-budget timeout
 is never announced at all. A **failure** is a producer ending its own stream with an error — an application
 error with a code (ADR 21's `AppErrCode`), or an execution failure such as a throwing handler. A **protocol
 violation** means a correlation-matched message broke the wire contract — an undeserializable payload, a

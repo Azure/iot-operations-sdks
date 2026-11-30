@@ -13,6 +13,7 @@ Users have expressed a desire to allow more than one request and/or more than on
  - All entries in a given stream MUST be deserializable as the same type by the consumer; the payload shape MUST NOT change mid-stream.
  - When exposed to the user, each request and response MUST include the index of its position within the stream.
  - The protocol MUST support multiple independent streaming commands simultaneously.
+ - How long an exchange may run and how quickly a dead or unresponsive peer is detected MUST be configurable separately, so a long-running exchange does not delay failure detection (see [liveness](#liveness)).
  - An operation whose result the caller treats as the complete set — for example a historian backfill — MUST declare **complete delivery** on its command. For such a command the SDK MUST apply [strict completeness](#strict-completeness) to every exchange, on both sides, and MUST NOT allow it to be turned off for a call. Other commands MAY remain permissive, which is the default.
  - The SDK MUST NOT buffer stream entries without bound on either side: a producer is paced by the broker, and a consumer's buffer is limited (see [flow control](#flow-control)).
  - The invoker and the executor MUST each be able to cancel the exchange — both streams together — at any time.
@@ -95,30 +96,33 @@ To convey streaming context, each message carries a `__stream` MQTT user propert
 
 ```txt
 <property_value> ::= <stream_entity_metadata> | <stream_control_metadata> | <stream_status_metadata>
-<stream_entity_metadata>  ::= "d" ":" <message_index> [ ":" <timeout_length> ]
-<stream_control_metadata> ::= "c" ":" <message_index> ":" <control_command_word> [ ":" <timeout_length> ]
-<stream_status_metadata>  ::= "s" ":" <message_index> [ ":" <timeout_length> ]
+<stream_entity_metadata>  ::= "d" ":" <message_index> [ ":" <timeout_length> [ ":" <liveness_interval> ] ]
+<stream_control_metadata> ::= "c" ":" <message_index> ":" <control_command_word> [ ":" <timeout_length> [ ":" <liveness_interval> ] ]
+<stream_status_metadata>  ::= "s" ":" <message_index> [ ":" <timeout_length> [ ":" <liveness_interval> ] ]
 <message_index> ::= <uint>
 <timeout_length> ::= <uint>
-<control_command_word> ::= "last"
+<liveness_interval> ::= <uint>
+<control_command_word> ::= "last" | "alive"
 ```
 
 **Table 1. `__stream` value fields.** The value takes one of three mutually exclusive forms distinguished by a leading tag — a **data** form (`d:…`) for stream entries, a **control** form (`c:…`) for stream control, and a **status** form (`s:…`) for reporting an outcome (an error about a received message, the failure of the sender's own stream, or exchange cancellation). Because the form is tagged, a message only ever carries the fields that apply to it; there are no fields to ignore.
 
 | Field | Type | Meaning |
 | ---- | ---- | ---- |
-| `message_index` | uint | **data**/**control**: position of this message within the producer's stream (data and control share one counter). **status**: the index of the **received** message the status refers to (the peer's counter, not the producer's). |
-| `control_command_word` | `last` | **control** form only — `last` is the standalone final message that closes the producer's stream (no payload or application-provided user properties). |
+| `message_index` | uint | **data**: position of this entry within the producer's stream; each data message takes the next index. **control**: the number of entries the producer has sent so far — `c:N:…` means entries `0` to `N−1` have been sent; a control message takes no index. **status**: the index of the **received** message the status refers to (the peer's counter, not the producer's). |
+| `control_command_word` | `last`, `alive` | **control** form only — `last` is the standalone final message that closes the producer's stream; `alive` is a [liveness](#liveness) heartbeat that changes nothing in the stream. Neither carries a payload or application-provided user properties. |
 | `timeout_length` | uint | The invoker's current timeout counter (exchange time remaining), in seconds; **request-direction only** (invoker → executor), omitted on response-direction messages. |
+| `liveness_interval` | uint | The invoker's [liveness](#liveness) interval for the exchange, in seconds; **request-direction only**, after `timeout_length`, and present only when liveness is enabled. |
 
 Examples:
 
 - ```d:0:10``` — a request-direction data message at stream index `0`; the invoker's remaining exchange timeout is 10 seconds.
-- ```c:4:last:6``` — the request stream's final (`last`) message at index `4`; the invoker's remaining exchange timeout has dropped to 6 seconds (the field is a live countdown).
+- ```c:4:last:6``` — the request stream's final (`last`) message after entries `0` to `3`; the invoker's remaining exchange timeout has dropped to 6 seconds (the field is a live countdown).
+- ```d:0:7200:10``` / ```c:1:alive:7189:10``` — with liveness enabled: the first request of a 2-hour exchange with a 10-second liveness interval, then a request-direction heartbeat sent after 10 seconds without other request-direction traffic.
 - ```s:1:10``` — a request-direction status; its `__stat` value carries the outcome — an error code about the received message at index `1` (`429` when it did not fit in the sender's buffer, `412` when it failed the sender's strict completeness check), `500` (`Failed`) when the sender's own stream failed, or `499` (`Canceled`) to cancel the whole exchange.
-- ```d:0``` / ```c:7:last``` / ```s:3``` — the response-direction counterparts (executor → invoker); identical forms except `timeout_length` is omitted.
+- ```d:0``` / ```c:7:last``` / ```c:7:alive``` / ```s:3``` — the response-direction counterparts (executor → invoker); identical forms except `timeout_length` and `liveness_interval` are omitted.
 
-Every MQTT PUBLISH belonging to a streaming exchange must include `__stream` in exactly one of these three forms: data messages use the `d` form, control messages use the `c` form (`c:…:last`), and status messages use the `s` form. A status message carries no stream entry; its `__stat` property carries the outcome — an error about a received message (including `429` `Overflow` and `412` `Incomplete`), `500` (`Failed`) when the sender's own stream failed, or `499` (`Canceled`) for the whole exchange (see [status codes](#status-codes)).
+Every MQTT PUBLISH belonging to a streaming exchange must include `__stream` in exactly one of these three forms: data messages use the `d` form, control messages use the `c` form (`c:…:last` or `c:…:alive`), and status messages use the `s` form. A status message carries no stream entry; its `__stat` property carries the outcome — an error about a received message (including `429` `Overflow` and `412` `Incomplete`), `500` (`Failed`) when the sender's own stream failed, `408` (`Unresponsive`) when the sender stopped hearing from the peer, or `499` (`Canceled`) for the whole exchange (see [status codes](#status-codes)).
 
 [see cancellation support](#cancellation-support) and [timeout support](#timeout-support) for how these fields are used.
 
@@ -173,10 +177,11 @@ With it enabled, the consumer tracks the next index it expects, starting at `0`,
 
 - **Data entry** — its index must be the expected one and its producer the same. A higher index means entries were lost (at the start of the stream or in the middle); a lower index or a different node ID means a different or restarted producer.
 - **`last`** — its index must be the expected one. `last:N` follows entries `0` to `N−1`, so a lower expected index means entries were lost at the end of the stream, which the application could not detect because `last` is not surfaced to it.
+- **`alive`** — checked like `last`, and its producer must be the same. With [liveness](#liveness) on, this catches a lost entry or a restarted producer while the stream is otherwise quiet, not only when the next entry or `last` arrives.
 
 On a mismatch, the consumer ends the exchange with an **`Incomplete` status** (`__stat` `412`, `s:<index>` referencing the message that failed the check, and an `__stMsg` with the expected index or the change of producer) sent to the producer. Like `Overflow`, it is terminal and not answered. The consumer's application first receives the entries that passed the checks, then an incomplete-stream error, and the exchange's completion signal faults with the same error; the producer stops producing and its application receives the incomplete-stream error from the peer. Entries that arrive afterward are acknowledged and ignored, as for any terminal exchange.
 
-Because MQTT delivers each stream's messages in order, a lost entry is detected when the next message after it arrives — at the latest at `last`. A stream whose remaining messages are all lost ends with the [exchange timeout](#exchange-level-timeout) instead. Strict completeness proves only that the consumer received everything the producer emitted in this exchange (see [non-requirements](#non-requirements)); that the producer emitted everything it should — for example that it read every page of a history read — is the producer's responsibility, expressed by sending `last` only once it has [finished successfully](#stream-failure).
+Because MQTT delivers each stream's messages in order, a lost entry is detected when the next message after it arrives — a heartbeat, the next entry, or at the latest `last`. A stream whose remaining messages are all lost ends with the [exchange timeout](#exchange-level-timeout) instead. Strict completeness proves only that the consumer received everything the producer emitted in this exchange (see [non-requirements](#non-requirements)); that the producer emitted everything it should — for example that it read every page of a history read — is the producer's responsibility, expressed by sending `last` only once it has [finished successfully](#stream-failure).
 
 An executor with strict completeness on its request stream rejects a takeover: a replacement whose first request entry has an index above `0` ends the exchange instead of continuing.
 
@@ -186,9 +191,9 @@ Timeout support avoids either side getting stuck — waiting for a final message
 
 #### Approach
 
-The invoker configures an **exchange timeout** — a single total budget for the whole exchange — plus a per-message expiry for request/response data. If the user does not specify one, a configurable default applies; a user-supplied value must be positive and finite and is rounded up to whole seconds. Every exchange therefore has a positive, finite timeout of at least one second.
+The invoker configures an **exchange timeout** — a single total budget for the whole exchange — plus a per-message expiry for request/response data, and optionally a [liveness](#liveness) interval. If the user does not specify an exchange timeout, a configurable default applies; a user-supplied value must be positive and finite and is rounded up to whole seconds. Every exchange therefore has a positive, finite timeout of at least one second.
 
-The exchange timeout bounds **total elapsed time from when the exchange begins**, not inactivity; it caps the whole exchange and is the backstop for one that never reaches [graceful completion](#exchange-completion) — a stream that never closes, a lost final message, or a crashed peer.
+The exchange timeout bounds **total elapsed time from when the exchange begins**, not inactivity; it caps the whole exchange and is the backstop for one that never reaches [graceful completion](#exchange-completion) — a stream that never closes, a lost final message, or a crashed peer. With liveness enabled, a crashed or unresponsive peer is detected much sooner, so the exchange timeout only needs to cap how long the exchange may run.
 
 ##### Exchange level timeout
 
@@ -199,25 +204,41 @@ Each side runs its own countdown from the start of the exchange and does **not**
 
 Every **request-direction** message (invoker → executor) carries the **current invoker timeout counter value** in the `timeout_length` field of `__stream` (in seconds), repeated on each so the timeout survives loss of earlier messages and lets a different executor recover the exchange mid-stream; response-direction messages (executor → invoker) omit it. Seconds align with the MQTT message expiry interval used for other timeouts, keep the header small for long-running streams, and avoid implying a sub-second precision that isn't meaningful.
 
-A local timeout terminates only that side's exchange state; neither side sends a timeout status to the other. The peer reaches its own timeout independently if no further progress occurs.
+A local timeout terminates only that side's exchange state; neither side sends a timeout status to the other. The peer reaches its own timeout independently if no further progress occurs. (A [liveness](#liveness) timeout differs: it is announced.)
 
 ##### Message level timeout
 
 We will allow users to set the message expiry interval of each message in a request/response stream manually; if unset, it defaults to the exchange timeout's **current remaining value** at the moment the message is sent. A manually set value is always **capped** at that same current remaining exchange timeout — so a message can never outlive the exchange, and the usable expiry only shrinks as the exchange counts down. Every stream message _must_ include a positive, finite message expiry — a message with no (or zero) expiry is a [protocol violation](#error-handling). The receiving end uses this value as the de-dup cache length for the cached message (vanilla RPC has the [same requirement](../../reference/command-timeouts.md#input-values)).
 
+##### Liveness
+
+The exchange timeout limits how long an exchange may run; **liveness** limits how long a dead or unresponsive peer goes unnoticed. They are separate settings, so a historian backfill can have a budget of hours and still detect a crashed executor within seconds. Liveness is off unless the invoker enables it.
+
+- **Enabling.** The invoker sets a **liveness interval** `L` (whole seconds, positive) for the exchange. It travels in the `liveness_interval` field of every request-direction message, after `timeout_length`, so a replacement executor learns it from any request-direction message.
+- **Heartbeats.** Each side sends an **`alive`** control message (`c:<next index>:alive`, plus `:<timeout>:<L>` on the request direction) on the topic it produces on, whenever it has sent nothing on that topic for `L`. Any message counts — data, `last`, status — so a busy stream sends no heartbeats. A side keeps sending them after its own `last` and while [canceling](#sending-a-cancellation), until its exchange is terminal: the peer still needs to know it is listening. An `alive` takes no index, carries no payload or application-provided user properties, carries the sender's HLC timestamp, and is never surfaced to the application, de-duplicated, or cached; its message expiry is `L`. An executor ignores an `alive` for a correlation it holds no state for: it does not start an exchange.
+- **Detection.** Each side runs a **liveness timer** of 3×`L`, restarted by every message it receives from the peer for the exchange. The invoker starts it when it sends its first request; the executor when it receives its first request-direction message. Three intervals tolerate two lost or late heartbeats.
+- **Liveness timeout.** If the timer elapses, the side ends its exchange, reports a liveness timeout to its application — distinct from the exchange timeout — and sends a best-effort **`Unresponsive` status**: `s:0` (plus `:<timeout>:<L>` on the request direction), `__stat` `408`, and an `__stMsg` stating how long the peer was silent. `Unresponsive` is terminal and not answered. A peer that is alive but stuck stops producing and reports the error to its application; a crashed peer never sees it. Unlike the exchange timeout, which both sides reach at about the same time, a liveness timeout is known only to the side that noticed the silence, so it is announced.
+
+What keeps a side's heartbeats going is chosen for the stream it produces:
+
+- **Automatic** (default): the SDK sends `alive` on its timer. This shows that the process and its connection are alive, not that the application's work is progressing. The invoker always uses this mode.
+- **Reported progress** (executor only): the SDK sends `alive` only if the application has reported progress since the last message on the response stream — through the exchange handle, which sets a flag and sends nothing itself. A data entry counts as progress. A handler that hangs stops reporting, its heartbeats stop, and the invoker detects it. The application must report progress more often than every 3×`L` — for example on every page of a history read, including an empty page that still carries a continuation point. After the executor's own `last`, its heartbeats revert to automatic.
+
+The executor sets a default mode for its exchanges and may override it per exchange through the exchange handle. The mode is not on the wire; the peer only sees heartbeats arrive or stop.
+
 
 #### Alternative timeout designs considered
 
-- An **idle (inactivity) timeout kept alive by heartbeats** — the timer resets on every message received from the peer, and each side emits periodic heartbeats so a live-but-quiet peer keeps it from firing; this supports indefinitely-long streams while still detecting a stalled peer on a short inactivity window.
-  - Rejected for now: significantly more complex (heartbeat traffic, per-message resets, extra failure modes) than a single overall budget. Revisit only if a customer explicitly needs an unbounded stream with liveness detection; adding it later alongside the overall timeout would create two clashing timeout semantics.
+- An **idle (inactivity) timeout kept alive by SDK heartbeats, instead of a total budget** — the timer resets on every message received from the peer, and each side emits periodic heartbeats so a live-but-quiet peer keeps it from firing.
+  - Rejected: it removes any cap on how long an exchange may run, and an SDK-generated heartbeat keeps the peer's timer alive even when the application's handler has hung. [Liveness](#liveness) keeps the total budget and adds the idle timer alongside it, with distinct roles — how long the exchange may run versus how quickly failure is noticed — and an application-reported progress mode for hang detection.
 - The above approach, but trying to calculate time spent on broker side (using message expiry interval) so that invoker and executor timeout at the same exact time
   - This would require additional metadata in the ```__stream``` user property (intended vs received message expiry interval) and is only helpful in the uncommon scenario where a message spends extended periods of time at the broker
 - Specify the number of milliseconds allowed between the executor receiving the final command request and delivering the final command response.
   - This is the approach that gRPC takes, but it doesn't account for scenarios where the invoker/executor dies unexpectedly (since gRPC relies on a direct connection between invoker and executor)
 - Use the message expiry interval of the first received message in a stream to indicate the exchange timeout
   - Misuses the message expiry interval's purpose and could lead to the broker storing messages for extended periods of time unintentionally
-- Send a terminal timeout status when a local timer expires
-  - Both sides already have local timers and terminate independently. A post-timeout status would require a separate delivery budget and could arrive after the peer is already terminal.
+- Send a terminal timeout status when the exchange timeout expires
+  - Both sides already have local timers and terminate independently. A post-timeout status would require a separate delivery budget and could arrive after the peer is already terminal. (A liveness timeout is different and is announced; see [liveness](#liveness).)
 
 ### Cancellation support
 
@@ -281,9 +302,9 @@ The `Failed` status uses the [status form](#streaming-user-property) with:
 
 A failure that concerns one item while the stream continues — for example one record that could not be read during a backfill — is not a stream failure; it remains an ordinary entry in the application's own schema. An application may mark such an entry with the ADR 21 headers in its user properties; the protocol attaches no meaning to them.
 
-**`last` or `Failed`.** Since `last` asserts success (see [exchange completion](#exchange-completion)), any failure that leaves the producer's result incomplete — at the source, in processing, or in cleanup — ends the stream with `Failed`. A step that leaves more to come is not the end: the producer keeps its stream open, even if it has nothing to send for a while. The SDK applies this mechanically: it sends `last` only when the stream the application supplies completes normally, and `Failed` when completing it throws. Cleanup that belongs to the result therefore runs inside that stream, before it completes — in .NET, for example, an iterator's `finally` block runs before the SDK observes the end of the sequence, so a cleanup failure surfaces as an exception and becomes `Failed`.
+**`last` or `Failed`.** Since `last` asserts success (see [exchange completion](#exchange-completion)), any failure that leaves the producer's result incomplete — at the source, in processing, or in cleanup — ends the stream with `Failed`. A step that leaves more to come is not the end: the producer keeps its stream open, even if it has nothing to send for a while — with [liveness](#liveness) in reported-progress mode, it reports progress so its heartbeats continue. The SDK applies this mechanically: it sends `last` only when the stream the application supplies completes normally, and `Failed` when completing it throws. Cleanup that belongs to the result therefore runs inside that stream, before it completes — in .NET, for example, an iterator's `finally` block runs before the SDK observes the end of the sequence, so a cleanup failure surfaces as an exception and becomes `Failed`.
 
-*Example (non-normative): OPC UA history read.* An executor backfilling several nodes reads each node's history page by page, following continuation points. It completes its response stream — so the SDK sends `last` — only after every requested node's continuation chain has finished and its continuation points have been released. An empty page that still carries a continuation point means more is coming, so the stream stays open. An invalid continuation point, a node that fails, or a failure to release continuation points ends the stream with `Failed` as an application error (for example `AppErrCode` `BadContinuationPointInvalid`), after the records already sent. The binding rules for this operation belong to the Connector's backfill operation, not to this ADR.
+*Example (non-normative): OPC UA history read.* An executor backfilling several nodes reads each node's history page by page, following continuation points. It completes its response stream — so the SDK sends `last` — only after every requested node's continuation chain has finished and its continuation points have been released. An empty page that still carries a continuation point means more is coming, so the stream stays open and the executor reports it as progress. An invalid continuation point, a node that fails, or a failure to release continuation points ends the stream with `Failed` as an application error (for example `AppErrCode` `BadContinuationPointInvalid`), after the records already sent. The binding rules for this operation belong to the Connector's backfill operation, not to this ADR.
 
 #### Status codes
 
@@ -295,6 +316,7 @@ A failure that concerns one item while the stream continues — for example one 
 | `505` | Version not supported | A protocol violation: incompatible streaming protocol version |
 | `429` | `Overflow` | A received entry did not fit in the sender's full buffer ([flow control](#flow-control)) |
 | `412` | `Incomplete` | A received message failed the sender's [strict completeness](#strict-completeness) check: an entry was lost or the producer changed |
+| `408` | `Unresponsive` | The sender heard nothing from the peer for 3× the [liveness](#liveness) interval |
 | `500` | `Failed` | The sender's own stream failed ([stream failure](#stream-failure)) |
 | `499` | `Canceled` | Deliberate [cancellation](#cancellation-support) |
 
@@ -310,7 +332,8 @@ The SDK reports every terminal outcome through one error surface: the stream the
 | `Overflow` (sent or received) | Overflow, marked as coming from the peer when received |
 | `Canceled` | Cancellation |
 | `Incomplete` (sent or received) | Incomplete stream: the index expected and the index received, or the change of producer; marked as coming from the peer when received |
-| Exchange timeout | Timeout |
+| Exchange timeout | Timeout, naming the exchange timeout |
+| Liveness timeout, or `Unresponsive` received | Timeout, naming liveness: the peer was silent for 3× the liveness interval; marked as coming from the peer when received |
 | No executor subscribed | `NoAvailableStreamingExecutor` |
 
 ### Exchange termination
@@ -320,12 +343,12 @@ An exchange terminates in exactly one of seven ways:
 - **Graceful** — each producer closes its own stream with `last`; the exchange completes once both streams have closed (see [exchange completion](#exchange-completion)).
 - **Cancellation** — either side sends a `Canceled` (`499`) status; the receiver ends the exchange at once and answers, and the sender ends it when the answer arrives or its exchange timeout fires (see [cancellation support](#cancellation-support)).
 - **Failure** — a producer ends its stream with a `Failed` (`500`) status and the exchange ends (see [stream failure](#stream-failure)).
-- **Timeout** — the [exchange timeout](#exchange-level-timeout) fires.
+- **Timeout** — the [exchange timeout](#exchange-level-timeout) fires, or, with [liveness](#liveness) on, nothing is heard from the peer for 3× the liveness interval; a liveness timeout also sends a best-effort `Unresponsive` (`408`) status.
 - **Overflow** — a consumer's buffer is full when another entry arrives; it sends an `Overflow` (`429`) status and both sides end the exchange (see [flow control](#flow-control)).
 - **Incomplete** — a consumer with strict completeness detects a lost entry or a changed producer; it sends an `Incomplete` (`412`) status and both sides end the exchange (see [strict completeness](#strict-completeness)).
 - **Protocol violation** — the recipient of a malformed in-exchange message returns an error status and both sides end the exchange (see [error handling](#error-handling)).
 
-A fatal failure — an unhandled exception or a request pump that throws — surfaces as a best-effort **`Failed`** status, or, failing that, as the peer's timeout. A crashed peer can't send anything, so its peer reaches its own timeout.
+A fatal failure — an unhandled exception or a request pump that throws — surfaces as a best-effort **`Failed`** status, or, failing that, as the peer's timeout. A crashed peer can't send anything, so its peer reaches its liveness timeout, if enabled, or its exchange timeout.
 
 ### Disconnection and recovery
 
@@ -335,7 +358,7 @@ An in-flight message survives at the broker only for its [message expiry](#messa
 
 Because the command topic is a [shared subscription](#topics-and-routing), an executor crash does not strand the exchange's routing — another executor in the group receives the exchange's remaining request-direction messages and recovers the exchange's context from the correlation, the repeated stream metadata, and each request's `timeout_length`. Takeover is at the **message** level only:
 
-- A replacement receives only the request messages the broker delivers to it after the crash. Entries the crashed executor had already **acknowledged** are not redelivered; with automatic acknowledgement that is every entry it received, even ones it hadn't finished processing. An entry it received but never acknowledged may reach the replacement once the crashed session ends, though MQTT only recommends this for shared subscriptions (MQTT 5 §4.8.2). If the crashed executor had already acknowledged the whole request stream, including `last`, the replacement receives nothing and the invoker reaches its [exchange timeout](#exchange-level-timeout).
+- A replacement receives only the request messages the broker delivers to it after the crash. Entries the crashed executor had already **acknowledged** are not redelivered; with automatic acknowledgement that is every entry it received, even ones it hadn't finished processing. An entry it received but never acknowledged may reach the replacement once the crashed session ends, though MQTT only recommends this for shared subscriptions (MQTT 5 §4.8.2). If the crashed executor had already acknowledged the whole request stream, including `last`, the replacement receives nothing, and the invoker learns of the crash only from its timers: with [liveness](#liveness) on, within 3× the liveness interval — the crashed executor's heartbeats stop, and the replacement, which holds no state for the exchange, sends none — otherwise at its [exchange timeout](#exchange-level-timeout).
 - Nothing of the crashed handler carries over: its partial results, its position in the work, or any session it held with a downstream system — for example an OPC UA session, on which browse and history-read continuation points depend.
 
 A handler can tell it is a replacement: its first request entry has an index above `0`, or its request stream ends with no entry at all (a request stream always has at least one). Takeover suits work that can be redone or continued from the remaining requests alone, such as writing each request entry to shared storage. Otherwise the replacement should end its response stream with a [`Failed` status](#stream-failure), and a command that needs a complete result should declare complete delivery, so [strict completeness](#strict-completeness) fails the stream on a producer restart.
@@ -450,6 +473,18 @@ public interface IExchangeHandle
     bool HasTimedOut { get; }
 
     Dictionary<string, string>? GetCancellationRequestUserProperties();
+
+    // Executor only: the liveness mode for this exchange's response stream; overrides the executor's default.
+    LivenessMode LivenessMode { get; set; }
+
+    // Reported-progress mode: lets the next heartbeat go out. Sends nothing itself; cheap to call often.
+    void ReportProgress();
+}
+
+public enum LivenessMode
+{
+    Automatic,          // the SDK sends `alive` on its timer
+    ReportedProgress,   // the SDK sends `alive` only after the application reported progress
 }
 ```
 
@@ -463,11 +498,13 @@ public abstract class StreamingCommandInvoker<TReq, TResp>
     // Returns after the first request is accepted, without waiting for the rest.
     // Faults with NoAvailableStreamingExecutor if no executor is subscribed for the first request.
     // exchangeTimeout: total budget for the whole exchange (a configurable default applies if unset).
+    // livenessInterval: enables liveness; the exchange ends if the executor is silent for 3x this interval.
     public async Task<(IResponseStream<StreamingExtendedResponse<TResp>> Responses, IExchangeHandle Exchange)> InvokeStreamingCommandAsync(
       IAsyncEnumerable<StreamingExtendedRequest<TReq>> requests,
       RequestStreamMetadata? streamMetadata = null,
       Dictionary<string, string>? additionalTopicTokenMap = null,
       TimeSpan? exchangeTimeout = default,
+      TimeSpan? livenessInterval = default,
       CancellationToken cancellationToken = default) {...}
 
     // Maximum received responses held until the caller takes them; exceeding it ends the exchange with Overflow.
@@ -507,6 +544,9 @@ public abstract class StreamingCommandExecutor<TReq, TResp> : IAsyncDisposable
 
     // false -> the callback must ack each request entry manually.
     public bool AutomaticallyAcknowledgeRequests { get; set; } = true;
+
+    // Liveness mode for response streams when the invoker enables liveness; a handler may override it per exchange.
+    public LivenessMode DefaultLivenessMode { get; set; } = LivenessMode.Automatic;
 
     // Maximum received requests held until the handler takes them; exceeding it ends the exchange with Overflow.
     public int StreamBufferLimit { get; set; } = 1000;
