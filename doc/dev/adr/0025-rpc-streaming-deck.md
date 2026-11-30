@@ -205,7 +205,8 @@ a replacement needs must be on every message, because there is no first-message 
 
 ## Completion: both halves must close
 
-- A producer ends **its own** stream with `last`
+- A producer ends **its own** stream with `last` — which asserts it **finished successfully**; any failure
+  that leaves its result incomplete, including cleanup, ends the stream with `Failed` instead
 - Closing one stream does **not** end the exchange — the side stays active for control traffic
 - **Gracefully complete** = invoker sent its `last` request **and** received the `last` response
   (and symmetrically for the executor)
@@ -507,7 +508,9 @@ A **stream failure** is a producer ending its own stream with an error: `s:0`, `
 ADR 21's `AppErrCode` / `AppErrPayload` for an **application error**, or none for an **execution failure**
 (a throwing handler). Terminal, not answered; entries sent before it still arrive first, then the
 consumer's stream ends with the error. `__apErr` is never set. Errors about one item that don't end the
-stream stay ordinary entries. Success is implicit — no status means accepted.
+stream stay ordinary entries. Success is implicit — no status means accepted. The SDK sends `last` only when
+the app's stream completes normally (after its cleanup), and `Failed` if completing it throws — e.g. an OPC UA
+backfill completes only after every node's continuation chain has finished.
 
 <!--
 This reopens application errors, removed in review 2 for lack of a requirement. The streaming-responses
