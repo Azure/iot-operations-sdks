@@ -13,6 +13,7 @@ Users have expressed a desire to allow more than one request and/or more than on
  - All entries in a given stream MUST be deserializable as the same type by the consumer; the payload shape MUST NOT change mid-stream.
  - When exposed to the user, each request and response MUST include the index of its position within the stream.
  - The protocol MUST support multiple independent streaming commands simultaneously.
+ - An operation whose result the caller treats as the complete set — for example a historian backfill — MUST declare **complete delivery** on its command. For such a command the SDK MUST apply [strict completeness](#strict-completeness) to every exchange, on both sides, and MUST NOT allow it to be turned off for a call. Other commands MAY remain permissive, which is the default.
  - The SDK MUST NOT buffer stream entries without bound on either side: a producer is paced by the broker, and a consumer's buffer is limited (see [flow control](#flow-control)).
  - The invoker and the executor MUST each be able to cancel the exchange — both streams together — at any time.
  - The invoker and the executor MUST be able to send their requests and responses at arbitrary times relative to one another, except that the invoker MUST initiate the streaming invocation with a request.
@@ -78,7 +79,7 @@ An exchange is **gracefully complete** only when *both* of its streams have clos
 
 #### Invoker behavior
 
-The invoker supplies the outbound **request stream** together with that stream's metadata; it must contain at least one entry. The invocation establishes the exchange; it does **not** represent completion of the request stream. The invoker activates response reception, sends the mandatory first request, and then returns the inbound **response stream** — without waiting for the second request or for the request stream to end. The common case is a single request answered by a stream of responses; an SDK may offer a shortcut for it that takes that one request and returns the response payloads as a plain async sequence. Such a shortcut may also take a batch size and run [batch pull](#flow-control) itself, keeping the request stream open and asking for the next batch as the caller consumes the previous one. Because a shortcut hides each entry's index and timestamp, its caller cannot detect a lost entry or a producer change itself; it should be able to enable [strict completeness](#strict-completeness).
+The invoker supplies the outbound **request stream** together with that stream's metadata; it must contain at least one entry. The invocation establishes the exchange; it does **not** represent completion of the request stream. The invoker activates response reception, sends the mandatory first request, and then returns the inbound **response stream** — without waiting for the second request or for the request stream to end. The common case is a single request answered by a stream of responses; an SDK may offer a shortcut for it that takes that one request and returns the response payloads as a plain async sequence. Such a shortcut may also take a batch size and run [batch pull](#flow-control) itself, keeping the request stream open and asking for the next batch as the caller consumes the previous one. Because a shortcut hides each entry's index and timestamp, its caller cannot detect a lost entry or a producer change itself; a shortcut MUST support [strict completeness](#strict-completeness), and MUST apply it whenever the command declares complete delivery.
 
 An empty request stream or setup error fails the invocation before an exchange is returned. Any later request-sending error — including the supplied request stream throwing — terminates the local exchange, stops request publication, and triggers a best-effort [`Failed` status](#stream-failure); it is surfaced through the exchange's completion signal and, while still open, the response stream.
 
@@ -161,7 +162,12 @@ Each side bounds what it holds in memory; entries the consumer has not yet recei
 
 #### Strict completeness
 
-By default a consumer surfaces entries as they arrive and a stream that ends with `last` completes normally, even if an entry was lost on the way or a different producer took over mid-stream (see [disconnection and recovery](#disconnection-and-recovery)). An application that needs every entry — for example a historian backfill — enables **strict completeness** on the stream it consumes: the invoker for its response stream, the executor for its request stream. It is an SDK option, off by default; a failed check is reported to the producer with an `Incomplete` status.
+By default a consumer surfaces entries as they arrive and a stream that ends with `last` completes normally, even if an entry was lost on the way or a different producer took over mid-stream (see [disconnection and recovery](#disconnection-and-recovery)). **Strict completeness** changes that: a lost entry or a change of producer ends the exchange with an error instead. It applies to the stream a side consumes — the invoker's response stream, the executor's request stream — and is enabled in one of two ways:
+
+- **Required, by declaration.** A command whose result the caller treats as the complete set declares **complete delivery** in its definition, which both the invoker and the executor are built from (for example generated from the same model). For such a command the SDK applies strict completeness to every exchange, on both sides, including exchanges made through the single-request shortcut, and it cannot be turned off for a call. A complete-delivery operation therefore cannot end with what looks like success while data is missing in transport.
+- **Optional, per consumer.** Any other command may enable it on the side that wants it. It is off by default, so streams where a gap or a takeover is acceptable stay permissive.
+
+A failed check is reported to the producer with an `Incomplete` status.
 
 With it enabled, the consumer tracks the next index it expects, starting at `0`, and the producer of the stream, identified by the node ID in the HLC timestamp of its first entry. After de-duplication, it checks every message:
 
@@ -332,7 +338,7 @@ Because the command topic is a [shared subscription](#topics-and-routing), an ex
 - A replacement receives only the request messages the broker delivers to it after the crash. Entries the crashed executor had already **acknowledged** are not redelivered; with automatic acknowledgement that is every entry it received, even ones it hadn't finished processing. An entry it received but never acknowledged may reach the replacement once the crashed session ends, though MQTT only recommends this for shared subscriptions (MQTT 5 §4.8.2). If the crashed executor had already acknowledged the whole request stream, including `last`, the replacement receives nothing and the invoker reaches its [exchange timeout](#exchange-level-timeout).
 - Nothing of the crashed handler carries over: its partial results, its position in the work, or any session it held with a downstream system — for example an OPC UA session, on which browse and history-read continuation points depend.
 
-A handler can tell it is a replacement: its first request entry has an index above `0`, or its request stream ends with no entry at all (a request stream always has at least one). Takeover suits work that can be redone or continued from the remaining requests alone, such as writing each request entry to shared storage. Otherwise the replacement should end its response stream with a [`Failed` status](#stream-failure), and a consumer that needs a complete result should enable [strict completeness](#strict-completeness), which fails the stream on a producer restart.
+A handler can tell it is a replacement: its first request entry has an index above `0`, or its request stream ends with no entry at all (a request stream always has at least one). Takeover suits work that can be redone or continued from the remaining requests alone, such as writing each request entry to shared storage. Otherwise the replacement should end its response stream with a [`Failed` status](#stream-failure), and a command that needs a complete result should declare complete delivery, so [strict completeness](#strict-completeness) fails the stream on a producer restart.
 
 The **invoker has no equivalent**: its response topic is unique to it, so if the invoker's session is lost, in-flight responses cannot be re-routed and are **lost with no recovery** (there is no invoker-side load-balancing). This is an accepted limitation.
 
@@ -467,10 +473,23 @@ public abstract class StreamingCommandInvoker<TReq, TResp>
     // Maximum received responses held until the caller takes them; exceeding it ends the exchange with Overflow.
     public int StreamBufferLimit { get; set; } = 1000;
 
-    // true -> a lost response, a missing tail before `last`, or a changed producer ends the response stream
-    // with an incomplete-stream error instead of completing normally.
-    public bool RequireCompleteStream { get; set; } = false;
+    // Strict completeness for the response stream: a lost response, a missing tail before `last`, or a changed
+    // producer ends the exchange with Incomplete instead of completing normally. Always true, and cannot be set
+    // to false, for a command marked [CompleteDelivery]; other commands may opt in. Applies to the shortcut too.
+    public bool RequireCompleteStream { get; init; }
 }
+```
+
+A command that requires complete delivery declares it once, on the classes both sides are built from — the same way `[CommandTopic]` declares the topic:
+
+```csharp
+[CommandTopic("historian/{assetId}/backfill")]
+[CompleteDelivery]
+public sealed class BackfillInvoker : StreamingCommandInvoker<BackfillRequest, HistoryRecord> { ... }
+
+[CommandTopic("historian/{assetId}/backfill")]
+[CompleteDelivery]
+public sealed class BackfillExecutor : StreamingCommandExecutor<BackfillRequest, HistoryRecord> { ... }
 ```
 
 The executor's callback receives the request stream, its stream-level metadata, and the exchange handle, and returns the response stream together with its metadata:
@@ -492,9 +511,10 @@ public abstract class StreamingCommandExecutor<TReq, TResp> : IAsyncDisposable
     // Maximum received requests held until the handler takes them; exceeding it ends the exchange with Overflow.
     public int StreamBufferLimit { get; set; } = 1000;
 
-    // true -> a lost request, a missing tail before `last`, or a takeover ends the request stream with an
-    // incomplete-stream error instead of completing normally.
-    public bool RequireCompleteStream { get; set; } = false;
+    // Strict completeness for the request stream: a lost request, a missing tail before `last`, or a takeover
+    // ends the exchange with Incomplete instead of completing normally. Always true, and cannot be set to false,
+    // for a command marked [CompleteDelivery]; other commands may opt in.
+    public bool RequireCompleteStream { get; init; }
 }
 ```
 

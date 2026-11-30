@@ -545,11 +545,14 @@ what the scenario paper's AK7R6 comment asked for.
 -->
 ---
 
-## Strict completeness (opt-in)
+## Strict completeness: required for complete delivery
 
 - **Default:** entries surface as they arrive; `last` completes the stream even if an entry was lost
   or another producer took over — the app can see index and timestamp and decide
-- **Strict** (SDK option per consumed stream): the consumer expects indexes `0, 1, 2…`
+- **Required:** a command whose result is treated as the complete set (e.g. a backfill) declares
+  **complete delivery** in its definition → strict on both sides, every exchange, shortcut included;
+  can't be turned off for a call. Other commands may opt in per consumer
+- **Strict:** the consumer expects indexes `0, 1, 2…`
   from **one** producer (node ID in the first entry's HLC timestamp), and `last:N` right after entry `N−1`
 - Any mismatch — lost entry at the start, middle, or **tail**, index going back, new node ID → the
   consumer sends **`Incomplete`** (`s:<index>` + `__stat=412`), terminal and not answered; its app gets
@@ -559,8 +562,10 @@ what the scenario paper's AK7R6 comment asked for.
 - Proves receipt of what was emitted — not that the producer read everything, nor exactly-once
 
 <!--
-Default stays permissive because takeover is legitimate for some uses (July 21/28 reviews). The Connector's
-complete-backfill operation turns strict on. Executor-side strict rejects a takeover (first request index > 0).
+Default stays permissive because takeover is legitimate for some uses (July 21/28 reviews). A complete-delivery
+command can't skip the check (Alex's follow-up). Declared on the command, not flagged on the wire: the `last`
+rule applies to every stream, so the executor needs no per-exchange signal. Executor-side strict rejects a
+takeover (first request index > 0).
 -->
 ---
 

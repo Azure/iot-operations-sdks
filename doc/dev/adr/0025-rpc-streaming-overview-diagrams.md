@@ -287,7 +287,7 @@ sequenceDiagram
         IS-->>IA: responses 0-2, then the incomplete-stream error - exchange Failed
         B->>ES: Incomplete
         ES->>EA: exchange ended - peer reports an incomplete stream
-        Note over IS,ES: Off by default - without it the consumer would get 0-2 and 4<br/>and could only notice the gap from the indexes
+        Note over IS,ES: Off unless required - without it the consumer would get 0-2 and 4<br/>and could only notice the gap from the indexes
     else Timeout - the exchange budget elapses
         Note over ES,EA: Executor stalls or crashes
         Note over IS: Budget T elapses before both streams close
