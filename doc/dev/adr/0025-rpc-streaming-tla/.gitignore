@@ -1,0 +1,6 @@
+# TLC runtime download and temporary state/trace outputs
+tla2tools.jar
+states/
+*_TTrace_*.tla
+*_TTrace_*.bin
+*.out

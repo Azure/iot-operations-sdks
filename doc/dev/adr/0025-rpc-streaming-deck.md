@@ -90,13 +90,18 @@ are the part that costs us, because each is a private protocol we do not test.
 ## Requirements (the MUSTs)
 
 - Arbitrary number of requests **and** responses per invocation; a stream may be exactly one entry
+- A request stream has **at least one** entry; a response stream may have **none** (just `last` at
+  index 0 — e.g. a history read over a range with no data)
+- Every entry in a stream has the **same payload type** — the shape never changes mid-stream
 - Producer may send its first entry **without knowing the total count**
 - Each surfaced entry carries its **index** in the stream
 - Multiple streaming commands run **simultaneously and independently**
+- **No unbounded buffering** on either side: the producer is paced by the broker, the consumer's buffer is limited
 - **Either** side may cancel at any time
 - Entries flow at **arbitrary times relative to each other** — only rule: the invoker starts with a request
 - Either side may **end its own stream gracefully** at any point, without a full final entry
 - If an executor crashes, another executor in the group (or the same one restarted) can **pick the request stream up**
+  (message routing only — the crashed handler's state is not recovered)
 
 <!--
 Highlight two: "without knowing the total count" kills any header-declared length,
@@ -110,12 +115,14 @@ The executor-crash requirement is what forces shared subscriptions and partition
 
 | Not doing | Why |
 | --- | --- |
-| Different payload shapes per entry | One stream, one type — keeps codegen and validation simple |
-| Chunking one large payload across entries | We do not verify a stream arrived in full — a stricter layer on top does that (ADR 33) |
+| Chunking one large payload across entries | We do not verify a stream arrived in full — a stricter layer on top does that (ADR 34) |
 | Delivering entries in their **intended** order | Entries may be lost; we surface in receive order and expose index + timestamp |
 | Resuming after the **invoker** crashes | Its response topic is unique to it — in-flight responses cannot be re-routed |
+| A built-in consumer → producer **pace signal** (credits) | A consumer that needs to set the pace asks for batches on the request stream |
+| Application timestamps / data-time ordering | The HLC timestamp is send time, not measurement time — that belongs in the payload |
+| Exactly-once, or a cross-exchange resume cursor | A complete stream proves receipt of what was emitted; retries may repeat records |
 
-These are the four things people ask for first. They are accepted limitations, not oversights.
+These are the things people ask for first. They are accepted limitations, not oversights.
 
 <!--
 Pre-empt the loudest questions. Ordering is the one to dwell on: we hand the app the
@@ -140,9 +147,10 @@ would require gap detection plus retransmission, which is a much bigger protocol
 | Wire marker | One `__stream` user property, three tagged forms: `d` data, `c` control, `s` status |
 | End of a stream | Standalone **`last`** control message (`c:<idx>:last`) |
 | Completion | Exchange completes only when **both** streams have closed |
-| Timeout | Single **exchange budget**, local timers on both sides, remaining value on every request |
+| Timeout | Single **exchange budget**, local timers on both sides, remaining value on every request; opt-in **liveness** (heartbeats, 3× silence window) detects a dead peer separately |
 | Cancellation | `Canceled` status, `__stat` `499` — one message both initiates and confirms |
-| Errors | Protocol violations only; application errors are ordinary data entries |
+| Errors | Protocol violations end the exchange; a producer's stream failure ends it with a `Failed` status (ADR 21 headers for application errors) |
+| Flow control | Producer takes its next entry only after the broker accepts the previous one; bounded consumer buffer — full ends the exchange with `Overflow` (`429`) |
 | Routing | Shared-subscription command topic + `$partition` = invoker client id |
 
 <!--
@@ -181,12 +189,14 @@ Every entry is a user **payload** plus metadata, and metadata lives at two scope
 | Scope | Applies to | On the wire |
 | --- | --- | --- |
 | **Message** metadata | the single entry it travels with | that entry's user properties |
-| **Stream** metadata | the whole stream in one direction | repeated on every message, read once |
+| **Stream** metadata | the whole stream in one direction | derived by the SDK from the topic and MQTT properties every message carries |
 
 - Stream metadata is **asymmetric**: request-stream metadata ≠ response-stream metadata
-  (mirrors unary RPC's request/response metadata)
-- It repeats on every message so that **losing the first message does not lose it** — which is also
-  what lets a replacement executor recover mid-stream
+  (mirrors unary RPC's request/response metadata, minus user properties)
+- It is **SDK-derived only** — correlation, invoker client id, topic tokens, partition (request), content type
+  and payload format (both); app-defined properties are always per entry, so the two never collide on the wire
+- Every message carries what it comes from, so **losing the first message does not lose it** — which is also
+  what lets a replacement executor recover mid-stream, even from a lone `last`
 
 <!--
 "Repeat and read once" is the recurring trick in this design: anything a late joiner or
@@ -197,18 +207,20 @@ a replacement needs must be on every message, because there is no first-message 
 
 ## Completion: both halves must close
 
-- A producer ends **its own** stream with `last`
+- A producer ends **its own** stream with `last` — which asserts it **finished successfully**; any failure
+  that leaves its result incomplete, including cleanup, ends the stream with `Failed` instead
 - Closing one stream does **not** end the exchange — the side stays active for control traffic
 - **Gracefully complete** = invoker sent its `last` request **and** received the `last` response
   (and symmetrically for the executor)
-- Any other terminal — cancel, timeout, protocol violation — ends the whole exchange immediately
+- Any other terminal — cancel, failure, timeout, protocol violation — ends the whole exchange immediately
 - After terminal, state is kept as a **tombstone** so late or duplicate packets stay routable
-  and are never mistaken for a new stream
+  and are never mistaken for a new stream — all of them are acknowledged and ignored; only a re-issued
+  cancel is re-answered
 
 ```text
 BothOpen ──my last──▶ ProducedClosed ──peer last──▶ Completed
 BothOpen ──peer last──▶ ConsumedClosed ──my last──▶ Completed
-Active   ──cancel | timeout | protocol error──────▶ Terminal
+Active   ──cancel | failure | timeout | protocol error──▶ Terminal
 ```
 
 <!--
@@ -261,9 +273,16 @@ INV ──▶ cmd    d:2:25    request[2]      $partition=P
 ```
 
 - Indexes are **per producer**, so the two directions count independently
-- Consumer de-dups on **correlationId + index + timestamp** (HLC) — QoS 1 may redeliver
-- Entries are acknowledged automatically on delivery; **manual ack is executor-only**
+- Consumer de-dups on **correlationId + index + timestamp** (HLC) — QoS 1 may redeliver. On one
+  session, delivery is ordered and one HLC's values strictly increase (ms, then counter — even if the wall
+  clock steps back), so it keeps just the **latest timestamp per node ID**: anything not later is a
+  redelivery (on an executor takeover, a separate mark covers pre-takeover entries reclaimed after later
+  ones). Needs a unique node ID per clock instance (e.g. random). Memory stays constant however long the stream runs
+- Entries are acknowledged automatically on receipt into the consumer's buffer; **manual ack is executor-only**
   (the invoker cannot resume a response stream after a crash, so holding an ack buys it nothing)
+- Manual ack has a cost: acks go out in arrival order across the connection, so a held ack stalls every later
+  ack on that client, and at Receive Maximum the broker stops delivering. Ack each entry once processed;
+  the SDK acks leftovers when the exchange ends, and acks a redelivered duplicate along with its original
 
 <!--
 Two things to call out: the timeout field is a live countdown (30, 28, 25), and the
@@ -284,7 +303,8 @@ INV                            signals "response stream ended" to the app
 ```
 
 - `last` shares the producer's index counter with data — it is the next index, not a flag on an entry
-- Receiving data for a stream **after** its `last` is a protocol violation (delivery order is guaranteed)
+- **New** data for a stream **after** its `last` is a protocol violation (delivery order is guaranteed);
+  a redelivered entry is dropped by de-dup first, and a repeated `last` is ignored
 - Control traffic keeps flowing after `last` until the exchange is terminal
 
 <!--
@@ -327,8 +347,9 @@ Shared subscription means the broker is free to hand any packet to any executor 
 **Every** command-topic packet for an exchange must carry the same `$partition`:
 
 - request data (`d:…`)
-- the `last` request (`c:…:last`)
-- the invoker's `Canceled` status (`s:…` `__stat=499`) — whether initiating or confirming
+- control: the `last` request and `alive` heartbeats (`c:…`)
+- every invoker status (`s:…`) — `Canceled` whether initiating or confirming, `Failed`, `Unresponsive`,
+  or an error about a received response
 
 Otherwise a packet lands on an executor that holds **no state for that correlation** and is
 silently dropped — a lost `last` or a lost cancel confirmation, with no error anywhere.
@@ -350,13 +371,14 @@ Every streaming PUBLISH carries exactly one `__stream` value, in one of three **
 ```txt
 <property_value> ::= <stream_entity_metadata> | <stream_control_metadata> | <stream_status_metadata>
 
-<stream_entity_metadata>  ::= "d" ":" <message_index> [ ":" <timeout_length> ]
-<stream_control_metadata> ::= "c" ":" <message_index> ":" <control_command_word> [ ":" <timeout_length> ]
-<stream_status_metadata>  ::= "s" ":" <message_index> [ ":" <timeout_length> ]
+<stream_entity_metadata>  ::= "d" ":" <message_index> [ ":" <timeout_length> [ ":" <liveness_interval> ] ]
+<stream_control_metadata> ::= "c" ":" <message_index> ":" <control_command_word> [ ":" <timeout_length> [ ":" <liveness_interval> ] ]
+<stream_status_metadata>  ::= "s" ":" <message_index> [ ":" <timeout_length> [ ":" <liveness_interval> ] ]
 
 <message_index>         ::= <uint>
 <timeout_length>        ::= <uint>
-<control_command_word>  ::= "last"
+<liveness_interval>     ::= <uint>
+<control_command_word>  ::= "last" | "alive"
 ```
 
 Because the form is **tagged**, a message only ever carries the fields that apply to it —
@@ -373,16 +395,38 @@ which forced every reader to know which slots were meaningful for which message 
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `message_index` | uint | **d / c**: position in the **producer's** stream — data and control share one counter. **s**: index of the **received** message the status is about (the *peer's* counter). |
-| `control_command_word` | `last` | **c** only — the standalone final message that closes the producer's stream. No payload, no app user properties. |
+| `message_index` | uint | **d**: position in the **producer's** stream — each data message takes the next index. **c**: entries sent so far — takes no index. **s**: index of the **received** message the status is about (the *peer's* counter) — or `0`, ignored, for whole-exchange outcomes (`499`, `500`, `408`) and for a message with an unreadable `__stream`. |
+| `control_command_word` | `last`, `alive` | **c** only — `last` closes the producer's stream; `alive` is a liveness heartbeat. No payload, no app user properties. |
 | `timeout_length` | uint | Invoker's **remaining exchange budget in seconds**. **Request direction only**; omitted executor → invoker. |
+| `liveness_interval` | uint | Invoker's **liveness interval in seconds**, after the timeout. **Request direction only**, present only when liveness is on. |
 
-Companion property on status messages: `__stat` (`499` = `Canceled`, or a `4xx`/`5xx` protocol error),
-plus optional human-readable `__stMsg`.
+Companion property on status messages: `__stat` (`499` = `Canceled`, `500` = `Failed`, `429` = `Overflow`,
+`412` = `Incomplete`, `408` = `Unresponsive`,
+or a `400`/`415`/`505` protocol error), plus optional human-readable `__stMsg`.
 
 <!--
 The index switching reference frame on status messages is the subtle bit. Say it plainly:
 d and c count my own stream, s points at your message.
+-->
+
+---
+
+## Message properties
+
+Same MQTT properties as vanilla RPC requests and responses, except:
+
+- **every message:** `__stream`, message expiry in **both** directions, and `__protVer` — missing → `505`,
+  not assumed `0.1`
+- **data and control:** `__ts` is **required** — de-dup key, and its node ID identifies the producer
+- **every request-direction message** (data, control, status): response topic and `$partition`
+- **only data** has a payload, content type, and app user properties (plus a `Canceled` reason);
+  status messages carry `__stat`, never `__apErr`
+
+Missing or invalid → protocol violation, as in vanilla command errors (`400`/`415`/`505`). Unusable
+correlation data, or no response topic on the message that begins an exchange → discarded.
+
+<!--
+Lists only the deltas; vanilla's message-metadata and command-errors references cover the rest.
 -->
 
 ---
@@ -394,12 +438,13 @@ d and c count my own stream, s points at your message.
 | Value | Meaning |
 | --- | --- |
 | `d:0:10` | data entry 0; 10 s of exchange budget left |
-| `c:4:last:6` | request stream's final message at index 4; budget down to 6 s |
+| `c:4:last:6` | request stream's final message, after entries 0–3; budget down to 6 s |
 | `s:1:10` | status about the **received response 1** — `__stat` carries the code |
 | `s:0:10` + `__stat=499` | cancel the whole exchange (index 0 is meaningless here) |
+| `d:0:7200:10` / `c:1:alive:7189:10` | with liveness: 2-hour budget, 10 s interval; a heartbeat after 10 s quiet |
 
-**Response direction** (executor → invoker) — identical forms, timeout omitted:
-`d:0` · `c:7:last` · `s:3` · `s:0`
+**Response direction** (executor → invoker) — identical forms, timeout and liveness omitted:
+`d:0` · `c:7:last` · `c:7:alive` · `s:3` · `s:0`
 
 <!--
 Walk one request-direction and one response-direction value out loud, character by
@@ -437,19 +482,47 @@ Cheap slide, but it closes off a question that came up in every previous review.
 
 - Invoker configures an **exchange timeout** — total elapsed budget, **not** an inactivity timer,
   and it never resets. Configurable default; positive, finite, rounded up to whole seconds
-- Both sides run **local** countdowns: invoker from sending request 0, executor from receiving it
-- On expiry a side reports the timeout to its own app and stops — **no timeout status is ever sent**;
-  the peer reaches its own timeout independently
+- Both sides run **local** countdowns: invoker from sending request 0, executor from the first
+  request-direction message it receives, using that message's remaining budget
+- On expiry a side reports the timeout to its own app and stops — **no timeout status is sent** for
+  the budget; the peer reaches its own timeout independently
 - Every request-direction message repeats the **remaining** budget, so a replacement executor
   inherits the true time left
 
-**Per-message expiry**: defaults to the remaining budget, always **capped** at it, must be positive and
-finite — a message can never outlive its exchange. The receiver reuses it as the de-dup cache lifetime.
+**Per-message expiry**: defaults to the remaining budget, always **capped** at it, positive and rounded up
+— a message can never outlive its exchange (except an `alive`, whose expiry is `L`; a late one is simply
+discarded), and is never sent with `0` (some clients read `0` as "never
+expires"). Receivers don't check it: the broker may count it down to `0`.
+No redelivery can arrive after it expires, so the tombstone outlasting it is enough for de-dup.
 
 <!--
-Rejected alternative worth naming: an idle timeout with heartbeats. It supports unbounded
-streams but adds heartbeat traffic and a second, clashing timeout semantic. Deferred until
-a customer actually needs an unbounded stream — flag it as an open discussion item.
+The budget caps how long an exchange may run. On its own it is also the only way a dead peer is noticed,
+so a 2-hour backfill would hang 2 hours after its executor dies — that is what liveness (next slide) fixes.
+-->
+
+---
+
+## Liveness: run long, detect failure fast
+
+- **Two settings, two jobs:** the exchange budget caps how long the exchange may run; the opt-in
+  **liveness interval `L`** caps how long a dead or stuck peer goes unnoticed
+- The invoker sets `L` per exchange; it rides after the timeout on every request-direction message
+- **Heartbeat** after `L` with nothing else sent: `c:<next index>:alive` while the stream is open —
+  takes no index, never surfaced, expiry `L`; a repeat of its own `last` after sending it; a re-issued
+  `Canceled` while `Canceling`. So a lost `last` or `Canceled` still gets through
+- **Detection:** a 3×`L` timer, restarted by any message from the peer → liveness timeout + best-effort
+  **`Unresponsive`** (`s:0`, `__stat=408`); only one side noticed, so it is announced
+- **Signal source:** automatic (SDK timer — process is alive), or, executor only, **reported progress**
+  (a heartbeat only after new progress, at least once per `L`, and at once if `L` has already passed —
+  catches a hung handler). Executor default,
+  per-exchange override
+
+<!--
+History: an idle timeout + SDK heartbeat replaced the budget for two days in July and was set aside
+(complexity, no customer case, and an SDK heartbeat masks a hung handler). Alex's backfill case brought it
+back in a different shape: alongside the budget rather than instead of it, opt-in, and with an app-level
+progress mode that answers the hung-handler objection. Bonus: a crashed executor that already acked the
+single request (takeover gap) is detected in 3×L instead of at the budget.
 -->
 
 ---
@@ -457,12 +530,20 @@ a customer actually needs an unbounded stream — flag it as an open discussion 
 ## Cancellation: `499`, and one message does both jobs
 
 - Either side may cancel while the exchange is active; cancellation is **exchange-scoped**
-- Sent as a status message: `__stream=s:0` (+ timeout on the request direction), `__stat=499`
+- Sent as a status message: `__stream=s:0` (+ timeout, and liveness interval if on, on the request
+  direction), `__stat=499`; the initiator may attach its reason as user properties, the answer carries none
 - **The initiating cancel and its confirmation are the same message** — so receiving `Canceled`
   always means the exchange is over, no matter who started it
-- Idempotent: re-issue freely; a terminal tombstone **re-answers** a repeated cancel
-- After sending, a side keeps delivering **in-flight** entries to its app until the peer's
-  `Canceled` arrives or the exchange times out
+- Idempotent: re-issue freely; the side that **answered** re-answers a repeated cancel from its
+  tombstone. The answer itself is never answered, so the two sides can't loop
+- The sender is **`Canceling`** (not terminal) until the answer arrives: it stops producing but keeps
+  delivering **in-flight** entries to its app (completing gracefully if its own `last` was already sent and
+  the peer's `last` arrives first); the exchange timeout — or, with liveness on, 3×`L` of
+  silence — ends it if no answer comes
+- The receiver answers and is **`Canceled`** at once — the sender's entries all precede its `Canceled`
+  on the same topic, so nothing is left to drain
+- An executor with **no state** for the exchange — a replacement after a crash — answers the cancel too
+  (without running the handler), so a canceling invoker isn't left waiting
 
 Invoker cancels on the command topic (with `$partition`); executor cancels on the response topic.
 
@@ -474,28 +555,95 @@ recoverable.
 
 ---
 
-## Errors: protocol violations only
+## Errors: protocol violations and stream failures
 
 A **protocol violation** is a correlation-matched message that breaks the wire contract:
 
-- payload cannot be deserialized to the stream's type
-- missing or malformed `__stream`
-- incompatible streaming protocol version
+- payload cannot be deserialized to the stream's type, or has an unsupported content type (`415`)
+- missing or malformed `__stream` — incl. a non-canonical number, or the timeout on the wrong direction
+- another required property missing or invalid — e.g. `__ts` on data or control, `__stat` on a status
+- incompatible or missing streaming protocol version (`505`)
 - published at **QoS 0**
-- **sequencing break** — data after `last`, or a request `last` with no preceding entry
+- **sequencing break** — new data after `last`, or a request `last` at index 0 (an index going back is a
+  restarted producer, not a violation — strict completeness turns it into `Incomplete`)
 
 Any of these is **terminal**: recipient returns `s:<index>` + `__stat` (index is diagnostic only),
-both sides end the exchange. Unmatched or junk data is acknowledged and discarded — it never kills a stream.
+both sides end the exchange. A message for a terminal exchange is ignored. One for **no** exchange: the
+invoker discards it; the executor treats data as the start of an exchange and validates it before
+running the handler (a rejected first message never reaches it), rejects an unmatched `last` (`400` at
+index 0, `412` above 0), answers a `Canceled`, and discards the rest.
 
-**Application errors are out of scope.** `__apErr` is never set on a streaming message and is ignored
-if present; an app signals its own errors as ordinary data entries. Success is implicit — no status means accepted.
+A **stream failure** is a producer ending its own stream with an error: `s:0`, `__stat=500`, plus
+ADR 21's `AppErrCode` / `AppErrPayload` for an **application error**, or none for an **execution failure**
+(a throwing handler). Terminal, not answered; entries sent before it still arrive first, then the
+consumer's stream ends with the error. `__apErr` is never set. Errors about one item that don't end the
+stream stay ordinary entries. Success is implicit — no status means accepted. The SDK sends `last` only when
+the app's stream completes normally (after its cleanup), and `Failed` if completing it throws — e.g. an OPC UA
+backfill completes only after every node's continuation chain has finished. A producer never sends `Failed`
+after its own `last`; one that arrives after a closed stream (a replacement executor that didn't know) ends
+the exchange but leaves the stream's normal end in place.
 
 <!--
-Expect pushback on application errors. The argument: an application error is a value your
-schema should express, and putting it in the transport forces every language SDK to model
-a second error channel that codegen cannot type.
+This reopens application errors, removed in review 2 for lack of a requirement. The streaming-responses
+scenario paper now requires failures to surface as stream errors. It keeps the review's constraints:
+terminal (no per-entry linkage), no __apErr, ADR 21 headers, payload modeling still allowed.
 -->
 
+---
+
+## Flow control: paced producer, bounded consumer
+
+- **Producer pacing** — the SDK takes the next entry from the app only after the broker accepted
+  the previous one (QoS 1 PUBACK). Not accepted before the exchange timeout → the exchange times out;
+  rejected by the broker → best-effort `Failed`. Either way the producer sees the error
+- **Publishing order** — data, `last`, `alive`, and a side's own statuses go to the MQTT client in one
+  sequence; `c:N` counts only entries already handed over. Otherwise a timer's `alive` or a `Canceled`
+  could overtake an entry in flight: a false `Incomplete`, or a status that arrives before data it follows
+- **Bounded consumer buffer** — received entries wait until the app takes them; configurable limit,
+  finite default. Auto-ack happens on receipt into the buffer, **not** when the app takes the entry
+- **Overflow** — an entry arriving at a full buffer ends the exchange: `s:<index>` + `__stat=429`
+  to the producer. Terminal, not answered; the consumer's app gets the buffered entries, then the error
+- **Consumer-set pace** — broker pacing doesn't slow a producer to the consumer: a fast producer and a
+  slow consumer end in `Overflow`. To avoid that, use **batch pull**: the invoker asks for the next
+  batch on the request stream, which stays open until the last batch; the executor answers with up to
+  that many entries. An integration picks single request (simple, can overflow) or batch pull (paced);
+  an SDK shortcut may run batch pull for the caller
+- The backlog between them waits at the broker, bounded by message expiry and the subscriber queue limit
+
+<!--
+Why not hold acks to slow the producer? MQTT acks go out in order across the whole connection, so holding
+one back for a slow stream stalls every other stream and subscription on that client — and once Receive
+Maximum is reached, the broker stops delivering anything. That answers the open "beyond receive maximum"
+question: acks are not a pacing mechanism. Pacing by broker acceptance and retrying until the timeout is
+what the scenario paper's AK7R6 comment asked for.
+-->
+---
+
+## Strict completeness: required for complete delivery
+
+- **Default:** entries surface as they arrive; `last` completes the stream even if an entry was lost
+  or another producer took over — the app can see index and timestamp and decide
+- **Required:** a command whose result is treated as the complete set (e.g. a backfill) declares
+  **complete delivery** in its definition → strict on both sides, every exchange, shortcut included;
+  can't be turned off for a call. Other commands may opt in per consumer (checks only that consumer's
+  received stream; multi-request end-to-end completeness requires both sides)
+- **Strict:** the consumer expects indexes `0, 1, 2…`
+  from **one** producer (node ID in the HLC timestamp of the first message, even an `alive` — stale
+  QoS 1 redelivered `alive`s are filtered by timestamp), and
+  `c:N:last` right after entry `N−1`, from that same producer
+- Any mismatch — lost entry at the start, middle, or **tail**, index going back, new node ID → the
+  consumer sends **`Incomplete`** (`s:<index>` + `__stat=412`), terminal and not answered; its app gets
+  the good entries, then an incomplete-stream error, and the producer's app gets it from the peer
+- Why the SDK, not the app: `last` is never surfaced, so only the SDK can see a missing tail — and the
+  single-request shortcut hides index and timestamp entirely
+- Proves receipt of what was emitted — not that the producer read everything, nor exactly-once
+
+<!--
+Default stays permissive because takeover is legitimate for some uses (July 21/28 reviews). A complete-delivery
+command can't skip the check (Alex's follow-up). Declared on the command, not flagged on the wire: the `last`
+rule applies to every stream, so the executor needs no per-exchange signal. Executor-side strict rejects a
+takeover (first request index > 0) before the handler runs.
+-->
 ---
 
 ## Disconnection and recovery
@@ -505,18 +653,30 @@ a second error channel that codegen cannot type.
   side's stream state is gone and the peer falls back to its timeout
 - A queued message keeps only its **remaining** expiry — it may lapse before reconnection.
   That entry is lost; entries are self-contained, so this is tolerated
-- **Executor crash is survivable**: shared subscription hands the exchange to another executor, which
-  recovers from the correlation, the repeated stream metadata, and the remaining budget on each request
+- **Executor crash: routing survives, the work doesn't** — shared subscription hands the remaining
+  request messages to another executor, which recovers the exchange's context from the correlation, the
+  stream metadata every message carries, and the remaining budget. Requests the crashed executor already acknowledged
+  are not redelivered (if that included `last`, the replacement gets nothing at first and answers a
+  repeated `last` heartbeat with `Incomplete` `412`, or the invoker times out), and
+  handler state or downstream sessions (e.g. OPC UA continuation points) are lost. A replacement knows
+  it is one (first request index > 0) and should fail if it can't continue
 - A replacement executor restarts response indexes at **0** — hence de-dup on index **and** HLC
-  timestamp: a redelivery repeats both, a restart reuses an index with a **new** timestamp
+  timestamp: a redelivery repeats both, a restart reuses an index with a **new** timestamp (its node ID
+  differs, which also shows the app the producer changed)
 - **Invoker crash is not survivable** — its response topic is unique to it, there is no load balancing
-- `no matching subscribers` PUBACK → surfaced as **`NoAvailableStreamingExecutor`**, exchange ends
+- **Keep the executor count stable during long exchanges** — MQ hashes `$partition` over the group's
+  *current* members, so an executor joining or leaving can move in-flight exchanges, even off a healthy
+  executor (behaves like a takeover; with liveness on, ends the exchange within `L`). Strict completeness
+  turns it into a clean `Incomplete`
+- `no matching subscribers` PUBACK → surfaced as **`NoAvailableStreamingExecutor`**, exchange ends —
+  on the first request or any later one; the executor does the same on the response topic
+  (**`NoAvailableStreamingInvoker`**: the invoker's session is gone) instead of producing for no one
   (broker-specific assumption, guarded by end-to-end tests)
 
 <!--
-Two accepted limitations on this slide: no invoker recovery, and reliance on broker
-behaviour for no-matching-subscribers. Both should be explicitly acknowledged in
-discussion rather than discovered later.
+Three accepted limitations on this slide: no invoker recovery, a stable executor count during long
+exchanges, and reliance on broker behaviour for no-matching-subscribers and `$partition` affinity. All
+should be explicitly acknowledged in discussion rather than discovered later.
 -->
 
 ---
@@ -527,15 +687,17 @@ discussion rather than discovered later.
 // Invoker: supply the request stream, get back the response stream + exchange handle.
 var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(
     requests,                       // IAsyncEnumerable<StreamingExtendedRequest<TReq>>
-    streamMetadata,                 // RequestStreamMetadata
-    exchangeTimeout: TimeSpan.FromSeconds(30));
+    exchangeTimeout: TimeSpan.FromHours(2),
+    livenessInterval: TimeSpan.FromSeconds(10));   // optional: dead executor detected within ~30 s
 
 await foreach (var r in responses.Entries) { /* r.Payload, r.Metadata.Index, .Timestamp */ }
 await exchange.Completion;          // faults or cancels on any non-graceful terminal
 
 // Executor: request stream in, response stream out.
-executor.OnStreamingCommandReceived = (requests, requestMeta, exchange) => (responses, responseMeta);
+executor.OnStreamingCommandReceived = (requests, requestMeta, exchange) => responses;
 executor.AutomaticallyAcknowledgeRequests = true;   // false -> ack each entry yourself
+executor.DefaultLivenessMode = LivenessMode.ReportedProgress;   // handler calls exchange.ReportProgress()
+invoker.StreamBufferLimit = 1000;                    // full buffer ends the exchange with Overflow
 ```
 
 Illustrative only — Rust and Go will expose the equivalent shapes idiomatically.
@@ -557,10 +719,15 @@ Decisions I want from this room:
 
 1. **Separate pattern** — agreed, or push to fold into unary RPC?
 2. **`__stream` shape** — sign off, or last objections to the tagged-form grammar?
-3. **Accepted limitations** — no invoker recovery, no ordering guarantee, no in-pattern chunking
-   (deferred to ADR 33), no application-error channel
-4. **Timeout model** — total exchange budget now; idle + heartbeat deferred. Does anyone have a
-   customer scenario that needs an unbounded stream?
+3. **Accepted limitations** — no invoker recovery, no ordering guarantee, no in-pattern chunking, a stable
+   executor count during long exchanges
+   (ADR 34)
+4. **Application errors** — reopened: a terminal `Failed` status with ADR 21 headers, now that the
+   streaming-responses scenarios require failures to surface as stream errors
+5. **Timeout model** — total exchange budget, plus opt-in liveness (heartbeats, 3× window,
+   `Unresponsive` `408`) so long exchanges still detect a dead peer quickly
+6. **Flow control** — producer paced by broker acceptance, bounded consumer buffer with `Overflow`
+   (`429`), consumer-set pace via the request stream; no credit signal
 
 <!--
 Land the plane here, then open the floor. If the room only settles items 1 and 2 today,
@@ -599,13 +766,17 @@ own from the first request it sees, so a replacement executor gets the true rema
 a crash. The invoker cannot resume a response stream after a crash, so it would buy nothing.
 
 **"Does `last` mean the exchange is over?"** No — it closes **one** stream. Control still flows; the
-exchange ends only when both close, or on cancel / timeout / protocol violation.
+exchange ends only when both close, or on cancel / failure / overflow / incomplete / timeout / protocol violation / unreachable peer.
 
-**"What if the peer never sends `last`?"** The exchange timeout is the backstop; each side terminates
-locally without needing the peer.
+**"What if the peer never sends `last`?"** With liveness on, its silence ends the exchange within 3×`L`;
+otherwise the exchange timeout is the backstop. Each side terminates locally without needing the peer.
 
-**"Can we add idle timeout later?"** Possible, but two timeout semantics would clash. Better to decide
-now if there is a real unbounded-stream scenario.
+**"Don't two timers clash?"** Not when they have separate jobs: the budget limits how long the exchange
+may run, liveness limits how long failure goes unnoticed. Whichever fires first ends the exchange and
+says which one it was.
+
+**"Why not slow the producer by holding acks?"** MQTT acks go out in order per connection, so holding
+one for a slow stream stalls every other stream on that client. Acks are not a pacing mechanism.
 
 ---
 
@@ -615,11 +786,11 @@ now if there is a real unbounded-stream scenario.
 | --- | --- |
 | Executor decides per-invocation whether to stream | Forces the streaming API on every caller; awkward for the 1:1 case |
 | Same protocol as unary RPC | Unrepresentable states, optional-handler problem, cache mismatch |
-| Idle timeout kept alive by heartbeats | Heartbeat traffic + per-message resets + extra failure modes; revisit only for a real unbounded stream |
+| Idle timeout kept alive by SDK heartbeats, **instead of** a budget | No cap on duration, and an SDK heartbeat masks a hung handler — liveness keeps the budget and adds a progress mode |
 | Account for broker-side time so both sides expire together | Extra metadata for an uncommon case |
 | gRPC-style "time from final request to final response" | Assumes a live connection; blind to a crashed peer |
 | First message's expiry interval = exchange timeout | Misuses message expiry; risks long broker retention |
-| Send a terminal status on local timeout | Needs its own delivery budget; may arrive after the peer is already terminal |
+| Send a terminal status when the budget expires | Needs its own delivery budget; may arrive after the peer is already terminal (a liveness timeout *is* announced) |
 
 ---
 
@@ -629,7 +800,7 @@ now if there is a real unbounded-stream scenario.
   and the illustrative .NET API
 - **Diagrams:** `doc/dev/adr/0025-rpc-streaming-lifecycle-diagrams.md` — 10 rendered Mermaid diagrams
   (shared lifecycle, establishment, full duplex, timeout, both cancellation directions, protocol
-  error, fatal failure, packet classification, `__stream` anatomy)
+  error, stream failure, packet classification, `__stream` anatomy)
 - **Related ADRs:** 0006 decoupled caching · 0007 HLC timestamp · 0008 protocol split ·
   0009 protocol error structure · 0016 response topic pattern
 - **Reference docs:** `doc/reference/command-timeouts.md` · `doc/reference/shared-subscriptions.md` ·
