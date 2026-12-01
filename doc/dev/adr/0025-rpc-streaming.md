@@ -6,6 +6,8 @@ Users have expressed a desire to allow more than one request and/or more than on
 
 ## Requirements
 
+The key words "MUST", "MUST NOT", "SHOULD", and "MAY" in this document are to be interpreted as described in [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119) and [RFC 8174](https://www.rfc-editor.org/rfc/rfc8174) when, and only when, they appear in all capitals.
+
  - A single command invocation MUST support an arbitrary number of command requests and responses.
    - A producer MUST be able to send its first request or response without knowing the total number of entries in advance.
    - A stream MAY contain exactly one entry.
@@ -14,7 +16,7 @@ Users have expressed a desire to allow more than one request and/or more than on
  - When exposed to the user, each request and response MUST include the index of its position within the stream.
  - The protocol MUST support multiple independent streaming commands simultaneously.
  - How long an exchange may run and how quickly a dead or unresponsive peer is detected MUST be configurable separately, so a long-running exchange does not delay failure detection (see [liveness](#liveness)).
- - An operation whose result the caller treats as the complete set — for example a historian backfill — MUST declare **complete delivery** on its command. For such a command the SDK MUST apply [strict completeness](#strict-completeness) to every exchange, on both sides, and MUST NOT allow it to be turned off for a call. Other commands MAY remain permissive, which is the default.
+ - A command MUST be able to declare **complete delivery**, for an operation whose result the caller treats as the complete set — for example a historian backfill. For such a command the SDK MUST apply [strict completeness](#strict-completeness) to every exchange, on both sides, and MUST NOT allow it to be turned off for a call. Other commands MAY remain permissive, which is the default.
  - The SDK MUST NOT buffer stream entries without bound on either side: a producer is paced by the broker, and a consumer's buffer is limited (see [flow control](#flow-control)).
  - The invoker and the executor MUST each be able to cancel the exchange — both streams together — at any time.
  - The invoker and the executor MUST be able to send their requests and responses at arbitrary times relative to one another, except that the invoker MUST initiate the streaming invocation with a request.
@@ -22,8 +24,8 @@ Users have expressed a desire to allow more than one request and/or more than on
    - Likewise, the invoker MAY send a request in reaction to a received response.
  - The invoker and the executor MUST each be able to end their own stream gracefully at any time.
    - A side that does not know in advance whether an entry will be its last MUST still be able to end its stream afterward without sending another full entry.
- - If an executor crashes for any reason, the request stream MUST be able to be picked up by another executor in the group — or by the same executor after it restarts.
-   - This is routing of the request messages the crashed executor had not yet acknowledged; the crashed handler's state is not recovered (see [disconnection and recovery](#disconnection-and-recovery)).
+ - If an executor crashes for any reason, the exchange's later request messages MUST reach another executor in the group — or the same executor after it restarts — rather than being stranded.
+   - This is routing only: a message the crashed executor had already received reaches a replacement only if the broker redelivers it, the crashed handler's state is not recovered, and a command that declares complete delivery rejects the takeover (see [disconnection and recovery](#disconnection-and-recovery)).
 
 ## Non-requirements
 
