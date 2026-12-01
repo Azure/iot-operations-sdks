@@ -480,7 +480,8 @@ so a 2-hour backfill would hang 2 hours after its executor dies — that is what
 - **Detection:** a 3×`L` timer, restarted by any message from the peer → liveness timeout + best-effort
   **`Unresponsive`** (`s:0`, `__stat=408`); only one side noticed, so it is announced
 - **Signal source:** automatic (SDK timer — process is alive), or, executor only, **reported progress**
-  (heartbeats only while the app reports progress — catches a hung handler). Executor default,
+  (a heartbeat only after new progress, at least once per `L`, and at once if `L` has already passed —
+  catches a hung handler). Executor default,
   per-exchange override
 
 <!--

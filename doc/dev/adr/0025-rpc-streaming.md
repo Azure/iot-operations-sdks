@@ -227,7 +227,7 @@ The exchange timeout limits how long an exchange may run; **liveness** limits ho
 What keeps a side's heartbeats going is chosen for the stream it produces:
 
 - **Automatic** (default): the SDK sends `alive` on its timer. This shows that the process and its connection are alive, not that the application's work is progressing. The invoker always uses this mode.
-- **Reported progress** (executor only): the SDK sends `alive` only if the application has reported progress since the last message on the response stream — through the exchange handle, which sets a flag and sends nothing itself. A data entry counts as progress. A handler that hangs stops reporting, its heartbeats stop, and the invoker detects it. The application must report progress more often than every 3×`L` — for example on every page of a history read, including an empty page that still carries a continuation point. After the executor's own `last`, its heartbeats revert to automatic.
+- **Reported progress** (executor only): the application reports progress through the exchange handle, which only records it; a data entry also counts as progress. The SDK sends `alive` as soon as both hold: at least `L` has passed since the last message on the response stream, and progress has been reported since that message. Sending any message on the response stream — a data entry or an `alive` — clears the recorded progress, so each heartbeat needs new progress, and progress reported after `L` has already passed goes out at once rather than at the next interval. A handler that hangs stops reporting, its heartbeats stop, and the invoker detects it. To keep the tolerance of two lost or late heartbeats, the application reports progress at least once every `L` — for example on every page of a history read, including an empty page that still carries a continuation point; a gap approaching 3×`L` leaves no margin, and a longer one is treated as a hang. After the executor's own `last`, its heartbeats revert to automatic.
 
 The executor sets a default mode for its exchanges and may override it per exchange through the exchange handle. The mode is not on the wire; the peer only sees heartbeats arrive or stop.
 
@@ -482,7 +482,8 @@ public interface IExchangeHandle
     // Executor only: the liveness mode for this exchange's response stream; overrides the executor's default.
     LivenessMode LivenessMode { get; set; }
 
-    // Reported-progress mode: lets the next heartbeat go out. Sends nothing itself; cheap to call often.
+    // Reported-progress mode: records progress. The SDK sends at most one `alive` per L for it — at once if L
+    // has already passed since the last response-stream message. Cheap to call often; call at least once per L.
     void ReportProgress();
 }
 
