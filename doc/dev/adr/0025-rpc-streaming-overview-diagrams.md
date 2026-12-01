@@ -72,8 +72,8 @@ classDiagram
     }
 
     class StreamMetadata["Stream metadata, per direction"] {
-        repeated on every message
-        read once by the consumer
+        derived by the SDK from every message
+        no application properties
     }
 
     class DataMessage["Data message, tag d"] {
@@ -118,7 +118,7 @@ classDiagram
 | **Exchange** | One invocation: one correlation GUID, two half-streams, one timeout, one cancellation. |
 | **Half-stream** | One direction's ordered entries, with its own index counter, closed by its producer's `last`. |
 | **Stream entry** | A user payload plus its per-entry metadata — index, HLC timestamp, user properties. |
-| **Stream metadata** | Metadata for a whole direction. Request- and response-stream metadata are **different** (asymmetric). Repeated on every message so losing the first message does not lose it. |
+| **Stream metadata** | Metadata for a whole direction. Request- and response-stream metadata are **different** (asymmetric). The SDK derives it from the topic and MQTT properties every message carries — correlation, invoker client id, topic tokens, partition, content type, payload format — so losing the first message does not lose it. Application-defined properties are always per entry. |
 | **`last`** | A standalone control message that closes the producer's own stream — no payload, no application user properties, so a stream can be ended at any moment. |
 | **Status message** | No payload either — carries `499` (`Canceled`) for the whole exchange, or a `4xx`/`5xx` protocol error about a received message. |
 | **Command topic** | Invoker → executor, a **shared** subscription so an executor crash does not strand the exchange. Every packet on it carries `$partition` = invoker client id, so the group keeps routing to the same executor. |

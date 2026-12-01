@@ -189,12 +189,14 @@ Every entry is a user **payload** plus metadata, and metadata lives at two scope
 | Scope | Applies to | On the wire |
 | --- | --- | --- |
 | **Message** metadata | the single entry it travels with | that entry's user properties |
-| **Stream** metadata | the whole stream in one direction | repeated on every message, read once |
+| **Stream** metadata | the whole stream in one direction | derived by the SDK from the topic and MQTT properties every message carries |
 
 - Stream metadata is **asymmetric**: request-stream metadata ≠ response-stream metadata
-  (mirrors unary RPC's request/response metadata)
-- It repeats on every message so that **losing the first message does not lose it** — which is also
-  what lets a replacement executor recover mid-stream
+  (mirrors unary RPC's request/response metadata, minus user properties)
+- It is **SDK-derived only** — correlation, invoker client id, topic tokens, partition (request), content type
+  and payload format (both); app-defined properties are always per entry, so the two never collide on the wire
+- Every message carries what it comes from, so **losing the first message does not lose it** — which is also
+  what lets a replacement executor recover mid-stream, even from a lone `last`
 
 <!--
 "Repeat and read once" is the recurring trick in this design: anything a late joiner or
@@ -637,7 +639,7 @@ takeover (first request index > 0) before the handler runs.
   That entry is lost; entries are self-contained, so this is tolerated
 - **Executor crash: routing survives, the work doesn't** — shared subscription hands the remaining
   request messages to another executor, which recovers the exchange's context from the correlation, the
-  repeated stream metadata, and the remaining budget. Requests the crashed executor already acknowledged
+  stream metadata every message carries, and the remaining budget. Requests the crashed executor already acknowledged
   are not redelivered (if that included `last`, the replacement gets nothing and the invoker times out), and
   handler state or downstream sessions (e.g. OPC UA continuation points) are lost. A replacement knows
   it is one (first request index > 0, or an empty request stream) and should fail if it can't continue
@@ -664,7 +666,6 @@ discussion rather than discovered later.
 // Invoker: supply the request stream, get back the response stream + exchange handle.
 var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(
     requests,                       // IAsyncEnumerable<StreamingExtendedRequest<TReq>>
-    streamMetadata,                 // RequestStreamMetadata
     exchangeTimeout: TimeSpan.FromHours(2),
     livenessInterval: TimeSpan.FromSeconds(10));   // optional: dead executor detected within ~30 s
 
@@ -672,7 +673,7 @@ await foreach (var r in responses.Entries) { /* r.Payload, r.Metadata.Index, .Ti
 await exchange.Completion;          // faults or cancels on any non-graceful terminal
 
 // Executor: request stream in, response stream out.
-executor.OnStreamingCommandReceived = (requests, requestMeta, exchange) => (responses, responseMeta);
+executor.OnStreamingCommandReceived = (requests, requestMeta, exchange) => responses;
 executor.AutomaticallyAcknowledgeRequests = true;   // false -> ack each entry yourself
 executor.DefaultLivenessMode = LivenessMode.ReportedProgress;   // handler calls exchange.ReportProgress()
 invoker.StreamBufferLimit = 1000;                    // full buffer ends the exchange with Overflow

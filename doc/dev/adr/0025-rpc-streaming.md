@@ -36,7 +36,7 @@ Users have expressed a desire to allow more than one request and/or more than on
    - A consumer that needs to set the pace can do so with the request stream, asking for entries in batches (see [flow control](#flow-control)).
  - Resuming an exchange after the **invoker** crashes or loses its session.
    - The invoker's response topic is unique to it (no load-balancing), so in-flight responses cannot be re-routed.
- - Carrying the application's own timestamps or ordering in the stream metadata.
+ - Carrying the application's own timestamps or ordering in protocol metadata.
    - The HLC timestamp on each entry records when the producer sent it, for de-duplication and restart detection. It is not the time the payload's data was measured or recorded, and entries need not be in data-time order — a historian may read forward or backward, and records from several sources are interleaved. Measurement time, source identity, and quality belong in the payload.
  - Exactly-once processing, or a durable position to resume an interrupted stream from.
    - A stream that completes normally proves only that the consumer received what the producer emitted in that exchange. It does not prove the producer emitted everything the application intended, and retrying an interrupted exchange can deliver the same records again. The index and HLC timestamp identify an entry within one exchange and are not a resume cursor across exchanges; an application that needs exactly-once results de-duplicates or resumes using keys in its own data.
@@ -64,7 +64,7 @@ While RPC streaming shares a lot with normal RPC, we define a new communication 
 Each entry in a request or response stream pairs a user **payload** with **metadata**. That metadata combines two scopes:
 
 - **Message metadata** is scoped to the individual stream entry it travels with.
-- **Stream metadata** applies to a whole stream. The request and response streams carry **different** stream metadata, so this scope is **asymmetric** across directions. On the wire it repeats on every message to survive first-message loss, and is read once.
+- **Stream metadata** applies to a whole stream. The request and response streams carry **different** stream metadata, so this scope is **asymmetric** across directions. It holds only values the SDK derives from the messages' topic and MQTT properties — for the request stream, the correlation, the invoker's client id, the topic tokens, and the partition; for both streams, the content type and payload format indicator of the entries — and never application-defined properties, which are message metadata. Every message carries what these values come from (content type and payload format indicator on every data message), so stream metadata survives first-message loss and is read once.
 
 #### Core abstractions
 
@@ -80,13 +80,13 @@ An exchange is **gracefully complete** only when *both* of its streams have clos
 
 #### Invoker behavior
 
-The invoker supplies the outbound **request stream** together with that stream's metadata; it must contain at least one entry. The invocation establishes the exchange; it does **not** represent completion of the request stream. The invoker activates response reception, sends the mandatory first request, and then returns the inbound **response stream** — without waiting for the second request or for the request stream to end. The common case is a single request answered by a stream of responses; an SDK may offer a shortcut for it that takes that one request and returns the response payloads as a plain async sequence. Such a shortcut may also take a batch size and run [batch pull](#flow-control) itself, keeping the request stream open and asking for the next batch as the caller consumes the previous one. Because a shortcut hides each entry's index and timestamp, its caller cannot detect a lost entry or a producer change itself; a shortcut MUST support [strict completeness](#strict-completeness), and MUST apply it whenever the command declares complete delivery.
+The invoker supplies the outbound **request stream**; it must contain at least one entry. The invocation establishes the exchange; it does **not** represent completion of the request stream. The invoker activates response reception, sends the mandatory first request, and then returns the inbound **response stream** — without waiting for the second request or for the request stream to end. The common case is a single request answered by a stream of responses; an SDK may offer a shortcut for it that takes that one request and returns the response payloads as a plain async sequence. Such a shortcut may also take a batch size and run [batch pull](#flow-control) itself, keeping the request stream open and asking for the next batch as the caller consumes the previous one. Because a shortcut hides each entry's index and timestamp, its caller cannot detect a lost entry or a producer change itself; a shortcut MUST support [strict completeness](#strict-completeness), and MUST apply it whenever the command declares complete delivery.
 
 An empty request stream or setup error fails the invocation before an exchange is returned. Any later request-sending error — including the supplied request stream throwing — terminates the local exchange, stops request publication, and triggers a best-effort [`Failed` status](#stream-failure); it is surfaced through the exchange's completion signal and, while still open, the response stream.
 
 #### Executor behavior
 
-The streaming command executor receives the inbound **request stream** and that request stream's metadata, returns the outbound **response stream** together with that stream's metadata, and can cancel or observe the exchange's completion and timeout.
+The streaming command executor receives the inbound **request stream** and that request stream's metadata, returns the outbound **response stream**, and can cancel or observe the exchange's completion and timeout.
 
 ### MQTT layer protocol
 
@@ -143,7 +143,7 @@ A streaming message carries the MQTT properties of vanilla RPC ([message metadat
 - **Data and control messages** must carry `__ts`: the HLC timestamp is part of the de-dup key, and its node ID identifies the producer.
 - **Every request-direction message** — data, control, or status — carries the response topic and `$partition` (see [topics and routing](#topics-and-routing)).
 - **Only data messages** carry a payload, content type, and payload format indicator. A status message carries `__stat` with a code from [status codes](#status-codes), and never `__apErr`.
-- **Application user properties** appear only on data messages — the entry's message metadata plus the stream metadata — and on an initiating `Canceled` and its re-issues, as the reason for the cancellation.
+- **Application user properties** appear only on data messages, as the entry's message metadata, and on an initiating `Canceled` and its re-issues, as the reason for the cancellation.
 - A missing or invalid property is a [protocol violation](#error-handling), answered as in vanilla RPC's [command errors](../../reference/command-errors.md) (`400`, `415`, or `505`). The exception is a message with unusable correlation data, or one that begins an exchange without a response topic: it can be neither tied to an exchange nor answered, so it is acknowledged and discarded.
 
 #### Exchange lifetime
@@ -168,7 +168,7 @@ A side **consumes** one stream and **produces** the other. The consuming and pro
 - **Stream entry acknowledgement.** Acknowledging an entry is a **stream-level** signal that the consumer is done with it; the framework maps it to the underlying transport acknowledgement, which the consumer never handles directly. By default an entry is acknowledged as soon as the SDK receives it into the consumer's buffer (see [flow control](#flow-control)). **Manual** acknowledgement — holding the ack until processing finishes, so an unacknowledged entry is redelivered rather than lost if the consumer crashes first — is available only to the **executor** (request consumption); the invoker cannot resume a response stream after a crash, so it always auto-acknowledges.
 - **`last` receipt.** On a `last` control message (`c:…:last`), the consumer notifies the user that the stream has ended; it is **not** surfaced as a stream entry ([why `last` is its own message](#last-message-being-its-own-message)). Because delivery order is guaranteed, receiving further **new** data for that stream after its `last` — data that isn't a de-duplicated redelivery — is a protocol violation. A repeated `last` for a stream that has already closed is ignored.
 
-**Producing a stream:** every data message carries the same correlation data, the appropriate [`__stream` metadata](#streaming-user-property), the serialized user payload, and any message metadata plus the stream metadata, at QoS 1. Every data message, `last`, and `alive` also carries the producer's HLC timestamp (`__ts`), whose node ID identifies the producer. The producer ends its stream with a standalone `last` message on the same topic and correlation, once it has [finished successfully](#exchange-completion). Which topic each side uses, and the `$partition` requirement on the command topic, are covered in [topics and routing](#topics-and-routing) above.
+**Producing a stream:** every data message carries the same correlation data, the appropriate [`__stream` metadata](#streaming-user-property), the serialized user payload, and the entry's message metadata as user properties, at QoS 1. Every data message, `last`, and `alive` also carries the producer's HLC timestamp (`__ts`), whose node ID identifies the producer. The producer ends its stream with a standalone `last` message on the same topic and correlation, once it has [finished successfully](#exchange-completion). Which topic each side uses, and the `$partition` requirement on the command topic, are covered in [topics and routing](#topics-and-routing) above.
 
 **Executor-only rules:**
 
@@ -389,7 +389,7 @@ Streaming inherits the [MQTT session client](../../reference/session-client.md)'
 
 An in-flight message survives at the broker only for its [message expiry](#message-level-timeout), which the broker **decrements by the time the message sat queued** — so a redelivered entry has less remaining expiry than when sent and may lapse before reconnection (that entry is then lost, which is tolerated since entries are self-contained). A message's remaining expiry therefore does **not** track the exchange-timeout countdown; the two are independent clocks.
 
-Because the command topic is a [shared subscription](#topics-and-routing), an executor crash does not strand the exchange's routing — another executor in the group receives the exchange's remaining request-direction messages and recovers the exchange's context from the correlation, the repeated stream metadata, and each request's `timeout_length`. Takeover is at the **message** level only:
+Because the command topic is a [shared subscription](#topics-and-routing), an executor crash does not strand the exchange's routing — another executor in the group receives the exchange's remaining request-direction messages and recovers the exchange's context from the correlation, the stream metadata every request-direction message carries, and each request's `timeout_length`. Takeover is at the **message** level only:
 
 - A replacement receives only the request messages the broker delivers to it after the crash. Entries the crashed executor had already **acknowledged** are not redelivered; with automatic acknowledgement that is every entry it received, even ones it hadn't finished processing. An entry it received but never acknowledged may reach the replacement once the crashed session ends, though MQTT only recommends this for shared subscriptions (MQTT 5 §4.8.2). If the crashed executor had already acknowledged the whole request stream, including `last`, the replacement receives nothing at first, and the invoker learns of the crash from its timers: with [liveness](#liveness) on, within 3× the liveness interval, since the crashed executor's heartbeats stop — sooner if the invoker's repeated `last` heartbeat reaches a replacement once the crashed session has ended, because the replacement then sees a request stream with no entry and fails the exchange (below) — otherwise at its [exchange timeout](#exchange-level-timeout).
 - Nothing of the crashed handler carries over: its partial results, its position in the work, or any session it held with a downstream system — for example an OPC UA session, on which browse and history-read continuation points depend.
@@ -461,15 +461,22 @@ public class ReceivedStreamingExtendedRequest<TReq> : StreamingExtendedRequest<T
     public Task AcknowledgeAsync() { ... }
 }
 
-// Stream metadata is asymmetric, mirroring vanilla RPC's request/response metadata.
+// Stream metadata is asymmetric, mirroring vanilla RPC's request/response metadata without UserData:
+// the SDK derives it from the messages; application user properties are per entry (StreamMessageMetadata.UserData).
 public class RequestStreamMetadata
 {
-    ...
+    public Guid CorrelationId { get; }
+    public string? InvokerClientId { get; }
+    public Dictionary<string, string> TopicTokens { get; }
+    public string? Partition { get; }
+    public string? ContentType { get; }
+    public MqttPayloadFormatIndicator PayloadFormatIndicator { get; }
 }
 
 public class ResponseStreamMetadata
 {
-    ...
+    public string? ContentType { get; }
+    public MqttPayloadFormatIndicator PayloadFormatIndicator { get; }
 }
 
 // Raised by a producer's stream to end it with a Failed status carrying the ADR 21 headers;
@@ -489,7 +496,8 @@ public interface IResponseStream<T>
 {
     IAsyncEnumerable<T> Entries { get; set; }
 
-    // Faults if the exchange ends before any response arrives.
+    // Resolves on the first response data entry or `last` (no content type for an empty response stream);
+    // faults if the exchange ends before either arrives.
     Task<ResponseStreamMetadata> StreamMetadata { get; }
 }
 
@@ -526,7 +534,7 @@ public enum LivenessMode
 }
 ```
 
-The invoker supplies the request stream (and its stream-level metadata) and returns the response stream plus the exchange handle:
+The invoker supplies the request stream and returns the response stream plus the exchange handle:
 
 ```csharp
 public abstract class StreamingCommandInvoker<TReq, TResp>
@@ -540,7 +548,6 @@ public abstract class StreamingCommandInvoker<TReq, TResp>
     // livenessInterval: enables liveness; the exchange ends if the executor is silent for 3x this interval.
     public async Task<(IResponseStream<StreamingExtendedResponse<TResp>> Responses, IExchangeHandle Exchange)> InvokeStreamingCommandAsync(
       IAsyncEnumerable<StreamingExtendedRequest<TReq>> requests,
-      RequestStreamMetadata? streamMetadata = null,
       Dictionary<string, string>? additionalTopicTokenMap = null,
       TimeSpan? exchangeTimeout = default,
       TimeSpan? livenessInterval = default,
@@ -568,7 +575,7 @@ public sealed class BackfillInvoker : StreamingCommandInvoker<BackfillRequest, H
 public sealed class BackfillExecutor : StreamingCommandExecutor<BackfillRequest, HistoryRecord> { ... }
 ```
 
-The executor's callback receives the request stream, its stream-level metadata, and the exchange handle, and returns the response stream together with its metadata. It is invoked once per exchange, when the message that begins it passes validation (see [unknown correlation](#exchange-lifetime)):
+The executor's callback receives the request stream, its stream metadata, and the exchange handle, and returns the response stream. It is invoked once per exchange, when the message that begins it passes validation (see [unknown correlation](#exchange-lifetime)):
 
 ```csharp
 public abstract class StreamingCommandExecutor<TReq, TResp> : IAsyncDisposable
@@ -579,7 +586,7 @@ public abstract class StreamingCommandExecutor<TReq, TResp> : IAsyncDisposable
         IAsyncEnumerable<ReceivedStreamingExtendedRequest<TReq>>,
         RequestStreamMetadata,
         IExchangeHandle,
-        (IAsyncEnumerable<StreamingExtendedResponse<TResp>> Responses, ResponseStreamMetadata Metadata)> OnStreamingCommandReceived { get; set; }
+        IAsyncEnumerable<StreamingExtendedResponse<TResp>>> OnStreamingCommandReceived { get; set; }
 
     // false -> the callback must ack each request entry manually.
     public bool AutomaticallyAcknowledgeRequests { get; set; } = true;
