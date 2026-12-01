@@ -384,7 +384,7 @@ which forced every reader to know which slots were meaningful for which message 
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `message_index` | uint | **d**: position in the **producer's** stream — each data message takes the next index. **c**: entries sent so far — takes no index. **s**: index of the **received** message the status is about (the *peer's* counter). |
+| `message_index` | uint | **d**: position in the **producer's** stream — each data message takes the next index. **c**: entries sent so far — takes no index. **s**: index of the **received** message the status is about (the *peer's* counter) — or `0`, ignored, for whole-exchange outcomes (`499`, `500`, `408`) and for a message with an unreadable `__stream`. |
 | `control_command_word` | `last`, `alive` | **c** only — `last` closes the producer's stream; `alive` is a liveness heartbeat. No payload, no app user properties. |
 | `timeout_length` | uint | Invoker's **remaining exchange budget in seconds**. **Request direction only**; omitted executor → invoker. |
 | `liveness_interval` | uint | Invoker's **liveness interval in seconds**, after the timeout. **Request direction only**, present only when liveness is on. |
