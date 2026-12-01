@@ -289,8 +289,7 @@ sequenceDiagram
 ## 7. Protocol Error Terminates the Exchange
 
 A **protocol violation** — a correlation-matched message that breaks the wire contract (an undeserializable
-payload, a malformed `__stream`, an incompatible protocol version, a QoS 0 publish, a missing or zero
-message expiry, or a sequencing break) —
+payload, a malformed `__stream`, an incompatible protocol version, a QoS 0 publish, or a sequencing break) —
 is **terminal**. The recipient sends a status message (`s:<index>` + `__stat` `4xx`/`5xx`) back to the
 sender identifying the offending entry, and **both parties then end the exchange** and send no further
 entries. The index is diagnostic context only. A failure of the sender's own stream — an application

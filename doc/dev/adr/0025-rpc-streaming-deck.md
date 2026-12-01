@@ -488,8 +488,9 @@ Cheap slide, but it closes off a question that came up in every previous review.
 - Every request-direction message repeats the **remaining** budget, so a replacement executor
   inherits the true time left
 
-**Per-message expiry**: defaults to the remaining budget, always **capped** at it, must be positive and
-finite — a message can never outlive its exchange, and a missing or zero expiry is a protocol violation.
+**Per-message expiry**: defaults to the remaining budget, always **capped** at it, positive and rounded up
+— a message can never outlive its exchange, and is never sent with `0` (some clients read `0` as "never
+expires"). Receivers don't check it: the broker may count it down to `0`.
 No redelivery can arrive after it expires, so the tombstone outlasting it is enough for de-dup.
 
 <!--
@@ -560,7 +561,6 @@ A **protocol violation** is a correlation-matched message that breaks the wire c
 - another required property missing or invalid — e.g. `__ts` on data or control, `__stat` on a status
 - incompatible or missing streaming protocol version (`505`)
 - published at **QoS 0**
-- no message expiry, or an expiry of zero
 - **sequencing break** — new data after `last`, or a request `last` at index 0 (an index going back is a
   restarted producer, not a violation — strict completeness turns it into `Incomplete`)
 

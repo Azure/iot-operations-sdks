@@ -113,7 +113,7 @@ To convey streaming context, each message carries a `__stream` MQTT user propert
 | ---- | ---- | ---- |
 | `message_index` | uint | **data**: position of this entry within the producer's stream; each data message takes the next index. **control**: the number of entries the producer has sent so far — `c:N:…` means entries `0` to `N−1` have been sent; a control message takes no index. **status**: for a status about a **received** message — a protocol violation (`400`, `415`, `505`), `Overflow` (`429`), or `Incomplete` (`412`) — that message's `message_index` (the peer's counter, not the producer's); `0` when the message had no readable `__stream` to take it from. For a status about the **whole exchange** — `Canceled` (`499`), `Failed` (`500`), or `Unresponsive` (`408`) — always `0`, and the receiver ignores it. |
 | `control_command_word` | `last`, `alive` | **control** form only — `last` is the standalone final message that closes the producer's stream; `alive` is a [liveness](#liveness) heartbeat that changes nothing in the stream. Neither carries a payload or application-provided user properties. |
-| `timeout_length` | uint | The invoker's current timeout counter (exchange time remaining), in seconds; **request-direction only** (invoker → executor), omitted on response-direction messages. |
+| `timeout_length` | uint | The invoker's current timeout counter (exchange time remaining), in seconds, rounded up so it is never `0`; **request-direction only** (invoker → executor), omitted on response-direction messages. |
 | `liveness_interval` | uint | The invoker's [liveness](#liveness) interval for the exchange, in seconds; **request-direction only**, after `timeout_length`, and present only when liveness is enabled. |
 
 Examples:
@@ -141,7 +141,7 @@ Because the command topic is a shared subscription, **every** command-topic pack
 
 A streaming message carries the MQTT properties of vanilla RPC ([message metadata](../../reference/message-metadata.md)) — a request-direction message those of a request, a response-direction message those of a response — with these differences:
 
-- **Every message** carries `__stream`, a positive message expiry in both directions, and `__protVer` with the streaming protocol version (see [protocol versioning](#protocol-versioning)); a missing version is answered with `505`, not taken as `0.1`.
+- **Every message** carries `__stream`, a positive message expiry in both directions — set by the sender and not checked by the receiver (see [message level timeout](#message-level-timeout)) — and `__protVer` with the streaming protocol version (see [protocol versioning](#protocol-versioning)); a missing version is answered with `505`, not taken as `0.1`.
 - **Data and control messages** must carry `__ts`: the HLC timestamp is part of the de-dup key, and its node ID identifies the producer.
 - **Every request-direction message** — data, control, or status — carries the response topic and `$partition` (see [topics and routing](#topics-and-routing)).
 - **Only data messages** carry a payload, content type, and payload format indicator. A status message carries `__stat` with a code from [status codes](#status-codes), and never `__apErr`.
@@ -233,7 +233,7 @@ A local timeout terminates only that side's exchange state; neither side sends a
 
 ##### Message level timeout
 
-We will allow users to set the message expiry interval of each message in a request/response stream manually; if unset, it defaults to the exchange timeout's **current remaining value** at the moment the message is sent. A manually set value is always **capped** at that same current remaining exchange timeout — so a message can never outlive the exchange, and the usable expiry only shrinks as the exchange counts down. Every stream message _must_ include a positive, finite message expiry — a message with no (or zero) expiry is a [protocol violation](#error-handling). Because no redelivery can arrive after its message expires, the expiry also bounds how long a consumer must remember what it has received, which the [tombstone](#exchange-lifetime) outlasts (vanilla RPC has the [same requirement](../../reference/command-timeouts.md#input-values)).
+We will allow users to set the message expiry interval of each message in a request/response stream manually; if unset, it defaults to the exchange timeout's **current remaining value** at the moment the message is sent. A manually set value is always **capped** at that same current remaining exchange timeout — so a message can never outlive the exchange, and the usable expiry only shrinks as the exchange counts down. A sender always sets a positive message expiry: it rounds a partial second up and never sends `0` — some MQTT clients use `0` to mean no expiry at all, so the message would never expire — and it sends nothing for an exchange whose timeout has already passed. `timeout_length` is rounded the same way, so a replacement executor never receives `0`. A receiver does not check the expiry: the broker decrements it by the time the message waited and may forward `0` once less than a second remains, which some clients cannot tell apart from a message with no expiry. Because no redelivery can arrive after its message expires, the expiry also bounds how long a consumer must remember what it has received, which the [tombstone](#exchange-lifetime) outlasts (vanilla RPC has the [same requirement](../../reference/command-timeouts.md#input-values)).
 
 ##### Liveness
 
@@ -309,8 +309,7 @@ A **protocol violation** is a message that **belongs to the exchange** — its c
 - has a missing or **malformed `__stream`** property — including a number not in the `<uint>` form, or `timeout_length` missing on a request-direction message or present on a response-direction one;
 - lacks another required [property](#message-properties), or carries an invalid value for one — for example `__ts` on a data or control message, or `__stat` on a status message;
 - declares an **incompatible streaming protocol version**, or none;
-- is published at **QoS 0** (every stream message must be QoS 1);
-- has **no message expiry**, or an expiry of zero; or
+- is published at **QoS 0** (every stream message must be QoS 1); or
 - **breaks stream sequencing** — a new (not de-duplicated) data entry after the stream's `last`, or a request stream whose `last` is at index `0`.
 
 Without [strict completeness](#strict-completeness), an index that goes back or repeats with a new timestamp, or a `last` that counts fewer entries than were already received, is not a violation: it is how a restarted or replacement producer looks (see [disconnection and recovery](#disconnection-and-recovery)). Strict completeness ends such a stream with `Incomplete` instead.
@@ -445,7 +444,8 @@ public class StreamingExtendedRequest<TReq>
 {
     public TReq Payload { get; set; }
     public StreamMessageMetadata Metadata { get; set; }
-    // Per-message expiry; defaults to the exchange timeout's remaining value and is capped at it.
+    // Per-message expiry; defaults to the exchange timeout's remaining value and is capped at it,
+    // rounded up to whole seconds (never 0).
     public TimeSpan? MessageExpiry { get; set; }
 }
 
