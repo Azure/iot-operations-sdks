@@ -273,7 +273,10 @@ INV ──▶ cmd    d:2:25    request[2]      $partition=P
 ```
 
 - Indexes are **per producer**, so the two directions count independently
-- Consumer de-dups on **correlationId + index + timestamp** (HLC) — QoS 1 may redeliver
+- Consumer de-dups on **correlationId + index + timestamp** (HLC) — QoS 1 may redeliver. Delivery is
+  ordered and one HLC's values strictly increase (ms, then counter — even if the wall clock steps back),
+  so it keeps just the **latest timestamp per node ID**: anything not later is a redelivery. Needs a
+    unique node ID per clock instance (e.g. random). Memory stays constant however long the stream runs
 - Entries are acknowledged automatically on receipt into the consumer's buffer; **manual ack is executor-only**
   (the invoker cannot resume a response stream after a crash, so holding an ack buys it nothing)
 - Manual ack has a cost: acks go out in arrival order across the connection, so a held ack stalls every later
@@ -487,7 +490,7 @@ Cheap slide, but it closes off a question that came up in every previous review.
 
 **Per-message expiry**: defaults to the remaining budget, always **capped** at it, must be positive and
 finite — a message can never outlive its exchange, and a missing or zero expiry is a protocol violation.
-The receiver reuses it as the de-dup cache lifetime.
+No redelivery can arrive after it expires, so the tombstone outlasting it is enough for de-dup.
 
 <!--
 The budget caps how long an exchange may run. On its own it is also the only way a dead peer is noticed,
