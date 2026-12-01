@@ -31,6 +31,7 @@ stateDiagram-v2
     BothClosed --> Completed
     Active --> Canceling: send Canceled
     Active --> Canceled: receive Canceled, answer it
+    Canceling --> Completed: receive peer's last<br/>after my last was sent
     Canceling --> Canceled: receive peer's Canceled,<br/>exchange timeout, or liveness timeout
     Canceling --> Failed: Failed, Overflow, Incomplete,<br/>or protocol error status received
     Canceling --> TimedOut: Unresponsive received
@@ -46,7 +47,7 @@ stateDiagram-v2
 A non-success terminal — `Canceled`, `TimedOut`, or `Failed` — ends the whole exchange from any active
 state, regardless of which streams are still open. `Canceling` is the one non-terminal exit from
 `Active`: the side that sent `Canceled` stops producing but keeps delivering the peer's in-flight entries
-until the peer's `Canceled` answer arrives, its exchange timeout fires, or — with liveness on — the peer is silent for 3×`L` (see §5, §6 and §11). A local failure sends a best-effort `Failed` (`500`) status toward the peer, which observes `Failed` or, if that is lost, its own timeout. Establishment is role-specific (the invoker sends
+until the peer's `Canceled` answer arrives (or, if its own `last` was already sent, the peer's `last` closes both streams first), its exchange timeout fires, or — with liveness on — the peer is silent for 3×`L` (see §5, §6 and §11). A local failure sends a best-effort `Failed` (`500`) status toward the peer, which observes `Failed` or, if that is lost, its own timeout. Establishment is role-specific (the invoker sends
 `request[0]`; the executor receives it); see §2.
 
 ## 2. Invoker Establishment and Full Duplex
@@ -228,8 +229,8 @@ sequenceDiagram
 
     alt Canceled is delivered
         B->>IS: Canceled
-    else Canceled expires at the broker
-        Note over B: Canceled dropped before delivery
+    else Canceled dropped before delivery
+        Note over B: e.g. subscriber queue full at broker
         IS->>B: re-issue Canceled<br/>__stream=s:0:T, __stat=499, $partition=P
         B->>ES: Canceled (re-issued)
         Note over ES: Canceled tombstone re-answers
@@ -273,8 +274,8 @@ sequenceDiagram
 
     alt Canceled is delivered
         B->>ES: Canceled
-    else Canceled expires at the broker
-        Note over B: Canceled dropped before delivery
+    else Canceled dropped before delivery
+        Note over B: e.g. subscriber queue full at broker
         ES->>B: re-issue Canceled<br/>__stream=s:0, __stat=499, response topic
         B->>IS: Canceled (re-issued)
         Note over IS: Canceled tombstone re-answers
@@ -383,7 +384,7 @@ flowchart TD
     RC -- "Yes" --> RA["Re-send Canceled"]
     RC -- "No" --> AI["Acknowledge and ignore"]
     T -- "No" --> TAG{"__stream tag"}
-    TAG -- "c : alive" --> SA{"Strict completeness on and index<br/>or producer not the expected one?"}
+    TAG -- "c : alive" --> SA{"Strict completeness on and<br/>producer changed, or newer than<br/>seen data with wrong index?"}
     SA -- "Yes" --> IN
     SA -- "No" --> AL["Liveness timer restarted<br/>nothing surfaced to the app"]
     TAG -- "c : last" --> SL{"Strict completeness on and index<br/>or producer not the expected one?"}
@@ -391,7 +392,7 @@ flowchart TD
     SL -- "No" --> HC["Ignore if already closed<br/>else close this data stream"]
     HC --> BC{"Both streams closed?"}
     BC -- "Yes" --> CO["Enter Completed"]
-    BC -- "No" --> AC["Remain active<br/>control still flows"]
+    BC -- "No" --> AC["Remain Active or Canceling<br/>control still flows"]
     TAG -- "s status" --> ST{"__stat code"}
     ST -- "Canceled 499" --> CS{"This side Canceling?"}
     CS -- "No" --> CAN["Notify application<br/>send Canceled, stop production<br/>enter Canceled"]

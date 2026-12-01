@@ -273,10 +273,11 @@ INV ──▶ cmd    d:2:25    request[2]      $partition=P
 ```
 
 - Indexes are **per producer**, so the two directions count independently
-- Consumer de-dups on **correlationId + index + timestamp** (HLC) — QoS 1 may redeliver. Delivery is
-  ordered and one HLC's values strictly increase (ms, then counter — even if the wall clock steps back),
-  so it keeps just the **latest timestamp per node ID**: anything not later is a redelivery. Needs a
-    unique node ID per clock instance (e.g. random). Memory stays constant however long the stream runs
+- Consumer de-dups on **correlationId + index + timestamp** (HLC) — QoS 1 may redeliver. On one
+  session, delivery is ordered and one HLC's values strictly increase (ms, then counter — even if the wall
+  clock steps back), so it keeps just the **latest timestamp per node ID**: anything not later is a
+  redelivery (on an executor takeover, a separate mark covers pre-takeover entries reclaimed after later
+  ones). Needs a unique node ID per clock instance (e.g. random). Memory stays constant however long the stream runs
 - Entries are acknowledged automatically on receipt into the consumer's buffer; **manual ack is executor-only**
   (the invoker cannot resume a response stream after a crash, so holding an ack buys it nothing)
 - Manual ack has a cost: acks go out in arrival order across the connection, so a held ack stalls every later
@@ -536,7 +537,8 @@ single request (takeover gap) is detected in 3×L instead of at the budget.
 - Idempotent: re-issue freely; the side that **answered** re-answers a repeated cancel from its
   tombstone. The answer itself is never answered, so the two sides can't loop
 - The sender is **`Canceling`** (not terminal) until the answer arrives: it stops producing but keeps
-  delivering **in-flight** entries to its app; the exchange timeout — or, with liveness on, 3×`L` of
+  delivering **in-flight** entries to its app (completing gracefully if its own `last` was already sent and
+  the peer's `last` arrives first); the exchange timeout — or, with liveness on, 3×`L` of
   silence — ends it if no answer comes
 - The receiver answers and is **`Canceled`** at once — the sender's entries all precede its `Canceled`
   on the same topic, so nothing is left to drain
@@ -567,8 +569,9 @@ A **protocol violation** is a correlation-matched message that breaks the wire c
 
 Any of these is **terminal**: recipient returns `s:<index>` + `__stat` (index is diagnostic only),
 both sides end the exchange. A message for a terminal exchange is ignored. One for **no** exchange: the
-invoker discards it; the executor treats data or `last` as the start of an exchange and validates it before
-running the handler (a rejected first message never reaches it), answers a `Canceled`, and discards the rest.
+invoker discards it; the executor treats data as the start of an exchange and validates it before
+running the handler (a rejected first message never reaches it), rejects an unmatched `last` (`400` at
+index 0, `412` above 0), answers a `Canceled`, and discards the rest.
 
 A **stream failure** is a producer ending its own stream with an error: `s:0`, `__stat=500`, plus
 ADR 21's `AppErrCode` / `AppErrPayload` for an **application error**, or none for an **execution failure**
@@ -622,9 +625,11 @@ what the scenario paper's AK7R6 comment asked for.
   or another producer took over — the app can see index and timestamp and decide
 - **Required:** a command whose result is treated as the complete set (e.g. a backfill) declares
   **complete delivery** in its definition → strict on both sides, every exchange, shortcut included;
-  can't be turned off for a call. Other commands may opt in per consumer
+  can't be turned off for a call. Other commands may opt in per consumer (checks only that consumer's
+  received stream; multi-request end-to-end completeness requires both sides)
 - **Strict:** the consumer expects indexes `0, 1, 2…`
-  from **one** producer (node ID in the HLC timestamp of the first message, even an `alive`), and
+  from **one** producer (node ID in the HLC timestamp of the first message, even an `alive` — stale
+  QoS 1 redelivered `alive`s are filtered by timestamp), and
   `c:N:last` right after entry `N−1`, from that same producer
 - Any mismatch — lost entry at the start, middle, or **tail**, index going back, new node ID → the
   consumer sends **`Incomplete`** (`s:<index>` + `__stat=412`), terminal and not answered; its app gets
@@ -651,9 +656,10 @@ takeover (first request index > 0) before the handler runs.
 - **Executor crash: routing survives, the work doesn't** — shared subscription hands the remaining
   request messages to another executor, which recovers the exchange's context from the correlation, the
   stream metadata every message carries, and the remaining budget. Requests the crashed executor already acknowledged
-  are not redelivered (if that included `last`, the replacement gets nothing and the invoker times out), and
+  are not redelivered (if that included `last`, the replacement gets nothing at first and answers a
+  repeated `last` heartbeat with `Incomplete` `412`, or the invoker times out), and
   handler state or downstream sessions (e.g. OPC UA continuation points) are lost. A replacement knows
-  it is one (first request index > 0, or an empty request stream) and should fail if it can't continue
+  it is one (first request index > 0) and should fail if it can't continue
 - A replacement executor restarts response indexes at **0** — hence de-dup on index **and** HLC
   timestamp: a redelivery repeats both, a restart reuses an index with a **new** timestamp (its node ID
   differs, which also shows the app the producer changed)

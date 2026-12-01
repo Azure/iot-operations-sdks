@@ -175,6 +175,7 @@ stateDiagram-v2
     BothClosed --> Completed: both streams closed
     Active --> Canceling: I send Canceled 499
     Active --> Canceled: peer's Canceled 499<br/>received and answered
+    Canceling --> Completed: peer's last arrives<br/>after my last was sent
     Canceling --> Canceled: peer's answer arrives,<br/>or exchange budget or liveness window elapsed
     Active --> TimedOut: exchange budget elapsed,<br/>or peer silent for 3 liveness intervals
     Active --> Failed: protocol violation,<br/>stream failure, or local fault
@@ -337,5 +338,6 @@ after `last`. An error about one item that doesn't end the stream stays an ordin
 | --- | --- |
 | The normative decision, grammar, and rationale | [ADR 25](0025-rpc-streaming.md) |
 | Per-scenario traces: recovery, re-issued cancellation, packet classification | [Lifecycle diagrams](0025-rpc-streaming-lifecycle-diagrams.md) |
+| Formal model checking: counterexamples found, fixes, and TLC proofs | [TLA+ validation report](0025-rpc-streaming-tla-validation.md) |
 | An illustrative C# API shape | [ADR 25 appendix](0025-rpc-streaming.md#illustrative-net-api) |
 | How unary RPC does the same job today | [RPC protocol reference](../../reference/rpc-protocol.md) |
