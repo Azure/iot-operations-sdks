@@ -121,7 +121,7 @@ classDiagram
 | **Stream metadata** | Metadata for a whole direction. Request- and response-stream metadata are **different** (asymmetric). The SDK derives it from the topic and MQTT properties every message carries — correlation, invoker client id, topic tokens, partition, content type, payload format — so losing the first message does not lose it. Application-defined properties are always per entry. |
 | **`last`** | A standalone control message that closes the producer's own stream — no payload, no application user properties, so a stream can be ended at any moment. |
 | **Status message** | No payload either — carries `499` (`Canceled`) for the whole exchange, or a `4xx`/`5xx` protocol error about a received message. |
-| **Command topic** | Invoker → executor, a **shared** subscription so an executor crash does not strand the exchange. Every packet on it carries `$partition` = invoker client id, so the group keeps routing to the same executor. |
+| **Command topic** | Invoker → executor, a **shared** subscription so an executor crash does not strand the exchange. Every packet on it carries `$partition` = invoker client id, so the group keeps routing to the same executor while its membership is stable; an executor joining or leaving can move in-flight exchanges. |
 | **Response topic** | Executor → invoker, `clients/{invoker id}/...`, unique to that invoker and subscribed before the first publish. |
 
 Every streaming PUBLISH carries a `__stream` user property in exactly one of three tagged forms, so a

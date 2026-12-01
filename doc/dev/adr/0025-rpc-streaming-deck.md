@@ -489,7 +489,8 @@ Cheap slide, but it closes off a question that came up in every previous review.
   inherits the true time left
 
 **Per-message expiry**: defaults to the remaining budget, always **capped** at it, positive and rounded up
-— a message can never outlive its exchange, and is never sent with `0` (some clients read `0` as "never
+— a message can never outlive its exchange (except an `alive`, whose expiry is `L`; a late one is simply
+discarded), and is never sent with `0` (some clients read `0` as "never
 expires"). Receivers don't check it: the broker may count it down to `0`.
 No redelivery can arrive after it expires, so the tombstone outlasting it is enough for de-dup.
 
@@ -592,6 +593,9 @@ terminal (no per-entry linkage), no __apErr, ADR 21 headers, payload modeling st
 - **Producer pacing** — the SDK takes the next entry from the app only after the broker accepted
   the previous one (QoS 1 PUBACK). Not accepted before the exchange timeout → the exchange times out;
   rejected by the broker → best-effort `Failed`. Either way the producer sees the error
+- **Publishing order** — data, `last`, `alive`, and a side's own statuses go to the MQTT client in one
+  sequence; `c:N` counts only entries already handed over. Otherwise a timer's `alive` or a `Canceled`
+  could overtake an entry in flight: a false `Incomplete`, or a status that arrives before data it follows
 - **Bounded consumer buffer** — received entries wait until the app takes them; configurable limit,
   finite default. Auto-ack happens on receipt into the buffer, **not** when the app takes the entry
 - **Overflow** — an entry arriving at a full buffer ends the exchange: `s:<index>` + `__stat=429`
@@ -654,15 +658,19 @@ takeover (first request index > 0) before the handler runs.
   timestamp: a redelivery repeats both, a restart reuses an index with a **new** timestamp (its node ID
   differs, which also shows the app the producer changed)
 - **Invoker crash is not survivable** — its response topic is unique to it, there is no load balancing
+- **Keep the executor count stable during long exchanges** — MQ hashes `$partition` over the group's
+  *current* members, so an executor joining or leaving can move in-flight exchanges, even off a healthy
+  executor (behaves like a takeover; with liveness on, ends the exchange within `L`). Strict completeness
+  turns it into a clean `Incomplete`
 - `no matching subscribers` PUBACK → surfaced as **`NoAvailableStreamingExecutor`**, exchange ends —
   on the first request or any later one; the executor does the same on the response topic
   (**`NoAvailableStreamingInvoker`**: the invoker's session is gone) instead of producing for no one
   (broker-specific assumption, guarded by end-to-end tests)
 
 <!--
-Two accepted limitations on this slide: no invoker recovery, and reliance on broker
-behaviour for no-matching-subscribers. Both should be explicitly acknowledged in
-discussion rather than discovered later.
+Three accepted limitations on this slide: no invoker recovery, a stable executor count during long
+exchanges, and reliance on broker behaviour for no-matching-subscribers and `$partition` affinity. All
+should be explicitly acknowledged in discussion rather than discovered later.
 -->
 
 ---
@@ -705,7 +713,8 @@ Decisions I want from this room:
 
 1. **Separate pattern** — agreed, or push to fold into unary RPC?
 2. **`__stream` shape** — sign off, or last objections to the tagged-form grammar?
-3. **Accepted limitations** — no invoker recovery, no ordering guarantee, no in-pattern chunking
+3. **Accepted limitations** — no invoker recovery, no ordering guarantee, no in-pattern chunking, a stable
+   executor count during long exchanges
    (ADR 34)
 4. **Application errors** — reopened: a terminal `Failed` status with ADR 21 headers, now that the
    streaming-responses scenarios require failures to surface as stream errors
