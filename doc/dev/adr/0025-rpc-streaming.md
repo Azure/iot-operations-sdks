@@ -109,7 +109,7 @@ To convey streaming context, each message carries a `__stream` MQTT user propert
 
 | Field | Type | Meaning |
 | ---- | ---- | ---- |
-| `message_index` | uint | **data**: position of this entry within the producer's stream; each data message takes the next index. **control**: the number of entries the producer has sent so far — `c:N:…` means entries `0` to `N−1` have been sent; a control message takes no index. **status**: for a status about a **received** message — a protocol violation (`400`, `505`), `Overflow` (`429`), or `Incomplete` (`412`) — that message's `message_index` (the peer's counter, not the producer's); `0` when the message had no readable `__stream` to take it from. For a status about the **whole exchange** — `Canceled` (`499`), `Failed` (`500`), or `Unresponsive` (`408`) — always `0`, and the receiver ignores it. |
+| `message_index` | uint | **data**: position of this entry within the producer's stream; each data message takes the next index. **control**: the number of entries the producer has sent so far — `c:N:…` means entries `0` to `N−1` have been sent; a control message takes no index. **status**: for a status about a **received** message — a protocol violation (`400`, `415`, `505`), `Overflow` (`429`), or `Incomplete` (`412`) — that message's `message_index` (the peer's counter, not the producer's); `0` when the message had no readable `__stream` to take it from. For a status about the **whole exchange** — `Canceled` (`499`), `Failed` (`500`), or `Unresponsive` (`408`) — always `0`, and the receiver ignores it. |
 | `control_command_word` | `last`, `alive` | **control** form only — `last` is the standalone final message that closes the producer's stream; `alive` is a [liveness](#liveness) heartbeat that changes nothing in the stream. Neither carries a payload or application-provided user properties. |
 | `timeout_length` | uint | The invoker's current timeout counter (exchange time remaining), in seconds; **request-direction only** (invoker → executor), omitted on response-direction messages. |
 | `liveness_interval` | uint | The invoker's [liveness](#liveness) interval for the exchange, in seconds; **request-direction only**, after `timeout_length`, and present only when liveness is enabled. |
@@ -119,7 +119,7 @@ Examples:
 - ```d:0:10``` — a request-direction data message at stream index `0`; the invoker's remaining exchange timeout is 10 seconds.
 - ```c:4:last:6``` — the request stream's final (`last`) message after entries `0` to `3`; the invoker's remaining exchange timeout has dropped to 6 seconds (the field is a live countdown).
 - ```d:0:7200:10``` / ```c:1:alive:7189:10``` — with liveness enabled: the first request of a 2-hour exchange with a 10-second liveness interval, then a request-direction heartbeat sent after 10 seconds without other request-direction traffic.
-- ```s:1:10``` — a request-direction status about the received response at index `1`; its `__stat` carries the error code: `400` or `505` for a protocol violation, `429` when it did not fit in the sender's buffer, `412` when it failed the sender's strict completeness check.
+- ```s:1:10``` — a request-direction status about the received response at index `1`; its `__stat` carries the error code: `400`, `415`, or `505` for a protocol violation, `429` when it did not fit in the sender's buffer, `412` when it failed the sender's strict completeness check.
 - ```s:0:10``` — a request-direction status about the whole exchange: `__stat` `499` (`Canceled`), `500` (`Failed`) when the sender's own stream failed, or `408` (`Unresponsive`); the index has no meaning.
 - ```d:0``` / ```c:7:last``` / ```c:7:alive``` / ```s:3``` — the response-direction counterparts (executor → invoker); identical forms except `timeout_length` and `liveness_interval` are omitted.
 
@@ -131,9 +131,20 @@ Every MQTT PUBLISH belonging to a streaming exchange must include `__stream` in 
 
 A single **correlation GUID** identifies the whole exchange; every message of both streams carries it. The exchange uses **two MQTT topics** — the **request topic** (invoker → executor) and the **response topic** (executor → invoker) — and each carries that direction's data, control, and status messages together.
 
-The executor subscribes to the **command topic** with a **shared subscription** (so that, with multiple executors, only one handles each exchange), with the same topic pre/suffixing and custom-topic-token support as vanilla RPC. The **response topic** is `clients/{invoker client id}/...` (prefixed like vanilla RPC), unique to the invoker and not shared; the invoker subscribes to it before publishing. Each request-stream message the invoker publishes carries the response topic (so the executor knows where to reply) and a `$partition` user property set to the invoker's client id.
+The executor subscribes to the **command topic** with a **shared subscription** (so that, with multiple executors, only one handles each exchange), with the same topic pre/suffixing and custom-topic-token support as vanilla RPC. The **response topic** is `clients/{invoker client id}/...` (prefixed like vanilla RPC), unique to the invoker and not shared; the invoker subscribes to it before publishing. Every request-direction message the invoker publishes — data, control, or status — carries the response topic (so the executor knows where to reply) and a `$partition` user property set to the invoker's client id.
 
-Because the command topic is a shared subscription, **every** command-topic packet for an exchange — request data, a `last` request, and the invoker's `Canceled` status (whether initiating cancellation or confirming it) — must carry that same `$partition`, so the broker routes them all to the same executor; otherwise a packet could reach a different executor that holds no state for the correlation and be silently dropped. Response-topic packets need only the correlation data, since that topic is already unique to the invoker.
+Because the command topic is a shared subscription, **every** command-topic packet for an exchange — data, control, or status, including a `Canceled` that answers the executor's cancellation — must carry that same `$partition`, so the broker routes them all to the same executor; otherwise a packet could reach a different executor that holds no state for the correlation and be silently dropped. Response-topic packets need only the correlation data, since that topic is already unique to the invoker.
+
+#### Message properties
+
+A streaming message carries the MQTT properties of vanilla RPC ([message metadata](../../reference/message-metadata.md)) — a request-direction message those of a request, a response-direction message those of a response — with these differences:
+
+- **Every message** carries `__stream`, a positive message expiry in both directions, and `__protVer` with the streaming protocol version (see [protocol versioning](#protocol-versioning)); a missing version is answered with `505`, not taken as `0.1`.
+- **Data and control messages** must carry `__ts`: the HLC timestamp is part of the de-dup key, and its node ID identifies the producer.
+- **Every request-direction message** — data, control, or status — carries the response topic and `$partition` (see [topics and routing](#topics-and-routing)).
+- **Only data messages** carry a payload, content type, and payload format indicator. A status message carries `__stat` with a code from [status codes](#status-codes), and never `__apErr`.
+- **Application user properties** appear only on data messages — the entry's message metadata plus the stream metadata — and on an initiating `Canceled` and its re-issues, as the reason for the cancellation.
+- A missing or invalid property is a [protocol violation](#error-handling), answered as in vanilla RPC's [command errors](../../reference/command-errors.md) (`400`, `415`, or `505`). The exception is a message with unusable correlation data, or one that begins an exchange without a response topic: it can be neither tied to an exchange nor answered, so it is acknowledged and discarded.
 
 #### Exchange lifetime
 
@@ -289,9 +300,10 @@ Receiving a `Canceled` status means the peer has stopped and will send no furthe
 
 A **protocol violation** is a message that **belongs to the exchange** — its correlationId matches an active exchange, or it begins one at the executor (see [unknown correlation](#exchange-lifetime)) — yet breaks the wire contract. Concretely, a correlation-matched message violates the protocol when it:
 
-- carries a payload that cannot be **deserialized** to the stream's expected type;
+- carries a payload that cannot be **deserialized** to the stream's expected type, a content type or payload format indicator the receiver does not support, or a payload on a control or status message;
 - has a missing or **malformed `__stream`** property;
-- declares an **incompatible streaming protocol version**;
+- lacks another required [property](#message-properties), or carries an invalid value for one — for example `__ts` on a data or control message, or `__stat` on a status message;
+- declares an **incompatible streaming protocol version**, or none;
 - is published at **QoS 0** (every stream message must be QoS 1);
 - has **no message expiry**, or an expiry of zero; or
 - **breaks stream sequencing** — a new (not de-duplicated) data entry after the stream's `last`, or a request stream whose `last` is at index `0`.
@@ -330,8 +342,9 @@ A failure that concerns one item while the stream continues — for example one 
 
 | `__stat` | Meaning | Sent when |
 | ---- | ---- | ---- |
-| `400` | Bad request | A [protocol violation](#error-handling): undeserializable payload, missing or malformed `__stream`, QoS 0, missing or zero message expiry, or a sequencing break |
-| `505` | Version not supported | A protocol violation: incompatible streaming protocol version |
+| `400` | Bad request | A [protocol violation](#error-handling) not listed below: undeserializable payload, missing or invalid [property](#message-properties), QoS 0, or a sequencing break |
+| `415` | Unsupported media type | A protocol violation: content type or payload format indicator not supported by the sender's serializer |
+| `505` | Version not supported | A protocol violation: incompatible or missing streaming protocol version |
 | `429` | `Overflow` | A received entry did not fit in the sender's full buffer ([flow control](#flow-control)) |
 | `412` | `Incomplete` | A received message failed the sender's [strict completeness](#strict-completeness) check: an entry was lost or the producer changed |
 | `408` | `Unresponsive` | The sender heard nothing from the peer for 3× the [liveness](#liveness) interval |
@@ -393,7 +406,7 @@ The executor applies the same rule to the response topic. The invoker subscribes
 
 ### Protocol versioning
 
-By maintaining RPC streaming as a separate communication pattern from normal RPC, we introduce an independent protocol version for RPC streaming. It starts at ```1.0``` and follows the same protocol versioning rules as telemetry and normal RPC.
+By maintaining RPC streaming as a separate communication pattern from normal RPC, we introduce an independent protocol version for RPC streaming. It starts at ```1.0``` and follows the same protocol versioning rules as telemetry and normal RPC. Every message carries it in the `__protVer` user property. A receiver that does not support its major version, or finds none, ends the exchange with a `505` status carrying `__supProtMajVer` and `__requestProtVer`, as vanilla RPC does.
 
 ## Alternative designs considered
 
@@ -434,7 +447,7 @@ public class StreamingExtendedResponse<TResp>
 public class StreamMessageMetadata
 {
     public uint Index { get; init; }
-    // Part of the de-dup key; its node ID identifies the producer.
+    // Part of the de-dup key; its node ID identifies the producer. Set by the SDK when sending; always present on a received entry.
     public HybridLogicalClock? Timestamp { get; init; }
     public Dictionary<string, string> UserData { get; init; } = new();
 }

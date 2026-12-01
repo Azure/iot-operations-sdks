@@ -338,8 +338,9 @@ Shared subscription means the broker is free to hand any packet to any executor 
 **Every** command-topic packet for an exchange must carry the same `$partition`:
 
 - request data (`d:…`)
-- the `last` request (`c:…:last`)
-- the invoker's `Canceled` status (`s:…` `__stat=499`) — whether initiating or confirming
+- control: the `last` request and `alive` heartbeats (`c:…`)
+- every invoker status (`s:…`) — `Canceled` whether initiating or confirming, `Failed`, `Unresponsive`,
+  or an error about a received response
 
 Otherwise a packet lands on an executor that holds **no state for that correlation** and is
 silently dropped — a lost `last` or a lost cancel confirmation, with no error anywhere.
@@ -392,11 +393,31 @@ which forced every reader to know which slots were meaningful for which message 
 
 Companion property on status messages: `__stat` (`499` = `Canceled`, `500` = `Failed`, `429` = `Overflow`,
 `412` = `Incomplete`, `408` = `Unresponsive`,
-or a `400`/`505` protocol error), plus optional human-readable `__stMsg`.
+or a `400`/`415`/`505` protocol error), plus optional human-readable `__stMsg`.
 
 <!--
 The index switching reference frame on status messages is the subtle bit. Say it plainly:
 d and c count my own stream, s points at your message.
+-->
+
+---
+
+## Message properties
+
+Same MQTT properties as vanilla RPC requests and responses, except:
+
+- **every message:** `__stream`, message expiry in **both** directions, and `__protVer` — missing → `505`,
+  not assumed `0.1`
+- **data and control:** `__ts` is **required** — de-dup key, and its node ID identifies the producer
+- **every request-direction message** (data, control, status): response topic and `$partition`
+- **only data** has a payload, content type, and app user properties (plus a `Canceled` reason);
+  status messages carry `__stat`, never `__apErr`
+
+Missing or invalid → protocol violation, as in vanilla command errors (`400`/`415`/`505`). Unusable
+correlation data, or no response topic on the message that begins an exchange → discarded.
+
+<!--
+Lists only the deltas; vanilla's message-metadata and command-errors references cover the rest.
 -->
 
 ---
@@ -526,9 +547,10 @@ recoverable.
 
 A **protocol violation** is a correlation-matched message that breaks the wire contract:
 
-- payload cannot be deserialized to the stream's type
+- payload cannot be deserialized to the stream's type, or has an unsupported content type (`415`)
 - missing or malformed `__stream`
-- incompatible streaming protocol version
+- another required property missing or invalid — e.g. `__ts` on data or control, `__stat` on a status
+- incompatible or missing streaming protocol version (`505`)
 - published at **QoS 0**
 - no message expiry, or an expiry of zero
 - **sequencing break** — new data after `last`, or a request `last` at index 0

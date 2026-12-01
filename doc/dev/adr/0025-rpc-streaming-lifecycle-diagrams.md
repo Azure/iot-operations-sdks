@@ -401,7 +401,7 @@ flowchart TD
     ST -- "Overflow 429" --> OR["Report the peer's overflow to the app<br/>stop production, enter Failed"]
     ST -- "Incomplete 412" --> IR["Report the peer's incomplete-stream error<br/>to the app, stop production, enter Failed"]
     ST -- "Unresponsive 408" --> UR["Report the peer's liveness timeout<br/>to the app, stop production, enter TimedOut"]
-    ST -- "400 or 505" --> PE["Protocol error<br/>surface to app, end the exchange"]
+    ST -- "400, 415, or 505" --> PE["Protocol error<br/>surface to app, end the exchange"]
     TAG -- "d data" --> D["Deduplicate by correlation, index, and timestamp"]
     D --> SD{"Strict completeness on and index<br/>or producer not the expected one?"}
     SD -- "Yes" --> IN
