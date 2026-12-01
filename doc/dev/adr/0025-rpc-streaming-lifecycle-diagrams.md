@@ -402,6 +402,7 @@ flowchart TD
     ST -- "Incomplete 412" --> IR["Report the peer's incomplete-stream error<br/>to the app, stop production, enter Failed"]
     ST -- "Unresponsive 408" --> UR["Report the peer's liveness timeout<br/>to the app, stop production, enter TimedOut"]
     ST -- "400, 415, or 505" --> PE["Protocol error<br/>surface to app, end the exchange"]
+    ST -- "Unrecognized code" --> UK["Report an unknown error from the peer<br/>stop production, enter Failed"]
     TAG -- "d data" --> D["Deduplicate by correlation, index, and timestamp"]
     D --> SD{"Strict completeness on and index<br/>or producer not the expected one?"}
     SD -- "Yes" --> IN
@@ -418,6 +419,7 @@ flowchart TD
     OV --> TS
     CO --> TS
     PE --> TS
+    UK --> TS
 ```
 
 ## 10. `__stream` Property Anatomy

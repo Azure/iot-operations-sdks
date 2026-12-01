@@ -123,7 +123,7 @@ Examples:
 - ```s:0:10``` — a request-direction status about the whole exchange: `__stat` `499` (`Canceled`), `500` (`Failed`) when the sender's own stream failed, or `408` (`Unresponsive`); the index has no meaning.
 - ```d:0``` / ```c:7:last``` / ```c:7:alive``` / ```s:3``` — the response-direction counterparts (executor → invoker); identical forms except `timeout_length` and `liveness_interval` are omitted.
 
-Every MQTT PUBLISH belonging to a streaming exchange must include `__stream` in exactly one of these three forms: data messages use the `d` form, control messages use the `c` form (`c:…:last` or `c:…:alive`), and status messages use the `s` form. Whatever its form, every request-direction message carries `timeout_length`, followed by `liveness_interval` when liveness is enabled; no response-direction message carries either. A status message carries no stream entry; its `__stat` property carries the outcome — an error about a received message (including `429` `Overflow` and `412` `Incomplete`), `500` (`Failed`) when the sender's own stream failed, `408` (`Unresponsive`) when the sender stopped hearing from the peer, or `499` (`Canceled`) for the whole exchange (see [status codes](#status-codes)).
+Every MQTT PUBLISH belonging to a streaming exchange must include `__stream` in exactly one of these three forms: data messages use the `d` form, control messages use the `c` form (`c:…:last` or `c:…:alive`), and status messages use the `s` form. Whatever its form, every request-direction message carries `timeout_length`, followed by `liveness_interval` when liveness is enabled; no response-direction message carries either. Each `<uint>` is written in decimal, with no sign, spaces, or leading zeros (`0` itself excepted), and is at most `4294967295` (32 bits); a producer whose stream would need a larger index ends it with a [`Failed` status](#stream-failure). A status message carries no stream entry; its `__stat` property carries the outcome — an error about a received message (including `429` `Overflow` and `412` `Incomplete`), `500` (`Failed`) when the sender's own stream failed, `408` (`Unresponsive`) when the sender stopped hearing from the peer, or `499` (`Canceled`) for the whole exchange (see [status codes](#status-codes)).
 
 [see cancellation support](#cancellation-support) and [timeout support](#timeout-support) for how these fields are used.
 
@@ -304,12 +304,14 @@ Receiving a `Canceled` status means the peer has stopped and will send no furthe
 A **protocol violation** is a message that **belongs to the exchange** — its correlationId matches an active exchange, or it begins one at the executor (see [unknown correlation](#exchange-lifetime)) — yet breaks the wire contract. Concretely, a correlation-matched message violates the protocol when it:
 
 - carries a payload that cannot be **deserialized** to the stream's expected type, a content type or payload format indicator the receiver does not support, or a payload on a control or status message;
-- has a missing or **malformed `__stream`** property;
+- has a missing or **malformed `__stream`** property — including a number not in the `<uint>` form, or `timeout_length` missing on a request-direction message or present on a response-direction one;
 - lacks another required [property](#message-properties), or carries an invalid value for one — for example `__ts` on a data or control message, or `__stat` on a status message;
 - declares an **incompatible streaming protocol version**, or none;
 - is published at **QoS 0** (every stream message must be QoS 1);
 - has **no message expiry**, or an expiry of zero; or
 - **breaks stream sequencing** — a new (not de-duplicated) data entry after the stream's `last`, or a request stream whose `last` is at index `0`.
+
+Without [strict completeness](#strict-completeness), an index that goes back or repeats with a new timestamp, or a `last` that counts fewer entries than were already received, is not a violation: it is how a restarted or replacement producer looks (see [disconnection and recovery](#disconnection-and-recovery)). Strict completeness ends such a stream with `Incomplete` instead.
 
 Any such violation is **terminal**: the recipient sends a [status message](#streaming-user-property) back to the sender (`s:<index>` references the offending message — `s:0` when its `__stream` is missing or unreadable — `__stat` carries the error code from [status codes](#status-codes), with an optional human-readable `__stMsg`), and **both parties then treat the exchange as over and send no further entries**. The referenced index is **diagnostic context only** — since the exchange ends, nothing needs to correlate it back to a specific message. A message for a terminal exchange is ignored, and one for no exchange is handled as described in [exchange lifetime](#exchange-lifetime); neither ends an active exchange.
 
@@ -354,6 +356,8 @@ A failure that concerns one item while the stream continues — for example one 
 | `500` | `Failed` | The sender's own stream failed ([stream failure](#stream-failure)) |
 | `499` | `Canceled` | Deliberate [cancellation](#cancellation-support) |
 
+A status code the receiver does not recognize still ends the exchange: like every status other than `Canceled`, it is terminal and not answered, and the receiver reports it to its application as an unknown error from the peer.
+
 #### Reporting errors to the application
 
 The SDK reports every terminal outcome through one error surface: the stream the application is consuming **ends with an error** instead of completing normally — after delivering the entries that arrived before it — and the exchange's completion signal ends with the same error: canceled for a cancellation, faulted for any other outcome. A shortcut that returns the response payloads as a plain sequence raises it.
@@ -373,6 +377,7 @@ The SDK reports every terminal outcome through one error surface: the stream the
 | `Unresponsive` received | Timeout, naming liveness: the peer heard nothing from this side for 3× the liveness interval; marked as coming from the peer |
 | No executor subscribed (invoker side) | `NoAvailableStreamingExecutor` |
 | Invoker no longer subscribed (executor side) | `NoAvailableStreamingInvoker` |
+| Unrecognized `__stat` received | Unknown error: the code and the message, marked as coming from the peer |
 | This side's MQTT session lost | Session lost, as reported by the [session client](../../reference/session-client.md); nothing is sent to the peer |
 
 ### Exchange termination

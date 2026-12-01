@@ -556,12 +556,13 @@ recoverable.
 A **protocol violation** is a correlation-matched message that breaks the wire contract:
 
 - payload cannot be deserialized to the stream's type, or has an unsupported content type (`415`)
-- missing or malformed `__stream`
+- missing or malformed `__stream` — incl. a non-canonical number, or the timeout on the wrong direction
 - another required property missing or invalid — e.g. `__ts` on data or control, `__stat` on a status
 - incompatible or missing streaming protocol version (`505`)
 - published at **QoS 0**
 - no message expiry, or an expiry of zero
-- **sequencing break** — new data after `last`, or a request `last` at index 0
+- **sequencing break** — new data after `last`, or a request `last` at index 0 (an index going back is a
+  restarted producer, not a violation — strict completeness turns it into `Incomplete`)
 
 Any of these is **terminal**: recipient returns `s:<index>` + `__stat` (index is diagnostic only),
 both sides end the exchange. A message for a terminal exchange is ignored. One for **no** exchange: the
