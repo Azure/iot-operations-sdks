@@ -497,7 +497,8 @@ single request (takeover gap) is detected in 3×L instead of at the budget.
 ## Cancellation: `499`, and one message does both jobs
 
 - Either side may cancel while the exchange is active; cancellation is **exchange-scoped**
-- Sent as a status message: `__stream=s:0` (+ timeout on the request direction), `__stat=499`
+- Sent as a status message: `__stream=s:0` (+ timeout, and liveness interval if on, on the request
+  direction), `__stat=499`; the initiator may attach its reason as user properties, the answer carries none
 - **The initiating cancel and its confirmation are the same message** — so receiving `Canceled`
   always means the exchange is over, no matter who started it
 - Idempotent: re-issue freely; the side that **answered** re-answers a repeated cancel from its

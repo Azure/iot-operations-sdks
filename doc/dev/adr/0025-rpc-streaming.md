@@ -122,7 +122,7 @@ Examples:
 - ```s:1:10``` — a request-direction status; its `__stat` value carries the outcome — an error code about the received message at index `1` (`429` when it did not fit in the sender's buffer, `412` when it failed the sender's strict completeness check), `500` (`Failed`) when the sender's own stream failed, or `499` (`Canceled`) to cancel the whole exchange.
 - ```d:0``` / ```c:7:last``` / ```c:7:alive``` / ```s:3``` — the response-direction counterparts (executor → invoker); identical forms except `timeout_length` and `liveness_interval` are omitted.
 
-Every MQTT PUBLISH belonging to a streaming exchange must include `__stream` in exactly one of these three forms: data messages use the `d` form, control messages use the `c` form (`c:…:last` or `c:…:alive`), and status messages use the `s` form. A status message carries no stream entry; its `__stat` property carries the outcome — an error about a received message (including `429` `Overflow` and `412` `Incomplete`), `500` (`Failed`) when the sender's own stream failed, `408` (`Unresponsive`) when the sender stopped hearing from the peer, or `499` (`Canceled`) for the whole exchange (see [status codes](#status-codes)).
+Every MQTT PUBLISH belonging to a streaming exchange must include `__stream` in exactly one of these three forms: data messages use the `d` form, control messages use the `c` form (`c:…:last` or `c:…:alive`), and status messages use the `s` form. Whatever its form, every request-direction message carries `timeout_length`, followed by `liveness_interval` when liveness is enabled; no response-direction message carries either. A status message carries no stream entry; its `__stat` property carries the outcome — an error about a received message (including `429` `Overflow` and `412` `Incomplete`), `500` (`Failed`) when the sender's own stream failed, `408` (`Unresponsive`) when the sender stopped hearing from the peer, or `499` (`Canceled`) for the whole exchange (see [status codes](#status-codes)).
 
 [see cancellation support](#cancellation-support) and [timeout support](#timeout-support) for how these fields are used.
 
@@ -253,8 +253,9 @@ Either side may cancel a streaming RPC at any time while the exchange is active 
 
 Either side cancels by publishing a [`Canceled` status message](#streaming-user-property) — no payload, the same correlation data — carrying:
 
-- `__stream`: `s:0` — status form; the index is `0` and has no meaning, since cancellation is exchange-scoped rather than about a received entry (request-direction messages append the remaining timeout, `s:0:<timeout>`).
+- `__stream`: `s:0` — status form; the index is `0` and has no meaning, since cancellation is exchange-scoped rather than about a received entry (request-direction messages append the remaining timeout and, with [liveness](#liveness) on, the liveness interval: `s:0:<timeout>[:<L>]`).
 - `__stat`: `499` (`Canceled`), plus an optional human-readable `__stMsg`.
+- Optionally, application-provided user properties giving the reason for the cancellation — on the initiating `Canceled` and its re-issues only. The receiver exposes them to its application. Names starting with `__` or `$` are reserved for the protocol and the broker.
 
 The sender publishes it on the topic it uses to reach the other party: the **invoker** on the command topic (so its `__stream` also carries the remaining timeout), the **executor** on the invoker's response topic.
 
@@ -269,7 +270,7 @@ After sending `Canceled`, the sender is **canceling** — not yet terminal — u
 
 Receiving a `Canceled` status means the peer has stopped and will send no further entries. It travels on the same topic as the peer's entries and after them, so every entry the peer produced has already arrived. What the receiver does depends on its state:
 
-- **Active** — notifies the application, stops production of its outbound stream, replies with its own `Canceled` status (identical in form to the initiating one), and becomes canceled at once: nothing more can arrive from the peer, so there is nothing to drain.
+- **Active** — notifies the application, stops production of its outbound stream, replies with its own `Canceled` status (identical in form to the initiating one, but without application-provided user properties), and becomes canceled at once: nothing more can arrive from the peer, so there is nothing to drain.
 - **Canceling** — this is the answer to its own cancellation, or both sides canceled at once: it becomes canceled and does not reply.
 - **Canceled after answering a cancellation** — re-sends `Canceled`, so a re-issued cancellation whose answer was lost is answered again.
 - **Canceled after its own cancellation was answered, or any other terminal state** — acknowledges the message and sends nothing. Replying here would make the two sides answer each other indefinitely.
@@ -298,7 +299,7 @@ A producer can end its own stream — before sending its `last` — with a **`Fa
 
 The `Failed` status uses the [status form](#streaming-user-property) with:
 
-- `__stream`: `s:0` — the index is `0` and has no meaning, as for cancellation (request-direction messages append the remaining timeout, `s:0:<timeout>`).
+- `__stream`: `s:0` — the index is `0` and has no meaning, as for cancellation (request-direction messages append the remaining timeout and, with liveness on, the liveness interval: `s:0:<timeout>[:<L>]`).
 - `__stat`: `500`.
 - For an application error, the [ADR 21](./0021-error-modeling-headers.md) headers: `AppErrCode` (required) and `AppErrPayload` (optional). Their presence is what distinguishes an application error from an execution failure, so `__apErr` is not needed.
 - An optional human-readable `__stMsg`; for an execution failure, the SDK sets it to the error's message, as vanilla RPC does.
@@ -468,6 +469,7 @@ public interface IExchangeHandle
     // Completes on graceful close; faults or cancels on any other terminal.
     Task Completion { get; }
 
+    // userProperties: the reason for cancelling, sent on the initiating Canceled and its re-issues.
     Task CancelAsync(Dictionary<string, string>? userProperties = null, CancellationToken cancellationToken = default);
 
     // Fires on peer cancel or timeout; use IsCanceled / HasTimedOut to distinguish.
@@ -477,6 +479,7 @@ public interface IExchangeHandle
 
     bool HasTimedOut { get; }
 
+    // The reason the peer gave when it canceled the exchange; null if it gave none or did not cancel.
     Dictionary<string, string>? GetCancellationRequestUserProperties();
 
     // Executor only: the liveness mode for this exchange's response stream; overrides the executor's default.
