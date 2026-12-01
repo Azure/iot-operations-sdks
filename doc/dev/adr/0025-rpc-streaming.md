@@ -160,7 +160,7 @@ A side **consumes** one stream and **produces** the other. The consuming and pro
 
 Each side bounds what it holds in memory; entries the consumer has not yet received wait at the broker, bounded by their [message expiry](#message-level-timeout) and the broker's per-subscriber queue limit. The rules are the same for both directions.
 
-- **Producer pacing.** The SDK takes the next entry from the application's stream only after the broker has accepted the previous message (its QoS 1 PUBACK), so a producer never runs ahead of the broker. If the connection drops, the SDK keeps retrying the pending message; if the broker hasn't accepted it when the [exchange timeout](#exchange-level-timeout) fires, the exchange times out and the producer sees the timeout. A message the broker rejects (a failure reason code in its PUBACK) ends the exchange with a best-effort [`Failed` status](#stream-failure). In both cases the error reaches the producer through the exchange's completion signal.
+- **Producer pacing.** The SDK takes the next entry from the application's stream only after the broker has accepted the previous message (its QoS 1 PUBACK), so a producer never runs ahead of the broker. If the connection drops, the SDK keeps retrying the pending message; if the broker hasn't accepted it when the [exchange timeout](#exchange-level-timeout) fires, the exchange times out and the producer sees the timeout. A message the broker rejects (a failure reason code in its PUBACK) ends the exchange with a best-effort [`Failed` status](#stream-failure); `no matching subscribers`, which is not a failure code, is handled separately (see [disconnection and recovery](#disconnection-and-recovery)). In both cases the error reaches the producer through the exchange's completion signal.
 - **Bounded consumer buffer.** Received entries wait in a buffer until the application takes them. The buffer's limit is configurable, with a finite default. Automatic acknowledgement happens when an entry enters the buffer, not when the application takes it: MQTT acknowledgements go out in order across the whole connection, so holding one back to slow a single stream would stall every other stream and subscription on that client.
 - **Overflow.** If a new entry arrives while the buffer is full, the consumer ends the exchange with an **`Overflow` status** (`__stat` `429`, `s:<index>` referencing the entry that did not fit) sent to the producer. Like a protocol violation, it is terminal and not answered. The consumer's application first receives the buffered entries, then the overflow error; the producer's application receives the overflow error from the peer.
 - **Consumer-set pace.** Producer pacing keeps a producer from running ahead of the **broker**, not of the consumer: the broker accepts entries as fast as they are published, so a producer faster than its consumer fills the consumer's buffer and the exchange ends with `Overflow`. There is no built-in consumer-to-producer signal. A consumer that may be slower than its producer — for example a caller ingesting a historian backfill — sets the pace with the request stream: the invoker sends a request entry asking for the next batch, and the executor answers with up to that many entries before waiting for the next request. The request stream then stays open for the whole exchange, and the invoker sends its `last` only after the final batch; a batch no larger than the consumer's buffer never overflows. An integration therefore chooses between a single request, which is simplest but can overflow, and batch pull, which is paced end to end; an SDK may offer batch pull through its single-request shortcut (see [invoker behavior](#invoker-behavior)).
@@ -265,7 +265,7 @@ After sending `Canceled`, the sender is **canceling** — not yet terminal — u
 - It stops producing: no further entries and no `last`.
 - It keeps consuming: entries the peer sent before it saw the cancellation are still delivered to the application, and the peer's `last` still closes that stream.
 - It may re-issue `Canceled` — cancellation is **idempotent** — for example when an answer seems lost. With [liveness](#liveness) on, it re-issues it as its heartbeat every `L`.
-- It becomes **canceled** (terminal) when the peer's `Canceled` arrives, which it does not answer. If no answer arrives, it becomes canceled without confirmation when its [exchange timeout](#exchange-level-timeout) fires or, with [liveness](#liveness) on, when it has heard nothing from the peer for 3× the liveness interval — whichever comes first. It sends no `Unresponsive` then: it has already announced the cancellation. Any other terminal status from the peer — `Failed`, `Overflow`, `Incomplete`, `Unresponsive`, or a protocol error — ends the exchange as it would for an active one.
+- It becomes **canceled** (terminal) when the peer's `Canceled` arrives, which it does not answer. If no answer arrives, it becomes canceled without confirmation when its [exchange timeout](#exchange-level-timeout) fires or, with [liveness](#liveness) on, when it has heard nothing from the peer for 3× the liveness interval — whichever comes first. It sends no `Unresponsive` then: it has already announced the cancellation. It also ends at once if the broker answers its `Canceled` with `no matching subscribers`, since no peer is left to answer (see [disconnection and recovery](#disconnection-and-recovery)). Any other terminal status from the peer — `Failed`, `Overflow`, `Incomplete`, `Unresponsive`, or a protocol error — ends the exchange as it would for an active one.
 
 #### Receiving a cancellation
 
@@ -341,11 +341,12 @@ The SDK reports every terminal outcome through one error surface: the stream the
 | `Incomplete` (sent or received) | Incomplete stream: the index expected and the index received, or the change of producer; marked as coming from the peer when received |
 | Exchange timeout | Timeout, naming the exchange timeout |
 | Liveness timeout, or `Unresponsive` received | Timeout, naming liveness: the peer was silent for 3× the liveness interval; marked as coming from the peer when received |
-| No executor subscribed | `NoAvailableStreamingExecutor` |
+| No executor subscribed (invoker side) | `NoAvailableStreamingExecutor` |
+| Invoker no longer subscribed (executor side) | `NoAvailableStreamingInvoker` |
 
 ### Exchange termination
 
-An exchange terminates in exactly one of seven ways:
+An exchange terminates in exactly one of eight ways:
 
 - **Graceful** — each producer closes its own stream with `last`; the exchange completes once both streams have closed (see [exchange completion](#exchange-completion)).
 - **Cancellation** — either side sends a `Canceled` (`499`) status; the receiver ends the exchange at once and answers, and the sender ends it when the answer arrives or its exchange timeout fires (see [cancellation support](#cancellation-support)).
@@ -354,6 +355,7 @@ An exchange terminates in exactly one of seven ways:
 - **Overflow** — a consumer's buffer is full when another entry arrives; it sends an `Overflow` (`429`) status and both sides end the exchange (see [flow control](#flow-control)).
 - **Incomplete** — a consumer with strict completeness detects a lost entry or a changed producer; it sends an `Incomplete` (`412`) status and both sides end the exchange (see [strict completeness](#strict-completeness)).
 - **Protocol violation** — the recipient of a malformed in-exchange message returns an error status and both sides end the exchange (see [error handling](#error-handling)).
+- **Peer unreachable** — the broker answers a message with `no matching subscribers`: the invoker ends with `NoAvailableStreamingExecutor`, the executor with `NoAvailableStreamingInvoker`, and nothing is sent to the peer (see [disconnection and recovery](#disconnection-and-recovery)).
 
 A fatal failure — an unhandled exception or a request pump that throws — surfaces as a best-effort **`Failed`** status, or, failing that, as the peer's timeout. A crashed peer can't send anything, so its peer reaches its liveness timeout, if enabled, or its exchange timeout.
 
@@ -374,7 +376,9 @@ The **invoker has no equivalent**: its response topic is unique to it, so if the
 
 A replacement executor — or the same executor restarted without context — resumes the **response** stream from index 0 rather than continuing, since the executor keeps [no replay cache](#producing-and-consuming). Every entry already carries an HLC **timestamp** alongside its index, and the consumer de-dups on **both**: a genuine QoS 1 redelivery repeats the same index *and* timestamp, whereas a restarted producer reuses an index with a **new** timestamp, so its fresh entries are not mistaken for duplicates. Exposing the timestamp and index on each entry also lets the consumer detect that the producer changed or restarted mid-stream: the timestamp's node ID differs for a different producer. By default the SDK leaves that decision to the application; with [strict completeness](#strict-completeness) it ends the stream instead.
 
-If the invoker publishes a request and the broker replies `no matching subscribers` — **no executor is subscribed** — the request reaches no one. Although that reason code is an MQTT-level success, the streaming layer maps it to a distinct **`NoAvailableStreamingExecutor`** error: the invoker surfaces it to the user (the stream cannot push messages right now) and ends the exchange. This relies on a broker-delivery assumption spelled out in the [appendix](#no-matching-subscribers-broker-assumption).
+If the invoker publishes a request-direction message and the broker replies `no matching subscribers` — **no executor is subscribed** — the message reaches no one. Although that reason code is an MQTT-level success, the streaming layer maps it to a distinct **`NoAvailableStreamingExecutor`** error, the same way for the first request and for any later message: on the first request the invocation fails before an exchange is returned; on a later message the invoker surfaces the error to the user (the stream cannot push messages right now) and ends the exchange; while [canceling](#sending-a-cancellation), it becomes canceled at once, since no executor is left to answer.
+
+The executor applies the same rule to the response topic. The invoker subscribes to its response topic before it sends its first request and stays subscribed while any of its exchanges is active, so `no matching subscribers` on a response-direction message means the invoker's session has ended — which the exchange cannot survive. The executor ends its exchange at once, sends nothing further, and reports **`NoAvailableStreamingInvoker`** to its application, instead of producing for no one until a timeout fires. Both rules rely on a broker-delivery assumption spelled out in the [appendix](#no-matching-subscribers-broker-assumption).
 
 ### Protocol versioning
 
@@ -506,7 +510,8 @@ public abstract class StreamingCommandInvoker<TReq, TResp>
     where TResp : class
 {
     // Returns after the first request is accepted, without waiting for the rest.
-    // Faults with NoAvailableStreamingExecutor if no executor is subscribed for the first request.
+    // Faults with NoAvailableStreamingExecutor if no executor is subscribed for the first request;
+    // a later request-direction message without a subscriber ends the exchange with the same error.
     // exchangeTimeout: total budget for the whole exchange (a configurable default applies if unset).
     // livenessInterval: enables liveness; the exchange ends if the executor is silent for 3x this interval.
     public async Task<(IResponseStream<StreamingExtendedResponse<TResp>> Responses, IExchangeHandle Exchange)> InvokeStreamingCommandAsync(
@@ -581,4 +586,4 @@ Because both either fail our requirements or are ambiguous in corner cases, the 
 
 ### No matching subscribers broker assumption
 
-When the invoker receives a `no matching subscribers` PUBACK, the streaming layer assumes the broker has **dropped** the request and will **not** deliver it later even if a matching executor subscribes shortly afterward. At an MQTT level this reason code is only a success — the PUBLISH reached the broker — and the spec leaves whether the message is then discarded or eventually delivered unspecified, so this is an **MQ-broker-specific** assumption rather than a protocol guarantee. It is guarded by end-to-end tests so that a change in broker behavior is caught rather than silently breaking the protocol.
+When the invoker or the executor receives a `no matching subscribers` PUBACK, the streaming layer assumes the broker has **dropped** the message and will **not** deliver it later even if a matching subscriber subscribes shortly afterward. At an MQTT level this reason code is only a success — the PUBLISH reached the broker — and the spec leaves whether the message is then discarded or eventually delivered unspecified, so this is an **MQ-broker-specific** assumption rather than a protocol guarantee. It is guarded by end-to-end tests so that a change in broker behavior is caught rather than silently breaking the protocol.

@@ -616,7 +616,9 @@ takeover (first request index > 0).
   timestamp: a redelivery repeats both, a restart reuses an index with a **new** timestamp (its node ID
   differs, which also shows the app the producer changed)
 - **Invoker crash is not survivable** — its response topic is unique to it, there is no load balancing
-- `no matching subscribers` PUBACK → surfaced as **`NoAvailableStreamingExecutor`**, exchange ends
+- `no matching subscribers` PUBACK → surfaced as **`NoAvailableStreamingExecutor`**, exchange ends —
+  on the first request or any later one; the executor does the same on the response topic
+  (**`NoAvailableStreamingInvoker`**: the invoker's session is gone) instead of producing for no one
   (broker-specific assumption, guarded by end-to-end tests)
 
 <!--
@@ -712,7 +714,7 @@ own from the first request it sees, so a replacement executor gets the true rema
 a crash. The invoker cannot resume a response stream after a crash, so it would buy nothing.
 
 **"Does `last` mean the exchange is over?"** No — it closes **one** stream. Control still flows; the
-exchange ends only when both close, or on cancel / failure / overflow / incomplete / timeout / protocol violation.
+exchange ends only when both close, or on cancel / failure / overflow / incomplete / timeout / protocol violation / unreachable peer.
 
 **"What if the peer never sends `last`?"** With liveness on, its silence ends the exchange within 3×`L`;
 otherwise the exchange timeout is the backstop. Each side terminates locally without needing the peer.
