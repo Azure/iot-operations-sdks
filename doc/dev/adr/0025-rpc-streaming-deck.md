@@ -504,7 +504,8 @@ single request (takeover gap) is detected in 3×L instead of at the budget.
 - Idempotent: re-issue freely; the side that **answered** re-answers a repeated cancel from its
   tombstone. The answer itself is never answered, so the two sides can't loop
 - The sender is **`Canceling`** (not terminal) until the answer arrives: it stops producing but keeps
-  delivering **in-flight** entries to its app; the exchange timeout ends it if no answer comes
+  delivering **in-flight** entries to its app; the exchange timeout — or, with liveness on, 3×`L` of
+  silence — ends it if no answer comes
 - The receiver answers and is **`Canceled`** at once — the sender's entries all precede its `Canceled`
   on the same topic, so nothing is left to drain
 

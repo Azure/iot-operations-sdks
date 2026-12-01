@@ -175,7 +175,7 @@ stateDiagram-v2
     BothClosed --> Completed: both streams closed
     Active --> Canceling: I send Canceled 499
     Active --> Canceled: peer's Canceled 499<br/>received and answered
-    Canceling --> Canceled: peer's answer arrives,<br/>or exchange budget elapsed
+    Canceling --> Canceled: peer's answer arrives,<br/>or exchange budget or liveness window elapsed
     Active --> TimedOut: exchange budget elapsed,<br/>or peer silent for 3 liveness intervals
     Active --> Failed: protocol violation,<br/>stream failure, or local fault
 

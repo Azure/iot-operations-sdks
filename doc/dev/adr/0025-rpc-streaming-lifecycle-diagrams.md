@@ -31,8 +31,9 @@ stateDiagram-v2
     BothClosed --> Completed
     Active --> Canceling: send Canceled
     Active --> Canceled: receive Canceled, answer it
-    Canceling --> Canceled: receive peer's Canceled,<br/>or exchange timeout
-    Canceling --> Failed: Failed, Overflow, or<br/>protocol error status received
+    Canceling --> Canceled: receive peer's Canceled,<br/>exchange timeout, or liveness timeout
+    Canceling --> Failed: Failed, Overflow, Incomplete,<br/>or protocol error status received
+    Canceling --> TimedOut: Unresponsive received
     Active --> TimedOut: exchange timeout,<br/>or liveness timeout (sends Unresponsive 408)
     Active --> Failed: local failure, Failed status received,<br/>or protocol violation
 
@@ -45,7 +46,7 @@ stateDiagram-v2
 A non-success terminal — `Canceled`, `TimedOut`, or `Failed` — ends the whole exchange from any active
 state, regardless of which streams are still open. `Canceling` is the one non-terminal exit from
 `Active`: the side that sent `Canceled` stops producing but keeps delivering the peer's in-flight entries
-until the peer's `Canceled` answer arrives or its exchange timeout fires (see §5 and §6). A local failure sends a best-effort `Failed` (`500`) status toward the peer, which observes `Failed` or, if that is lost, its own timeout. Establishment is role-specific (the invoker sends
+until the peer's `Canceled` answer arrives, its exchange timeout fires, or — with liveness on — the peer is silent for 3×`L` (see §5, §6 and §11). A local failure sends a best-effort `Failed` (`500`) status toward the peer, which observes `Failed` or, if that is lost, its own timeout. Establishment is role-specific (the invoker sends
 `request[0]`; the executor receives it); see §2.
 
 ## 2. Invoker Establishment and Full Duplex

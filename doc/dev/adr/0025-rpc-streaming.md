@@ -264,7 +264,7 @@ After sending `Canceled`, the sender is **canceling** — not yet terminal — u
 - It stops producing: no further entries and no `last`.
 - It keeps consuming: entries the peer sent before it saw the cancellation are still delivered to the application, and the peer's `last` still closes that stream.
 - It may re-issue `Canceled` — cancellation is **idempotent** — for example when an answer seems lost. With [liveness](#liveness) on, it re-issues it as its heartbeat every `L`.
-- It becomes **canceled** (terminal) when the peer's `Canceled` arrives, which it does not answer. If no answer has arrived when the [exchange timeout](#exchange-level-timeout) fires, it becomes canceled then, without confirmation. A `Failed`, `Overflow`, or protocol-error status from the peer ends the exchange as it would for an active one.
+- It becomes **canceled** (terminal) when the peer's `Canceled` arrives, which it does not answer. If no answer arrives, it becomes canceled without confirmation when its [exchange timeout](#exchange-level-timeout) fires or, with [liveness](#liveness) on, when it has heard nothing from the peer for 3× the liveness interval — whichever comes first. It sends no `Unresponsive` then: it has already announced the cancellation. Any other terminal status from the peer — `Failed`, `Overflow`, `Incomplete`, `Unresponsive`, or a protocol error — ends the exchange as it would for an active one.
 
 #### Receiving a cancellation
 
