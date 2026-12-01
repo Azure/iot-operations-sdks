@@ -6,11 +6,11 @@ pr: none
 
 parameters:
   - name: tag
-    displayName: 'SDK release tag (e.g., rust/mqtt/v1.3.1; not pipeline Branch/tag)'
+    displayName: 'SDK release tag (e.g., rust/mqtt/v1.3.1)'
     type: string
     default: ''
   - name: dry_run
-    displayName: 'Dry run: package only (uncheck to publish to crates.io)'
+    displayName: 'Dry run (skip actual release to crates.io)'
     type: boolean
     default: true
 
@@ -88,7 +88,7 @@ extends:
                   RELEASE_TAG: ${{ parameters.tag }}
 
               - checkout: IotOperationsSdks
-                displayName: Checkout SDK release source (not pipeline branch)
+                displayName: Checkout SDK release source
                 clean: true
                 fetchTags: true
                 path: s/iot-operations-sdks
