@@ -367,10 +367,12 @@ crashed peer sends nothing, so its peer reaches its own timeout.
 ## 9. Incoming Packet Classification and Terminal Races
 
 This classifier assumes correlation lookup has found an active exchange or a retained
-terminal tombstone. Initial request validation is outside this diagram. Data is de-duplicated
+terminal tombstone. A message for an unknown correlation — including the one that begins an exchange — follows the
+ADR's [unknown-correlation rules](./0025-rpc-streaming.md#exchange-lifetime) instead. Data is de-duplicated
 before any other rule, so a redelivery never counts as a sequencing break. A timeout is never
 received as a packet — it is a local event (see §4 and §11) — so it does not appear here. A side that is
-`Canceling` is not terminal: it still delivers data and processes `last`. With liveness on, every packet
+`Canceling` is not terminal: it still delivers data and processes `last`. A `Failed` that arrives after the stream's
+`last` leaves that stream's normal end in place and faults only the exchange. With liveness on, every packet
 that reaches the exchange also restarts the liveness timer.
 
 ```mermaid

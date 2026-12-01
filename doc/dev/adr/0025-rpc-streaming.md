@@ -137,7 +137,15 @@ Because the command topic is a shared subscription, **every** command-topic pack
 
 #### Exchange lifetime
 
-Because closing one stream does not end the exchange (see [exchange completion](#exchange-completion)), each endpoint keeps its per-correlation state active until the exchange is terminal, so control still flows after a `last`. A side that is [canceling](#sending-a-cancellation) is not yet terminal. Once a side is terminal, further data messages for that correlation are acknowledged and ignored; only the required control re-answers (for example, re-sending `Canceled` for a re-issued cancellation) are sent. The per-correlation state is kept as a **tombstone** so late or duplicate packets remain routable and are not treated as a new stream; it is retained for about **twice the exchange timeout**. No message's expiry exceeds the exchange timeout (see [message level timeout](#message-level-timeout)), so this outlasts any packet that could still arrive, with margin for late delivery by the broker.
+Because closing one stream does not end the exchange (see [exchange completion](#exchange-completion)), each endpoint keeps its per-correlation state active until the exchange is terminal, so control still flows after a `last`. A side that is [canceling](#sending-a-cancellation) is not yet terminal. Once a side is terminal, every further message for that correlation — data, control, or status, well-formed or not — is acknowledged and ignored, and none is answered with a status; the only reply is a re-sent `Canceled` for a re-issued cancellation (see [receiving a cancellation](#receiving-a-cancellation)). The per-correlation state is kept as a **tombstone** so late or duplicate packets remain routable and are not treated as a new stream; it is retained for about **twice the exchange timeout**. No message's expiry exceeds the exchange timeout (see [message level timeout](#message-level-timeout)), so this outlasts any packet that could still arrive, with margin for late delivery by the broker.
+
+**Unknown correlation.** A message whose correlation matches no state — neither an active exchange nor a tombstone — is handled by its kind. The invoker never takes over an exchange, so it acknowledges and discards every such message. The executor:
+
+- **Data entry or `last`** — begins an exchange: a new one, or a [takeover](#disconnection-and-recovery) when its index is above `0`. A message whose `__stream` is present but cannot be parsed is treated the same way. The executor validates it before invoking the handler: if it is a [protocol violation](#error-handling), or a takeover under [strict completeness](#strict-completeness), the executor sends the error status, keeps a tombstone so the exchange's later messages do not begin it again, and never invokes the handler.
+- **`Canceled`** — answered as described in [receiving a cancellation](#receiving-a-cancellation), without invoking the handler.
+- **`alive` or any other status** — acknowledged and discarded: there is no exchange for it to affect.
+
+A message with no usable correlation data or response topic can be neither tied to an exchange nor answered, so it is acknowledged and discarded.
 
 #### Producing and consuming
 
@@ -184,7 +192,7 @@ On a mismatch, the consumer ends the exchange with an **`Incomplete` status** (`
 
 Because MQTT delivers each stream's messages in order, a lost entry is detected when the next message after it arrives — a heartbeat, the next entry, or at the latest `last`. A stream whose remaining messages are all lost ends with the [exchange timeout](#exchange-level-timeout) instead. Strict completeness proves only that the consumer received everything the producer emitted in this exchange (see [non-requirements](#non-requirements)); that the producer emitted everything it should — for example that it read every page of a history read — is the producer's responsibility, expressed by sending `last` only once it has [finished successfully](#stream-failure).
 
-An executor with strict completeness on its request stream rejects a takeover: a replacement whose first request entry has an index above `0` ends the exchange instead of continuing.
+An executor with strict completeness on its request stream rejects a takeover: a replacement that receives an entry or `last` at an index above `0` for an [unknown correlation](#exchange-lifetime) sends `Incomplete` and never invokes the handler.
 
 ### Timeout support
 
@@ -275,10 +283,11 @@ Receiving a `Canceled` status means the peer has stopped and will send no furthe
 - **Canceling** — this is the answer to its own cancellation, or both sides canceled at once: it becomes canceled and does not reply.
 - **Canceled after answering a cancellation** — re-sends `Canceled`, so a re-issued cancellation whose answer was lost is answered again.
 - **Canceled after its own cancellation was answered, or any other terminal state** — acknowledges the message and sends nothing. Replying here would make the two sides answer each other indefinitely.
+- **No state** (executor only) — the executor that held the exchange is gone, and this is a [replacement](#disconnection-and-recovery): it replies with `Canceled` without invoking the handler and keeps a tombstone as *canceled after answering*, so a canceling invoker is answered even after an executor crash.
 
 ### Error handling
 
-A **protocol violation** is a message that **belongs to the exchange** (its correlationId matches) yet breaks the wire contract. Concretely, a correlation-matched message violates the protocol when it:
+A **protocol violation** is a message that **belongs to the exchange** — its correlationId matches an active exchange, or it begins one at the executor (see [unknown correlation](#exchange-lifetime)) — yet breaks the wire contract. Concretely, a correlation-matched message violates the protocol when it:
 
 - carries a payload that cannot be **deserialized** to the stream's expected type;
 - has a missing or **malformed `__stream`** property;
@@ -287,7 +296,7 @@ A **protocol violation** is a message that **belongs to the exchange** (its corr
 - has **no message expiry**, or an expiry of zero; or
 - **breaks stream sequencing** — a new (not de-duplicated) data entry after the stream's `last`, or a request stream whose `last` is at index `0`.
 
-Any such violation is **terminal**: the recipient sends a [status message](#streaming-user-property) back to the sender (`s:<index>` references the offending message — `s:0` when its `__stream` is missing or unreadable — `__stat` carries the error code from [status codes](#status-codes), with an optional human-readable `__stMsg`), and **both parties then treat the exchange as over and send no further entries**. The referenced index is **diagnostic context only** — since the exchange ends, nothing needs to correlate it back to a specific message. Unmatched or junk data (no correlating exchange) is acknowledged and discarded, never terminating a stream.
+Any such violation is **terminal**: the recipient sends a [status message](#streaming-user-property) back to the sender (`s:<index>` references the offending message — `s:0` when its `__stream` is missing or unreadable — `__stat` carries the error code from [status codes](#status-codes), with an optional human-readable `__stMsg`), and **both parties then treat the exchange as over and send no further entries**. The referenced index is **diagnostic context only** — since the exchange ends, nothing needs to correlate it back to a specific message. A message for a terminal exchange is ignored, and one for no exchange is handled as described in [exchange lifetime](#exchange-lifetime); neither ends an active exchange.
 
 None of these should occur between conforming implementations — they indicate data corruption or a peer that does not follow the protocol. The vanilla-RPC `__apErr` (`IsApplicationError`) header is **never set on a streaming message** and is **not** part of the streaming protocol. A streaming message that nonetheless carries `__apErr` is accepted and ignored. Accepted messages carry no status; success is implicit.
 
@@ -306,6 +315,8 @@ The `Failed` status uses the [status form](#streaming-user-property) with:
 - An optional human-readable `__stMsg`; for an execution failure, the SDK sets it to the error's message, as vanilla RPC does.
 
 `Failed` is **terminal** and, like a protocol violation, not answered: the sender stops producing and ends its exchange; the receiver stops producing its own stream and ends its exchange. It travels on the same topic as the sender's entries and after them, so the consumer first receives every entry produced before the failure, then the error. If the status is lost, the peer falls back to its [liveness](#liveness) timeout, if enabled, or its [exchange timeout](#exchange-level-timeout).
+
+A producer never sends `Failed` after its own `last`: by then its result is final. A `Failed` can still arrive after a stream's `last` — from a replacement executor that does not know the response stream has already closed (see [disconnection and recovery](#disconnection-and-recovery)). It ends the exchange as usual, but the closed stream keeps its entries and its normal end; only the exchange's completion signal faults.
 
 A failure that concerns one item while the stream continues — for example one record that could not be read during a backfill — is not a stream failure; it remains an ordinary entry in the application's own schema. An application may mark such an entry with the ADR 21 headers in its user properties; the protocol attaches no meaning to them.
 
@@ -544,7 +555,7 @@ public sealed class BackfillInvoker : StreamingCommandInvoker<BackfillRequest, H
 public sealed class BackfillExecutor : StreamingCommandExecutor<BackfillRequest, HistoryRecord> { ... }
 ```
 
-The executor's callback receives the request stream, its stream-level metadata, and the exchange handle, and returns the response stream together with its metadata:
+The executor's callback receives the request stream, its stream-level metadata, and the exchange handle, and returns the response stream together with its metadata. It is invoked once per exchange, when the message that begins it passes validation (see [unknown correlation](#exchange-lifetime)):
 
 ```csharp
 public abstract class StreamingCommandExecutor<TReq, TResp> : IAsyncDisposable

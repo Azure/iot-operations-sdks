@@ -212,7 +212,8 @@ a replacement needs must be on every message, because there is no first-message 
   (and symmetrically for the executor)
 - Any other terminal — cancel, failure, timeout, protocol violation — ends the whole exchange immediately
 - After terminal, state is kept as a **tombstone** so late or duplicate packets stay routable
-  and are never mistaken for a new stream
+  and are never mistaken for a new stream — all of them are acknowledged and ignored; only a re-issued
+  cancel is re-answered
 
 ```text
 BothOpen ──my last──▶ ProducedClosed ──peer last──▶ Completed
@@ -508,6 +509,8 @@ single request (takeover gap) is detected in 3×L instead of at the budget.
   silence — ends it if no answer comes
 - The receiver answers and is **`Canceled`** at once — the sender's entries all precede its `Canceled`
   on the same topic, so nothing is left to drain
+- An executor with **no state** for the exchange — a replacement after a crash — answers the cancel too
+  (without running the handler), so a canceling invoker isn't left waiting
 
 Invoker cancels on the command topic (with `$partition`); executor cancels on the response topic.
 
@@ -531,7 +534,9 @@ A **protocol violation** is a correlation-matched message that breaks the wire c
 - **sequencing break** — new data after `last`, or a request `last` at index 0
 
 Any of these is **terminal**: recipient returns `s:<index>` + `__stat` (index is diagnostic only),
-both sides end the exchange. Unmatched or junk data is acknowledged and discarded — it never kills a stream.
+both sides end the exchange. A message for a terminal exchange is ignored. One for **no** exchange: the
+invoker discards it; the executor treats data or `last` as the start of an exchange and validates it before
+running the handler (a rejected first message never reaches it), answers a `Canceled`, and discards the rest.
 
 A **stream failure** is a producer ending its own stream with an error: `s:0`, `__stat=500`, plus
 ADR 21's `AppErrCode` / `AppErrPayload` for an **application error**, or none for an **execution failure**
@@ -539,7 +544,9 @@ ADR 21's `AppErrCode` / `AppErrPayload` for an **application error**, or none fo
 consumer's stream ends with the error. `__apErr` is never set. Errors about one item that don't end the
 stream stay ordinary entries. Success is implicit — no status means accepted. The SDK sends `last` only when
 the app's stream completes normally (after its cleanup), and `Failed` if completing it throws — e.g. an OPC UA
-backfill completes only after every node's continuation chain has finished.
+backfill completes only after every node's continuation chain has finished. A producer never sends `Failed`
+after its own `last`; one that arrives after a closed stream (a replacement executor that didn't know) ends
+the exchange but leaves the stream's normal end in place.
 
 <!--
 This reopens application errors, removed in review 2 for lack of a requirement. The streaming-responses
@@ -595,7 +602,7 @@ what the scenario paper's AK7R6 comment asked for.
 Default stays permissive because takeover is legitimate for some uses (July 21/28 reviews). A complete-delivery
 command can't skip the check (Alex's follow-up). Declared on the command, not flagged on the wire: the `last`
 rule applies to every stream, so the executor needs no per-exchange signal. Executor-side strict rejects a
-takeover (first request index > 0).
+takeover (first request index > 0) before the handler runs.
 -->
 ---
 
