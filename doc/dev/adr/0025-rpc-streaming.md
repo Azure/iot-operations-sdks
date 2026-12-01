@@ -356,20 +356,24 @@ A failure that concerns one item while the stream continues — for example one 
 
 #### Reporting errors to the application
 
-The SDK reports every terminal outcome through one error surface: the stream the application is consuming **ends with an error** instead of completing normally — after delivering the entries that arrived before it — and the exchange's completion signal faults with the same error. A shortcut that returns the response payloads as a plain sequence raises it.
+The SDK reports every terminal outcome through one error surface: the stream the application is consuming **ends with an error** instead of completing normally — after delivering the entries that arrived before it — and the exchange's completion signal ends with the same error: canceled for a cancellation, faulted for any other outcome. A shortcut that returns the response payloads as a plain sequence raises it.
 
 | Outcome | Error reported |
 | ---- | ---- |
-| `Failed` with `AppErrCode` | Application error: the code, the payload, and the message, marked as coming from the peer |
-| `Failed` without `AppErrCode` | Execution error: the message, marked as coming from the peer |
-| Protocol violation (sent or received) | Invalid header, invalid payload, or unsupported version, as in vanilla RPC |
+| `Failed` received with `AppErrCode` | Application error: the code, the payload, and the message, marked as coming from the peer |
+| `Failed` received without `AppErrCode` | Execution error: the message, marked as coming from the peer |
+| This side's own stream failed (`Failed` sent) | The error the application's stream or handler raised, or, for a message the broker rejected, the broker's reason code |
+| Protocol violation (sent or received) | Invalid header, invalid payload, or unsupported version, as in vanilla RPC; marked as coming from the peer when received |
 | `Overflow` (sent or received) | Overflow, marked as coming from the peer when received |
-| `Canceled` | Cancellation |
-| `Incomplete` (sent or received) | Incomplete stream: the index expected and the index received, or the change of producer; marked as coming from the peer when received |
+| `Canceled` | Cancellation, marked as coming from the peer when the peer canceled |
+| `Incomplete` sent | Incomplete stream: the index expected and the index received, or the change of producer |
+| `Incomplete` received | Incomplete stream: the index of this side's message that failed the peer's check (from `s:<index>`) and the peer's `__stMsg`, marked as coming from the peer |
 | Exchange timeout | Timeout, naming the exchange timeout |
-| Liveness timeout, or `Unresponsive` received | Timeout, naming liveness: the peer was silent for 3× the liveness interval; marked as coming from the peer when received |
+| Liveness timeout | Timeout, naming liveness: the peer was silent for 3× the liveness interval |
+| `Unresponsive` received | Timeout, naming liveness: the peer heard nothing from this side for 3× the liveness interval; marked as coming from the peer |
 | No executor subscribed (invoker side) | `NoAvailableStreamingExecutor` |
 | Invoker no longer subscribed (executor side) | `NoAvailableStreamingInvoker` |
+| This side's MQTT session lost | Session lost, as reported by the [session client](../../reference/session-client.md); nothing is sent to the peer |
 
 ### Exchange termination
 
@@ -506,13 +510,14 @@ public interface IResponseStream<T>
 
 public interface IExchangeHandle
 {
-    // Completes on graceful close; faults or cancels on any other terminal.
+    // Completes on graceful close; canceled on cancellation; faults with the reported error on any other terminal.
     Task Completion { get; }
 
     // userProperties: the reason for cancelling, sent on the initiating Canceled and its re-issues.
     Task CancelAsync(Dictionary<string, string>? userProperties = null, CancellationToken cancellationToken = default);
 
-    // Fires on peer cancel or timeout; use IsCanceled / HasTimedOut to distinguish.
+    // Fires when the exchange ends other than gracefully, so a producer can stop its work; IsCanceled / HasTimedOut
+    // tell cancellation and timeout apart, and Completion carries the error.
     CancellationToken CancellationToken { get; }
 
     bool IsCanceled { get; }
