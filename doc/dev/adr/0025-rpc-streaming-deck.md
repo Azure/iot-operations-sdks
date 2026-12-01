@@ -276,6 +276,9 @@ INV ──▶ cmd    d:2:25    request[2]      $partition=P
 - Consumer de-dups on **correlationId + index + timestamp** (HLC) — QoS 1 may redeliver
 - Entries are acknowledged automatically on receipt into the consumer's buffer; **manual ack is executor-only**
   (the invoker cannot resume a response stream after a crash, so holding an ack buys it nothing)
+- Manual ack has a cost: acks go out in arrival order across the connection, so a held ack stalls every later
+  ack on that client, and at Receive Maximum the broker stops delivering. Ack each entry once processed;
+  the SDK acks leftovers when the exchange ends, and acks a redelivered duplicate along with its original
 
 <!--
 Two things to call out: the timeout field is a live countdown (30, 28, 25), and the
