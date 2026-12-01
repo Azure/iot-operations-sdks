@@ -384,7 +384,7 @@ flowchart TD
     TAG -- "c : alive" --> SA{"Strict completeness on and index<br/>or producer not the expected one?"}
     SA -- "Yes" --> IN
     SA -- "No" --> AL["Liveness timer restarted<br/>nothing surfaced to the app"]
-    TAG -- "c : last" --> SL{"Strict completeness on<br/>and index not the expected one?"}
+    TAG -- "c : last" --> SL{"Strict completeness on and index<br/>or producer not the expected one?"}
     SL -- "Yes" --> IN["Send Incomplete 412 about this message<br/>report incomplete stream to the app, enter Failed"]
     SL -- "No" --> HC["Ignore if already closed<br/>else close this data stream"]
     HC --> BC{"Both streams closed?"}

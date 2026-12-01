@@ -578,7 +578,8 @@ what the scenario paper's AK7R6 comment asked for.
   **complete delivery** in its definition → strict on both sides, every exchange, shortcut included;
   can't be turned off for a call. Other commands may opt in per consumer
 - **Strict:** the consumer expects indexes `0, 1, 2…`
-  from **one** producer (node ID in the first entry's HLC timestamp), and `last:N` right after entry `N−1`
+  from **one** producer (node ID in the HLC timestamp of the first message, even an `alive`), and
+  `c:N:last` right after entry `N−1`, from that same producer
 - Any mismatch — lost entry at the start, middle, or **tail**, index going back, new node ID → the
   consumer sends **`Incomplete`** (`s:<index>` + `__stat=412`), terminal and not answered; its app gets
   the good entries, then an incomplete-stream error, and the producer's app gets it from the peer
