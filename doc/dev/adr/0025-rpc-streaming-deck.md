@@ -474,8 +474,9 @@ so a 2-hour backfill would hang 2 hours after its executor dies — that is what
 - **Two settings, two jobs:** the exchange budget caps how long the exchange may run; the opt-in
   **liveness interval `L`** caps how long a dead or stuck peer goes unnoticed
 - The invoker sets `L` per exchange; it rides after the timeout on every request-direction message
-- **Heartbeat:** `c:<next index>:alive` after `L` with nothing else sent — takes no index, never surfaced,
-  expiry `L`. Busy streams send none. Continues after own `last` and while `Canceling`
+- **Heartbeat** after `L` with nothing else sent: `c:<next index>:alive` while the stream is open —
+  takes no index, never surfaced, expiry `L`; a repeat of its own `last` after sending it; a re-issued
+  `Canceled` while `Canceling`. So a lost `last` or `Canceled` still gets through
 - **Detection:** a 3×`L` timer, restarted by any message from the peer → liveness timeout + best-effort
   **`Unresponsive`** (`s:0`, `__stat=408`); only one side noticed, so it is announced
 - **Signal source:** automatic (SDK timer — process is alive), or, executor only, **reported progress**

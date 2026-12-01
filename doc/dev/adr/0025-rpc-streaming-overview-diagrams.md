@@ -136,8 +136,9 @@ message only ever carries the fields that apply to it:
 The trailing `<timeout>` is the invoker's **remaining** exchange budget in seconds. It rides on
 request-direction messages only, and is a live countdown — that is what lets a replacement executor
 pick up an exchange mid-stream. The optional `<liveness>` after it is the invoker's liveness interval:
-when present, each side sends `alive` after that many seconds without other traffic and gives up on a
-peer that is silent for three intervals.
+when present, each side sends a heartbeat after that many seconds without other traffic — `alive`, or a
+repeat of its own `last` or `Canceled` once it has sent one — and gives up on a peer that is silent for
+three intervals.
 
 ## 2. Protocol state machine
 

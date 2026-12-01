@@ -458,9 +458,11 @@ omitted: `d:0`, `c:7:last`, `c:7:alive`, `s:3`, `s:0`.
 ## 11. Liveness
 
 The optional liveness interval `L` separates *how long an exchange may run* (the exchange timeout, §4)
-from *how quickly a dead or unresponsive peer is noticed*. Each side sends an `alive` heartbeat after `L`
-without sending anything else, and ends the exchange after 3×`L` without hearing from the peer, with a
-best-effort `Unresponsive` (`408`) status. The trace shows a backfill with a 2-hour budget and `L` = 10 s
+from *how quickly a dead or unresponsive peer is noticed*. Each side sends a heartbeat after `L` without
+sending anything else — `alive` while its stream is open, a repeat of its own `last` once it has sent one,
+or a re-issued `Canceled` while canceling — and ends the exchange after 3×`L` without hearing from the
+peer, with a best-effort `Unresponsive` (`408`) status. Repeating `last` rather than sending `alive` means
+a `last` lost on the way still arrives. The trace shows a backfill with a 2-hour budget and `L` = 10 s
 whose executor crashes mid-stream.
 
 ```mermaid
@@ -483,8 +485,8 @@ sequenceDiagram
     Note over EA: Waiting on the historian,<br/>reports progress on each empty page
     ES->>B: heartbeat<br/>__stream=c:42:alive
     B->>IS: heartbeat - liveness timer restarted
-    IS->>B: heartbeat<br/>__stream=c:1:alive:7189:10
-    B->>ES: heartbeat - liveness timer restarted
+    IS->>B: heartbeat - its last, repeated<br/>__stream=c:1:last:7189:10
+    B->>ES: repeated last - ignored, liveness timer restarted
     Note over ES,EA: Executor crashes
     Note over IS: 30 s with nothing from the executor
     IS->>B: Unresponsive<br/>__stream=s:0:7135:10, __stat=408
