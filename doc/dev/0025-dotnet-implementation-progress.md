@@ -21,5 +21,14 @@
 | **4** | Wave 2 | ADR 25 public API types, `IMqttSessionMonitor` test wiring & `OutboundStreamPump` (`b25b40c28`) | Opus 5.5 (`w2-public-and-outbound`) | Passed (2 comments fixed) | **Done** |
 | **5** | Wave 2 | `ExchangeStateMachine`, `InboundStreamBuffer`, `ExchangeTable` & `TimeProvider` timers (`2656c758c`) | Opus 5.5 (`w2-state-and-timers`) | Passed (1 comment fixed) | **Done** |
 | **6** | Wave 3 | Production `StreamingCommandInvoker` & `StreamingCommandExecutor` (concurrent exchanges, batch-pull shortcut, POC cleanup & test migration) (`6b974226e`) | Opus 5.5 (`w3-invoker-executor`) | Passed (2 comments fixed) | **Done** |
-| **7** | Wave 4 | Deterministic `InMemoryMqttBroker` tests: all 6 TLA+ traces, completeness, failover, manual ack & session loss | Opus 5.5 (`w4-tla-recovery-tests`) | Pending | In Progress |
-| **8** | Wave 4 | Deterministic `InMemoryMqttBroker` tests: concurrent exchanges, liveness, cancellation, flow control, batch-pull & protocol violations | Opus 5.5 (`w4-lifecycle-flow-tests`) | Pending | In Progress |
+| **7** | Wave 4 | Deterministic `InMemoryMqttBroker` tests: all 6 TLA+ traces, completeness, failover, manual ack & session loss (`e4f19c8d8`) | Opus 5.5 (`w4-tla-recovery-tests`) | Passed | **Done** |
+| **8** | Wave 4 | Deterministic `InMemoryMqttBroker` tests: concurrent exchanges, liveness, cancellation, flow control, batch-pull & protocol violations (`8e36c1476`) | Opus 5.5 (`w4-lifecycle-flow-tests`) | Passed | **Done** |
+| **9** | Wave 5 | Fix `ReleaseStreams` stop-before-fault ordering, unary RPC `__stream` filtering & lazy event handler attachment (`2f1db9ad8`) | Opus 5.5 (`w5-edge-fixes`) | Passed (`rev-final`) | **Done** |
+
+## Final Validation Summary
+
+- **Solution build (`dotnet build dotnet/Azure.Iot.Operations.sln`)**: **0 warnings, 0 errors** (`TreatWarningsAsErrors=true`, `net8.0` & `net9.0`).
+- **Streaming unit & multi-client broker simulation tests**: **467 passed, 0 failed** (including deterministic regression tests for all 6 TLA+ counterexample traces).
+- **`Azure.Iot.Operations.Protocol.UnitTests`**: **756 passed, 0 failed** (2 pre-existing skipped unary cache tests).
+- **`Azure.Iot.Operations.Mqtt.UnitTests`**: **170 passed, 0 failed** (1 pre-existing skipped queue signal test).
+- **`Azure.Iot.Operations.Protocol.IntegrationTests`**: All 4 streaming integration test suites (`StreamingPocTests.cs`, `StreamingPocTests.FlowControl.cs`, `StreamingPocTests.StreamFailure.cs`, `StreamingIntegrationTests.cs` un-quarantined) migrated to the final ADR 25 API and compiling cleanly.
