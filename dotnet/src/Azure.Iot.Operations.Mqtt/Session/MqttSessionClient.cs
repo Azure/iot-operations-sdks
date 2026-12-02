@@ -3,6 +3,7 @@
 
 using System.Diagnostics;
 using System.Net.Sockets;
+using Azure.Iot.Operations.Protocol;
 using Azure.Iot.Operations.Protocol.Connection;
 using Azure.Iot.Operations.Protocol.Events;
 using Azure.Iot.Operations.Protocol.Models;
@@ -12,7 +13,7 @@ using Azure.Iot.Operations.Protocol.Retry;
 
 namespace Azure.Iot.Operations.Mqtt.Session
 {
-    public class MqttSessionClient : OrderedAckMqttClient
+    public class MqttSessionClient : OrderedAckMqttClient, IMqttSessionMonitor
     {
         private readonly MqttSessionClientOptions _sessionClientOptions;
 
@@ -24,13 +25,16 @@ namespace Azure.Iot.Operations.Mqtt.Session
 
         private readonly object _ctsLockObj = new();
 
-        private bool _isDesiredConnected;
+        // 1 while the user wants this client to maintain the connection, 0 otherwise. Only accessed atomically.
+        private int _isDesiredConnected;
         private bool _isClosing;
         private CancellationTokenSource? _reconnectionCancellationToken;
 
         private readonly SemaphoreSlim _disconnectedEventLock = new(1);
 
         public event Func<MqttClientDisconnectedEventArgs, Task>? SessionLostAsync;
+
+        private bool IsDesiredConnected => Volatile.Read(ref _isDesiredConnected) != 0;
 
         /// <summary>
         /// Create a MQTT session client where the underlying MQTT client is created for you and the connection is maintained
@@ -98,7 +102,7 @@ namespace Azure.Iot.Operations.Mqtt.Session
 
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (_isDesiredConnected)
+            if (IsDesiredConnected)
             {
                 // should this just return "OK"? Or null since no CONNACK was received?
                 throw new InvalidOperationException("The client is already managing the connection.");
@@ -119,7 +123,7 @@ namespace Azure.Iot.Operations.Mqtt.Session
             // By design, MaintainConnectionAsync should only return null when called during reconnection.
             // When called by this method, MaintainConnectionAsync should return a non-null value or throw.
             Debug.Assert(connectResult != null);
-            _isDesiredConnected = true;
+            Volatile.Write(ref _isDesiredConnected, 1);
             Trace.TraceInformation("Successfully connected the session client to the MQTT broker. This connection will now be maintained.");
 
             return connectResult;
@@ -197,7 +201,7 @@ namespace Azure.Iot.Operations.Mqtt.Session
             ObjectDisposedException.ThrowIf(_disposed, this);
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (_sessionClientOptions.ThrowIfUsedWhenSessionInactive && !IsConnected && !_isDesiredConnected)
+            if (_sessionClientOptions.ThrowIfUsedWhenSessionInactive && !IsConnected && !IsDesiredConnected)
             {
                 throw new SessionClosedException("Cannot publish until the session has been re-opened. The session is closed either because it could not be recovered or because this client was manually closed.");
             }
@@ -246,7 +250,7 @@ namespace Azure.Iot.Operations.Mqtt.Session
             ObjectDisposedException.ThrowIf(_disposed, this);
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (_sessionClientOptions.ThrowIfUsedWhenSessionInactive && !IsConnected && !_isDesiredConnected)
+            if (_sessionClientOptions.ThrowIfUsedWhenSessionInactive && !IsConnected && !IsDesiredConnected)
             {
                 throw new SessionClosedException("Cannot subscribe until the session has been re-opened. The session is closed either because it could not be recovered or because this client was manually closed.");
             }
@@ -294,7 +298,7 @@ namespace Azure.Iot.Operations.Mqtt.Session
             ObjectDisposedException.ThrowIf(_disposed, this);
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (_sessionClientOptions.ThrowIfUsedWhenSessionInactive && !IsConnected && !_isDesiredConnected)
+            if (_sessionClientOptions.ThrowIfUsedWhenSessionInactive && !IsConnected && !IsDesiredConnected)
             {
                 throw new SessionClosedException("Cannot unsubscribe until the session has been re-opened. The session is closed either because it could not be recovered or because this client was manually closed.");
             }
@@ -337,7 +341,7 @@ namespace Azure.Iot.Operations.Mqtt.Session
             {
                 DisconnectedAsync -= InternalDisconnectedAsync;
 
-                if (IsConnected || _isDesiredConnected)
+                if (IsConnected || IsDesiredConnected)
                 {
                     try
                     {
@@ -383,7 +387,7 @@ namespace Azure.Iot.Operations.Mqtt.Session
 
             try
             {
-                if (_isDesiredConnected)
+                if (IsDesiredConnected)
                 {
                     if (base.IsConnected)
                     {
@@ -598,7 +602,7 @@ namespace Azure.Iot.Operations.Mqtt.Session
             }
 
             // When reconnecting, never use a clean session. This client wants to recover the session and the connection.
-            if (_isDesiredConnected)
+            if (IsDesiredConnected)
             {
                 options.CleanSession = false;
             }
@@ -793,12 +797,59 @@ namespace Azure.Iot.Operations.Mqtt.Session
 
         private async Task FinalizeSessionAsync(Exception queuedItemException, MqttClientDisconnectedEventArgs disconnectedEventArgs, CancellationToken cancellationToken)
         {
-            if (_isDesiredConnected)
+            // Only the first caller to observe the desired connection end may finalize the session, even when DisconnectAsync
+            // and the reconnection logic race.
+            if (Interlocked.Exchange(ref _isDesiredConnected, 0) == 0)
             {
-                _isDesiredConnected = false;
+                return;
+            }
 
-                SessionLostAsync?.Invoke(disconnectedEventArgs);
+            try
+            {
+                NotifySessionLost(disconnectedEventArgs);
+            }
+            finally
+            {
                 await _outgoingRequestList.CancelAllRequestsAsync(queuedItemException, cancellationToken);
+            }
+        }
+
+        // Notifies every SessionLostAsync subscriber without holding _disconnectedEventLock across async continuations,
+        // while still observing faulted subscriber tasks so they never go unobserved or block sibling subscribers.
+        private void NotifySessionLost(MqttClientDisconnectedEventArgs disconnectedEventArgs)
+        {
+            Func<MqttClientDisconnectedEventArgs, Task>? sessionLost = SessionLostAsync;
+            if (sessionLost == null)
+            {
+                return;
+            }
+
+            foreach (Func<MqttClientDisconnectedEventArgs, Task> subscriber in sessionLost.GetInvocationList().Cast<Func<MqttClientDisconnectedEventArgs, Task>>())
+            {
+                try
+                {
+                    Task? notification = subscriber(disconnectedEventArgs);
+                    if (notification != null)
+                    {
+                        _ = ObserveSessionLostSubscriberAsync(notification);
+                    }
+                }
+                catch (Exception e)
+                {
+                    Trace.TraceError("A SessionLostAsync subscriber threw an exception: {0}", e);
+                }
+            }
+        }
+
+        private static async Task ObserveSessionLostSubscriberAsync(Task notification)
+        {
+            try
+            {
+                await notification.ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                Trace.TraceError("A SessionLostAsync subscriber failed: {0}", e);
             }
         }
 

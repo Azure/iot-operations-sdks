@@ -62,7 +62,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             string? appErrCode = GetProperty(message, AppErrCode);
 
             error = appErrCode != null
-                ? new StreamingApplicationException(appErrCode, GetProperty(message, AppErrPayload), statusMessage) { IsRemote = true }
+                ? new StreamingApplicationException(appErrCode, GetProperty(message, AppErrPayload), statusMessage, isRemote: true)
                 : new AkriMqttException(statusMessage ?? "The peer's stream failed.")
                 {
                     Kind = AkriMqttErrorKind.ExecutionException,
