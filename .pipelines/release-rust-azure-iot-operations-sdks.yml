@@ -117,20 +117,16 @@ extends:
                   Write-Host "Resolved SDK source: $env:SDK_SOURCE_REF"
                   Write-Host "Checked-out SDK commit: $sdkCommit"
 
-                  if ($releaseMode -eq 'publish') {
-                    $tagCommit = git rev-parse --verify --end-of-options "refs/tags/$env:RELEASE_TAG^{commit}"
-                    if ($LASTEXITCODE -ne 0) {
-                      Write-Host "##vso[task.logissue type=error]Could not resolve SDK release tag '$env:RELEASE_TAG' to a commit."
-                      exit 1
-                    }
+                  $tagCommit = git rev-parse --verify --end-of-options "refs/tags/$env:RELEASE_TAG^{commit}"
+                  if ($LASTEXITCODE -ne 0) {
+                    Write-Host "##vso[task.logissue type=error]Could not resolve SDK release tag '$env:RELEASE_TAG' to a commit."
+                    exit 1
+                  }
 
-                    Write-Host "Requested SDK tag commit: $tagCommit"
-                    if ($sdkCommit -cne $tagCommit) {
-                      Write-Host "##vso[task.logissue type=error]SDK checkout commit '$sdkCommit' does not match release tag '$env:RELEASE_TAG' commit '$tagCommit'."
-                      exit 1
-                    }
-                  } else {
-                    Write-Host "Dry run: skipping tag/commit verification to allow SDK source overrides. Publication is disabled."
+                  Write-Host "Requested SDK tag commit: $tagCommit"
+                  if ($sdkCommit -cne $tagCommit) {
+                    Write-Host "##vso[task.logissue type=error]SDK checkout commit '$sdkCommit' does not match release tag '$env:RELEASE_TAG' commit '$tagCommit'."
+                    exit 1
                   }
 
                   cargo generate-lockfile

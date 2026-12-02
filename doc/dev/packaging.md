@@ -60,9 +60,7 @@ To issue a release for the Rust SDK:
    The packaging log records the requested SDK tag, resolved SDK ref and commit,
    and pipeline YAML branch and commit.
 
-   The requested SDK tag normally determines the checkout automatically. ADO also
-   allows an advanced repository-resource override to select a different revision.
-   Publication rejects an override that does not match the requested tag; dry runs
-   permit it for testing. Manifest-version validation applies in both modes.
+   Both dry runs and publication verify that the SDK checkout matches the requested
+   tag's commit and version.
 
 1. During the run of the pipeline you will require someone other than yourself with a SAW to approve the release using the link provided from the `ApprovalService` in the final stage of the pipeline.
