@@ -502,6 +502,12 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
         private Task SessionLostCallbackAsync(MqttClientDisconnectedEventArgs args)
         {
+            lock (_lock)
+            {
+                // The broker no longer holds the subscription, so there is nothing to unsubscribe from on stop or dispose.
+                _subscriptionTopic = null;
+            }
+
             _table?.FailAllOnSessionLost(correlationId => StreamingErrors.SessionLost(args, correlationId, _commandName));
             return Task.CompletedTask;
         }
