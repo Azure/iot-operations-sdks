@@ -6,18 +6,20 @@ pr: none
 
 parameters:
   - name: tag
-    displayName: 'Tag to release from (e.g., rust/mqtt/v1.0.0)'
+    displayName: 'SDK release tag (e.g., rust/mqtt/v1.3.1)'
     type: string
     default: ''
   - name: dry_run
     displayName: 'Dry run (skip actual release to crates.io)'
     type: boolean
-    default: false
+    default: true
 
 variables:
   - group: aio-sdk-esrp
   - name: CARGO_TERM_COLOR
     value: always
+  - name: sdkSourceRef
+    value: $[ resources.repositories.IotOperationsSdks.ref ]
 
 resources:
   repositories:
@@ -83,13 +85,14 @@ extends:
                     exit 1
                   }
                 name: validateTag
-                displayName: Validate tag and extract crate info
+                displayName: Validate SDK release tag and extract crate info
                 env:
                   RELEASE_TAG: ${{ parameters.tag }}
 
               - checkout: IotOperationsSdks
-                displayName: Checkout tagged SDK source
+                displayName: Checkout SDK release source
                 clean: true
+                fetchTags: true
                 path: s/iot-operations-sdks
 
               - task: RustInstaller@1
@@ -103,6 +106,31 @@ extends:
               - pwsh: |
                   $ErrorActionPreference = 'Stop'
 
+                  $releaseMode = if ([bool]::Parse($env:DRY_RUN)) { 'dry-run' } else { 'publish' }
+                  $sdkCommit = git rev-parse HEAD
+                  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+                  Write-Host "Release mode: $releaseMode"
+                  Write-Host "SDK crate: $env:CRATE_TO_RELEASE"
+                  Write-Host "SDK version: $env:RELEASE_VERSION"
+                  Write-Host "Requested SDK release tag: $env:RELEASE_TAG"
+                  Write-Host "Pipeline YAML source: $env:BUILD_SOURCEBRANCH"
+                  Write-Host "Pipeline YAML commit: $env:BUILD_SOURCEVERSION"
+                  Write-Host "Resolved SDK source: $env:SDK_SOURCE_REF"
+                  Write-Host "Checked-out SDK commit: $sdkCommit"
+
+                  $tagCommit = git rev-parse --verify --end-of-options "refs/tags/$env:RELEASE_TAG^{commit}"
+                  if ($LASTEXITCODE -ne 0) {
+                    Write-Host "##vso[task.logissue type=error]Could not resolve SDK release tag '$env:RELEASE_TAG' to a commit."
+                    exit 1
+                  }
+
+                  Write-Host "Requested SDK tag commit: $tagCommit"
+                  if ($sdkCommit -cne $tagCommit) {
+                    Write-Host "##vso[task.logissue type=error]SDK checkout commit '$sdkCommit' does not match release tag '$env:RELEASE_TAG' commit '$tagCommit'."
+                    exit 1
+                  }
+
                   cargo generate-lockfile
                   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -115,6 +143,8 @@ extends:
                     Write-Host "##vso[task.logissue type=error]Tag version '$env:RELEASE_VERSION' does not match $env:CRATE_TO_RELEASE manifest version '$manifestVersion'."
                     exit 1
                   }
+
+                  Write-Host "##vso[build.updatebuildnumber]$env:CRATE_TO_RELEASE-$manifestVersion-$releaseMode-$env:BUILD_BUILDID"
 
                   # Preserve package-only behavior; SDK compilation is covered by Rust CI.
                   cargo package --locked --package $env:CRATE_TO_RELEASE --no-verify --target-dir $env:CARGO_TARGET_DIR
@@ -133,11 +163,14 @@ extends:
                   New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
                   Copy-Item -LiteralPath $crateFile -Destination $releaseDir
                   Get-ChildItem -LiteralPath $releaseDir
-                displayName: Validate version and package crate
+                displayName: Log release sources, validate version, and package crate
                 workingDirectory: $(Pipeline.Workspace)/s/iot-operations-sdks/rust
                 env:
                   CRATE_TO_RELEASE: $(crateToRelease)
                   RELEASE_VERSION: $(crateVersion)
+                  RELEASE_TAG: ${{ parameters.tag }}
+                  DRY_RUN: ${{ parameters.dry_run }}
+                  SDK_SOURCE_REF: $(sdkSourceRef)
                   CARGO_TARGET_DIR: $(Agent.TempDirectory)/rust-release-target
 
       - stage: Release
