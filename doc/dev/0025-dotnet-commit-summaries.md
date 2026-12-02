@@ -43,3 +43,11 @@
 - **Review Findings & Fixes**:
   1. Fixed `TryFailLocalStream` in `ExchangeStateMachine` to return `false` (`sendFailedStatus = false`) without mutating state when called in `Canceling`, matching `Adr25Lifecycle.tla` so an unwinding producer iterator after `CancelAsync` never emits `500 Failed` after `499 Canceled` or overrides `Canceled` with `Failed`.
 - **Validation**: `Azure.Iot.Operations.sln` built with 0 warnings/errors; 70 new unit tests across `ExchangeStateMachineTests`, `InboundStreamBufferTests`, and `ExchangeTableTests` passed (696 total in `Protocol.UnitTests`).
+
+## Commit 6 — `6b974226e`: Production `StreamingCommandInvoker` & `StreamingCommandExecutor`, `ExchangeHandle`, Batch Pull & POC Cleanup
+
+- **Summary**: Replaced the single-exchange POC classes with full production `StreamingCommandInvoker<TReq, TResp>` and `StreamingCommandExecutor<TReq, TResp>` supporting concurrent exchanges, `[CompleteDelivery]` enforcement, `ExchangeHandle`, `ExecuteStreamingAsync` and consumer-paced `ExecuteStreamingBatchedAsync`, `IMqttSessionMonitor` session-loss handling, unknown-correlation validation/tombstones, manual request acknowledgement, and `ResponseStreamMetadata` resolution. Deleted all 9 obsolete POC types, locked metadata setters to `internal init`, migrated all 4 integration test files (`StreamingPocTests*.cs`, `StreamingIntegrationTests.cs`), and added `StreamingEndToEndSmokeTests`.
+- **Review Findings & Fixes**:
+  1. Eliminated a race between `ExchangeHandle.RetireAsync` and concurrent `OnTerminated` timer callbacks disposing `_abortCts` / `_deadlineCts` by synchronizing cancel/dispose under a lock with `_ctsDisposed`, guaranteeing manual-ack flush and `_completion` resolution in `finally`, and awaiting `_onTerminatedCompleted` before disposing tokens.
+  2. Chained long-duration `StreamingClock` timers in $\le 45$-day slices (`MaxTimerDueTime = uint.MaxValue - 1` ms), drove `_deadlineCts` via `StreamingClock`, scaled `2×T` / `3×L` safely in `double` seconds, and isolated `SignalTerminated` callbacks in `try`/`catch` so `uint.MaxValue`-second (`4,294,967,295` s) timeouts and liveness intervals never throw `ArgumentOutOfRangeException` or skip cleanup.
+- **Validation**: `Azure.Iot.Operations.sln` built with 0 warnings/errors; 712 unit tests in `Protocol.UnitTests` and 170 in `Mqtt.UnitTests` passed.
