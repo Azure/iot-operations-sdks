@@ -90,9 +90,17 @@ namespace Azure.Iot.Operations.Protocol
         /// </remarks>
         internal const string HighPriority = "$high_priority";
 
+        /// <summary>
+        /// User property carrying the streaming context of an RPC streaming message (ADR 25): its data (<c>d</c>),
+        /// control (<c>c</c>), or status (<c>s</c>) form, index, and, on the request direction, the remaining exchange
+        /// timeout and liveness interval.
+        /// </summary>
+        public const string Stream = ReservedPrefix + "stream";
+
         internal static bool IsReservedUserProperty(string name)
         { 
             return name.Equals(Timestamp, StringComparison.Ordinal) 
+                || name.Equals(Stream, StringComparison.Ordinal) 
                 || name.Equals(Status, StringComparison.Ordinal) 
                 || name.Equals(StatusMessage, StringComparison.Ordinal) 
                 || name.Equals(IsApplicationError, StringComparison.Ordinal) 

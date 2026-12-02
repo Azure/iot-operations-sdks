@@ -23,10 +23,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             _acknowledgeAsync = acknowledgeAsync;
         }
 
-        internal ReceivedStreamingExtendedRequest(TReq request, StreamMessageMetadata metadata, Task acknowledgementTask)
-            : this(request, metadata, _ => acknowledgementTask)
-        {
-        }
 
         /// <summary>
         /// Signals that this stream entry is done; the SDK maps it to the underlying transport acknowledgement.

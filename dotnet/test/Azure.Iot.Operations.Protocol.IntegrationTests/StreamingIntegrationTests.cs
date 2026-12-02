@@ -1,39 +1,29 @@
-﻿// Copyright (c) Microsoft Corporation.
+// Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-// Quarantined: targets an earlier streaming API (combined stream/exchange context, single-context return).
-// Excluded from the build pending reconciliation to the current tuple + split IStreamContext/IExchangeContext
-// API. Define STREAMING_WIP to re-enable. The happy-path POC lives in StreamingPocTests.cs.
-#if STREAMING_WIP
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using Azure.Iot.Operations.Mqtt.Session;
 using Azure.Iot.Operations.Protocol.Streaming;
+using TestEnvoys;
 
 namespace Azure.Iot.Operations.Protocol.IntegrationTests
 {
     public class StreamingIntegrationTests
     {
-        // shared across all tests in this file, but each test should use a unique GUID as the correlationId of the stream
-        private readonly ConcurrentDictionary<Guid, List<StreamingExtendedRequest<string>>> _receivedRequests = new();
+        private static readonly TimeSpan Wait = TimeSpan.FromSeconds(30);
+
+        // Shared across all tests in this file; each test uses a unique correlation ID.
+        private readonly ConcurrentDictionary<Guid, List<ReceivedStreamingExtendedRequest<string>>> _receivedRequests = new();
         private readonly ConcurrentDictionary<Guid, List<StreamingExtendedResponse<string>>> _sentResponses = new();
 
-#pragma warning disable CS9113 // Parameter is unread.
-#pragma warning disable IDE0060 // Remove unused parameter
-        internal class StringStreamingCommandInvoker(ApplicationContext applicationContext, IMqttPubSubClient mqttClient)
-            : StreamingCommandInvoker<string, string>()
-        { }
+        [CommandTopic("rpc/streaming/integration/echo")]
+        internal sealed class StringStreamingCommandInvoker(ApplicationContext applicationContext, IMqttPubSubClient mqttClient)
+            : StreamingCommandInvoker<string, string>(applicationContext, mqttClient, "echo", new Utf8JsonSerializer());
 
-        internal class EchoStringStreamingCommandExecutor : StreamingCommandExecutor<string, string>
-        {
-            internal EchoStringStreamingCommandExecutor(ApplicationContext applicationContext, IMqttPubSubClient mqttClient, string commandName = "echo")
-#pragma warning restore IDE0060 // Remove unused parameter
-                : base()
-#pragma warning restore CS9113 // Parameter is unread.
-
-            {
-
-            }
-        }
+        [CommandTopic("rpc/streaming/integration/echo")]
+        internal sealed class EchoStringStreamingCommandExecutor(ApplicationContext applicationContext, IMqttPubSubClient mqttClient)
+            : StreamingCommandExecutor<string, string>(applicationContext, mqttClient, "echo", new Utf8JsonSerializer());
 
         [Theory]
         [InlineData(false, false)]
@@ -48,87 +38,80 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             int requestCount = multipleRequests ? 3 : 1;
             int responseCount = multipleResponses ? 3 : 1;
 
-            await using EchoStringStreamingCommandExecutor executor = multipleResponses
-                ? new(new(), executorMqttClient)
-                 {
-                     OnStreamingCommandReceived = SerialHandlerMultipleResponses
-                 }
-                : new(new(), executorMqttClient)
-                {
-                    OnStreamingCommandReceived = SerialHandlerSingleResponse
-                };
+            await using EchoStringStreamingCommandExecutor executor = new(new(), executorMqttClient)
+            {
+                OnStreamingCommandReceived = (requests, metadata, exchange) => SerialHandler(requests, metadata, responseCount, manualAcks: false, exchange.CancellationToken),
+            };
 
             await executor.StartAsync();
 
             await using StringStreamingCommandInvoker invoker = new(new(), invokerMqttClient);
 
-            RequestStreamMetadata requestMetadata = new();
-            var responseStreamContext = await invoker.InvokeStreamingCommandAsync(GetStringRequestStream(requestCount), requestMetadata);
+            Guid correlationId = Guid.NewGuid();
+            var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(GetStringRequestStream(requestCount), correlationId: correlationId);
 
-            List<StreamingExtendedResponse<string>> receivedResponses = new();
-            await foreach (StreamingExtendedResponse<string> response in responseStreamContext.Entries)
+            List<StreamingExtendedResponse<string>> receivedResponses = await ReadAllAsync(responses.Entries);
+            await exchange.Completion.WaitAsync(Wait);
+
+            Assert.True(_receivedRequests.TryGetValue(correlationId, out var receivedRequests), "Executor did not receive any requests");
+            Assert.Equal(requestCount, receivedRequests.Count);
+            for (int i = 0; i < requestCount; i++)
             {
-                receivedResponses.Add(response);
+                Assert.Equal($"Message {i}", receivedRequests[i].Payload);
+                Assert.Equal((uint)i, receivedRequests[i].Metadata.Index);
             }
 
-            List<StreamingExtendedRequest<string>> expectedRequests = new();
-            await foreach (var request in GetStringRequestStream(requestCount))
-            {
-                expectedRequests.Add(request);
-            }
-
-            if (!_receivedRequests.TryGetValue(requestMetadata.CorrelationId, out var receivedRequests))
-            {
-                Assert.Fail("Executor did not receive any requests");
-            }
-
-            Assert.Equal(expectedRequests.Count, receivedRequests.Count);
-            for (int i = 0; i < expectedRequests.Count; i++)
-            {
-                Assert.Equal(expectedRequests[i].Payload, receivedRequests[i].Payload);
-                Assert.Equal(i, receivedRequests[i].Metadata!.Index);
-            }
-
-            if (!_sentResponses.TryGetValue(requestMetadata.CorrelationId, out var sentResponses))
-            {
-                Assert.Fail("Executor did not send any responses");
-            }
-
-            Assert.Equal(receivedResponses.Count, sentResponses.Count);
-            for (int i = 0; i < expectedRequests.Count; i++)
+            Assert.True(_sentResponses.TryGetValue(correlationId, out var sentResponses), "Executor did not send any responses");
+            Assert.Equal(responseCount, receivedResponses.Count);
+            Assert.Equal(sentResponses.Count, receivedResponses.Count);
+            for (int i = 0; i < receivedResponses.Count; i++)
             {
                 Assert.Equal(sentResponses[i].Payload, receivedResponses[i].Payload);
-                Assert.Equal(i, receivedResponses[i].Metadata!.Index);
+                Assert.Equal((uint)i, receivedResponses[i].Metadata.Index);
             }
         }
 
-        //TODO add user properties to these tests
         [Fact]
-        public async Task InvokerCanCancelWhileStreamingRequests() //TODO does cancellation token trigger on executor side? Add to other tests as well
+        public async Task InvokerCanCancelWhileStreamingRequests()
         {
             await using MqttSessionClient invokerMqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
             await using MqttSessionClient executorMqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
 
-            await using EchoStringStreamingCommandExecutor executor =
-                new(new(), executorMqttClient)
+            TaskCompletionSource<IExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            await using EchoStringStreamingCommandExecutor executor = new(new(), executorMqttClient)
+            {
+                OnStreamingCommandReceived = (requests, _, exchange) =>
                 {
-                    OnStreamingCommandReceived = SerialHandlerExpectsCancellationWhileStreamingRequests
-                };
+                    executorExchange.TrySetResult(exchange);
+                    return DrainRequests(requests);
+                },
+            };
 
             await executor.StartAsync();
 
             await using StringStreamingCommandInvoker invoker = new(new(), invokerMqttClient);
 
-            var stream = await invoker.InvokeStreamingCommandAsync(GetStringRequestStreamWithDelay());
+            var (_, exchange) = await invoker.InvokeStreamingCommandAsync(GetStuckStringRequestStream());
 
             Dictionary<string, string> cancellationCustomUserProperties = new()
             {
-                { "someUserPropertyKey", "someUserPropertyValue"}
+                { "someUserPropertyKey", "someUserPropertyValue" },
             };
 
-            await stream.CancelAsync(cancellationCustomUserProperties);
+            await exchange.CancelAsync(cancellationCustomUserProperties).WaitAsync(Wait);
+            Assert.True(exchange.IsCanceled);
 
-            //TODO assert the executor received cancellation + user properties
+            // The executor observes the cancellation through its exchange handle, whether or not its response stream was
+            // ever enumerated before the exchange ended.
+            IExchangeHandle executorSide = await executorExchange.Task.WaitAsync(Wait);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => executorSide.Completion.WaitAsync(Wait));
+            Assert.True(executorSide.IsCanceled);
+            Assert.True(executorSide.CancellationToken.IsCancellationRequested);
+
+            Dictionary<string, string>? receivedUserProperties = executorSide.GetCancellationRequestUserProperties();
+            Assert.NotNull(receivedUserProperties);
+            Assert.Equal("someUserPropertyValue", receivedUserProperties["someUserPropertyKey"]);
         }
 
         [Fact]
@@ -137,27 +120,40 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             await using MqttSessionClient invokerMqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
             await using MqttSessionClient executorMqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
 
+            TaskCompletionSource<IExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
             await using EchoStringStreamingCommandExecutor executor = new(new(), executorMqttClient)
             {
-                OnStreamingCommandReceived = SerialHandlerMultipleResponsesWithDelay
+                OnStreamingCommandReceived = (requests, _, exchange) =>
+                {
+                    executorExchange.TrySetResult(exchange);
+                    return EndlessResponses(exchange.CancellationToken);
+                },
             };
 
             await executor.StartAsync();
 
             await using StringStreamingCommandInvoker invoker = new(new(), invokerMqttClient);
 
-            var responseStreamContext = await invoker.InvokeStreamingCommandAsync(GetStringRequestStream(1));
+            var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(GetStringRequestStream(1));
 
-            await foreach (var response in responseStreamContext.Entries)
+            await foreach (var response in responses.Entries)
             {
                 Dictionary<string, string> cancellationCustomUserProperties = new()
                 {
-                    { "someUserPropertyKey", "someUserPropertyValue"}
+                    { "someUserPropertyKey", "someUserPropertyValue" },
                 };
 
-                await responseStreamContext.CancelAsync(cancellationCustomUserProperties);
+                await exchange.CancelAsync(cancellationCustomUserProperties).WaitAsync(Wait);
                 break;
             }
+
+            Assert.True(exchange.IsCanceled);
+
+            IExchangeHandle executorSide = await executorExchange.Task.WaitAsync(Wait);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => executorSide.Completion.WaitAsync(Wait));
+            Assert.True(executorSide.CancellationToken.IsCancellationRequested);
+            Assert.Equal("someUserPropertyValue", executorSide.GetCancellationRequestUserProperties()?["someUserPropertyKey"]);
         }
 
         [Fact]
@@ -166,36 +162,26 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             await using MqttSessionClient invokerMqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
             await using MqttSessionClient executorMqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
 
-            await using EchoStringStreamingCommandExecutor executor =
-                new(new(), executorMqttClient)
-                {
-                    OnStreamingCommandReceived = SerialHandlerThatCancelsWhileStreamingRequests
-                };
+            await using EchoStringStreamingCommandExecutor executor = new(new(), executorMqttClient)
+            {
+                OnStreamingCommandReceived = HandlerThatCancelsWhileStreamingRequests,
+            };
 
             await executor.StartAsync();
 
             await using StringStreamingCommandInvoker invoker = new(new(), invokerMqttClient);
 
-            var responseStreamContext = await invoker.InvokeStreamingCommandAsync(GetStringRequestStreamWithDelay());
+            var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(GetStuckStringRequestStream(), exchangeTimeout: TimeSpan.FromMinutes(1));
 
-            bool receivedCancellation = false;
-            try
-            {
-                await foreach (var response in responseStreamContext.Entries)
-                {
-                    // Executor should send cancellation request prior to sending any responses
-                }
-            }
-            catch (AkriMqttException ame) when (ame.Kind is AkriMqttErrorKind.Cancellation)
-            {
-                receivedCancellation = true;
-                Assert.True(responseStreamContext.CancellationToken.IsCancellationRequested); // TODO timing on exception thrown vs cancellation token triggered?
-                Dictionary<string, string>? cancellationRequestUserProperties = responseStreamContext.GetCancellationRequestUserProperties();
-                Assert.NotNull(cancellationRequestUserProperties);
-                Assert.NotEmpty(cancellationRequestUserProperties.Keys); //TODO actually validate the values match
-            }
+            AkriMqttException cancellation = await Assert.ThrowsAsync<AkriMqttException>(() => ReadAllAsync(responses.Entries));
+            Assert.Equal(AkriMqttErrorKind.Cancellation, cancellation.Kind);
+            Assert.True(cancellation.IsRemote);
+            Assert.True(exchange.IsCanceled);
+            Assert.True(exchange.CancellationToken.IsCancellationRequested);
 
-            Assert.True(receivedCancellation);
+            Dictionary<string, string>? cancellationRequestUserProperties = exchange.GetCancellationRequestUserProperties();
+            Assert.NotNull(cancellationRequestUserProperties);
+            Assert.Equal("requestTimedOut", cancellationRequestUserProperties["reason"]);
         }
 
         [Fact]
@@ -204,39 +190,33 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             await using MqttSessionClient invokerMqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
             await using MqttSessionClient executorMqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
 
-            await using EchoStringStreamingCommandExecutor executor =
-                new(new(), executorMqttClient)
-                {
-                    OnStreamingCommandReceived = SerialHandlerThatCancelsStreamingWhileStreamingResponses
-                };
+            await using EchoStringStreamingCommandExecutor executor = new(new(), executorMqttClient)
+            {
+                OnStreamingCommandReceived = HandlerThatCancelsWhileStreamingResponses,
+            };
 
             await executor.StartAsync();
 
             await using StringStreamingCommandInvoker invoker = new(new(), invokerMqttClient);
 
-            var responseStreamContext = await invoker.InvokeStreamingCommandAsync(GetStringRequestStream(1));
+            var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(GetStringRequestStream(1));
 
-            bool receivedCancellation = false;
-            try
+            List<string> received = new();
+            AkriMqttException cancellation = await Assert.ThrowsAsync<AkriMqttException>(async () =>
             {
-                await foreach (var response in responseStreamContext.Entries)
+                await foreach (var response in responses.Entries)
                 {
-                    // Read responses until the executor sends a cancellation request
+                    received.Add(response.Payload);
                 }
-            }
-            catch (AkriMqttException ame) when (ame.Kind is AkriMqttErrorKind.Cancellation)
-            {
-                receivedCancellation = true;
-                Assert.True(responseStreamContext.CancellationToken.IsCancellationRequested); // TODO timing on exception thrown vs cancellation token triggered?
-                Dictionary<string, string>? cancellationRequestUserProperties = responseStreamContext.GetCancellationRequestUserProperties();
-                Assert.NotNull(cancellationRequestUserProperties);
-                Assert.NotEmpty(cancellationRequestUserProperties.Keys); //TODO actually validate the values match
-            }
+            });
 
-            Assert.True(receivedCancellation);
+            Assert.Equal(AkriMqttErrorKind.Cancellation, cancellation.Kind);
+            Assert.Equal(3, received.Count);
+            Assert.True(exchange.CancellationToken.IsCancellationRequested);
+            Assert.Equal("someUserPropertyValue", exchange.GetCancellationRequestUserProperties()?["someUserPropertyKey"]);
         }
 
-        // Can configure the executor to send a response for each request and the invoker to only send the nth request after receiving the n-1th response
+        // The executor answers each request with a response, and the invoker sends request n only after it received response n-1.
         [Fact]
         public async Task CanStreamRequestsAndResponsesSimultaneously()
         {
@@ -245,64 +225,113 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
 
             await using EchoStringStreamingCommandExecutor executor = new(new(), executorMqttClient)
             {
-                OnStreamingCommandReceived = ParallelHandlerEchoResponses
+                OnStreamingCommandReceived = (requests, metadata, _) => ParallelHandlerEchoResponses(requests, metadata),
             };
 
             await executor.StartAsync();
 
             await using StringStreamingCommandInvoker invoker = new(new(), invokerMqttClient);
 
-            RequestStreamMetadata requestMetadata = new();
-            TaskCompletionSource tcs1 = new(); // the delay to impose before sending the first request in the request stream
-            TaskCompletionSource tcs2 = new(); // the delay to impose before sending the second request in the request stream
-            TaskCompletionSource tcs3 = new(); // the delay to impose before sending the third request in the request stream
+            TaskCompletionSource tcs1 = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource tcs2 = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource tcs3 = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            tcs1.TrySetResult(); // The first request goes out at once.
 
-            tcs1.TrySetResult(); // Don't need to delay the first message
-
-            var responseStreamContext = await invoker.InvokeStreamingCommandAsync(GetStringRequestStreamWithDelay(tcs1, tcs2, tcs3), requestMetadata);
+            Guid correlationId = Guid.NewGuid();
+            var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(GetStringRequestStreamWithDelay(tcs1, tcs2, tcs3), correlationId: correlationId);
 
             List<StreamingExtendedResponse<string>> receivedResponses = new();
-            await foreach (StreamingExtendedResponse<string> response in responseStreamContext.Entries)
+            await foreach (StreamingExtendedResponse<string> response in responses.Entries)
             {
                 receivedResponses.Add(response);
 
-                //TOOD metadata will never be null when received, but may be null when assigned
-                if (response.Metadata!.Index == 0)
+                if (response.Metadata.Index == 0)
                 {
-                    // The first response has been received, so allow the second request to be sent
                     tcs2.TrySetResult();
                 }
 
-                if (response.Metadata!.Index == 1)
+                if (response.Metadata.Index == 1)
                 {
-                    // The second response has been received, so allow the third request to be sent
-                    tcs2.TrySetResult();
+                    tcs3.TrySetResult();
                 }
             }
 
-            if (!_receivedRequests.TryGetValue(requestMetadata.CorrelationId, out var receivedRequests))
-            {
-                Assert.Fail("Executor did not receive any requests");
-            }
+            await exchange.Completion.WaitAsync(Wait);
+            Assert.True(_receivedRequests.TryGetValue(correlationId, out var receivedRequests), "Executor did not receive any requests");
 
-            // Executor should echo back each request as a response
+            Assert.Equal(3, receivedResponses.Count);
             Assert.Equal(receivedResponses.Count, receivedRequests.Count);
             for (int i = 0; i < receivedResponses.Count; i++)
             {
-                Assert.Equal(receivedResponses[i].Payload, receivedRequests[i].Payload);
+                Assert.Equal(receivedRequests[i].Payload, receivedResponses[i].Payload);
             }
         }
 
         [Fact]
-        public Task CanAddUserPropertiesToSpecificToMessagesInRequestAndstreamContexts()
+        public async Task CanAddUserPropertiesToSpecificMessagesInRequestAndResponseStreams()
         {
-            throw new NotImplementedException();
+            await using MqttSessionClient invokerMqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
+            await using MqttSessionClient executorMqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
+
+            await using EchoStringStreamingCommandExecutor executor = new(new(), executorMqttClient)
+            {
+                OnStreamingCommandReceived = (requests, _, _) => EchoUserProperties(requests),
+            };
+
+            await executor.StartAsync();
+
+            await using StringStreamingCommandInvoker invoker = new(new(), invokerMqttClient);
+
+            var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(GetRequestStreamWithUserProperties(3));
+
+            List<StreamingExtendedResponse<string>> received = await ReadAllAsync(responses.Entries);
+            await exchange.Completion.WaitAsync(Wait);
+
+            Assert.Equal(3, received.Count);
+            for (int i = 0; i < received.Count; i++)
+            {
+                Assert.Equal($"request {i}", received[i].Metadata.UserData["requestProperty"]);
+                Assert.Equal($"response {i}", received[i].Metadata.UserData["responseProperty"]);
+            }
         }
 
         [Fact]
-        public Task CanCancelFromInvokerSideWithCancellationToken()
+        public async Task CanCancelFromInvokerSideWithCancellationToken()
         {
-            throw new NotImplementedException();
+            await using MqttSessionClient invokerMqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
+            await using MqttSessionClient executorMqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
+
+            TaskCompletionSource<IExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            await using EchoStringStreamingCommandExecutor executor = new(new(), executorMqttClient)
+            {
+                OnStreamingCommandReceived = (_, _, exchange) =>
+                {
+                    executorExchange.TrySetResult(exchange);
+                    return EndlessResponses(exchange.CancellationToken);
+                },
+            };
+
+            await executor.StartAsync();
+
+            await using StringStreamingCommandInvoker invoker = new(new(), invokerMqttClient);
+
+            using CancellationTokenSource cts = new();
+            var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(GetStringRequestStream(1), cancellationToken: cts.Token);
+
+            await using (IAsyncEnumerator<StreamingExtendedResponse<string>> entries = responses.Entries.GetAsyncEnumerator())
+            {
+                Assert.True(await entries.MoveNextAsync());
+            }
+
+            // Signaling the invocation's token after the exchange is established makes a best-effort cancellation.
+            await cts.CancelAsync();
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => exchange.Completion.WaitAsync(Wait));
+            Assert.True(exchange.IsCanceled);
+
+            IExchangeHandle executorSide = await executorExchange.Task.WaitAsync(Wait);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => executorSide.Completion.WaitAsync(Wait));
         }
 
         // In cases where the IAsyncEnumerable isn't sure if a given entry will be the last, users can "escape" by using the keyword
@@ -313,22 +342,21 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             await using MqttSessionClient invokerMqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
             await using MqttSessionClient executorMqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
 
-            await using EchoStringStreamingCommandExecutor executor =
-                new(new(), executorMqttClient)
-                {
-                    OnStreamingCommandReceived = SerialHandlerSingleResponse
-                };
+            await using EchoStringStreamingCommandExecutor executor = new(new(), executorMqttClient)
+            {
+                OnStreamingCommandReceived = (requests, metadata, _) => ParallelHandlerEchoResponses(requests, metadata),
+            };
 
             await executor.StartAsync();
 
             await using StringStreamingCommandInvoker invoker = new(new(), invokerMqttClient);
 
-            var stream = await invoker.InvokeStreamingCommandAsync(GetStringRequestStreamWithYieldBreak());
+            var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(GetStringRequestStreamWithYieldBreak());
 
-            await foreach (var response in stream.Entries)
-            {
-                // TODO verify expected responses
-            }
+            List<StreamingExtendedResponse<string>> received = await ReadAllAsync(responses.Entries);
+            await exchange.Completion.WaitAsync(Wait);
+
+            Assert.Equal(Enumerable.Range(0, 6).Select(i => $"Message {i}"), received.Select(r => r.Payload));
         }
 
         // See 'InvokerCanCompleteRequestStreamWithYieldBreak' but on the executor side
@@ -338,22 +366,21 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             await using MqttSessionClient invokerMqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
             await using MqttSessionClient executorMqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
 
-            await using EchoStringStreamingCommandExecutor executor =
-                new(new(), executorMqttClient)
-                {
-                    OnStreamingCommandReceived = SerialHandlerMultipleResponsesWithYieldBreakAfterFirstResponse
-                };
+            await using EchoStringStreamingCommandExecutor executor = new(new(), executorMqttClient)
+            {
+                OnStreamingCommandReceived = (requests, _, exchange) => HandlerWithYieldBreakAfterFirstResponse(requests, exchange.CancellationToken),
+            };
 
             await executor.StartAsync();
 
             await using StringStreamingCommandInvoker invoker = new(new(), invokerMqttClient);
 
-            var stream = await invoker.InvokeStreamingCommandAsync(GetStringRequestStream(3));
+            var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(GetStringRequestStream(3));
 
-            await foreach (var response in stream.Entries)
-            {
-                // TODO verify expected responses
-            }
+            List<StreamingExtendedResponse<string>> received = await ReadAllAsync(responses.Entries);
+            await exchange.Completion.WaitAsync(Wait);
+
+            Assert.Equal(["Message 0"], received.Select(r => r.Payload));
         }
 
         [Fact]
@@ -362,27 +389,38 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             await using MqttSessionClient invokerMqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
             await using MqttSessionClient executorMqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
 
-            await using EchoStringStreamingCommandExecutor executor =
-                new(new(), executorMqttClient)
-                {
-                    OnStreamingCommandReceived = SerialHandlerSingleResponseManualAcks
-                };
-
-            executor.AutomaticallyAcknowledgeRequests = false;
+            await using EchoStringStreamingCommandExecutor executor = new(new(), executorMqttClient)
+            {
+                OnStreamingCommandReceived = (requests, metadata, exchange) => SerialHandler(requests, metadata, 3, manualAcks: true, exchange.CancellationToken),
+                AutomaticallyAcknowledgeRequests = false,
+            };
 
             await executor.StartAsync();
 
             await using StringStreamingCommandInvoker invoker = new(new(), invokerMqttClient);
 
-            var stream = await invoker.InvokeStreamingCommandAsync(GetStringRequestStream(3));
+            Guid correlationId = Guid.NewGuid();
+            var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(GetStringRequestStream(3), correlationId: correlationId);
 
-            // invoker always auto-acknowledges responses; just consume the stream
-            await foreach (var response in stream.Entries)
-            {
-            }
+            // The invoker always auto-acknowledges responses; just consume the stream.
+            Assert.Equal(3, (await ReadAllAsync(responses.Entries)).Count);
+            await exchange.Completion.WaitAsync(Wait);
+            Assert.Equal(3, _receivedRequests[correlationId].Count);
         }
 
-        private async IAsyncEnumerable<StreamingExtendedRequest<string>> GetStringRequestStream(int requestCount)
+        private static async Task<List<T>> ReadAllAsync<T>(IAsyncEnumerable<T> entries)
+        {
+            List<T> received = new();
+            using CancellationTokenSource timeout = new(Wait);
+            await foreach (T entry in entries.WithCancellation(timeout.Token))
+            {
+                received.Add(entry);
+            }
+
+            return received;
+        }
+
+        private static async IAsyncEnumerable<StreamingExtendedRequest<string>> GetStringRequestStream(int requestCount)
         {
             for (int i = 0; i < requestCount; i++)
             {
@@ -391,37 +429,46 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             }
         }
 
-        // send N requests after each provided TCS is triggered. This allows for testing scenarios like "only send a request once a response has been received"
-        private async IAsyncEnumerable<StreamingExtendedRequest<string>> GetStringRequestStreamWithDelay(params TaskCompletionSource[] delays)
+        private static async IAsyncEnumerable<StreamingExtendedRequest<string>> GetRequestStreamWithUserProperties(int requestCount)
+        {
+            for (int i = 0; i < requestCount; i++)
+            {
+                await Task.Yield();
+                yield return new($"Message {i}", new StreamMessageMetadata { UserData = new() { ["requestProperty"] = $"request {i}" } });
+            }
+        }
+
+        // Sends one request after each provided TCS is triggered, for scenarios like "only send a request once a response has been received".
+        private static async IAsyncEnumerable<StreamingExtendedRequest<string>> GetStringRequestStreamWithDelay(params TaskCompletionSource[] delays)
         {
             int index = 0;
             foreach (TaskCompletionSource delay in delays)
             {
-                await delay.Task; // Simulate asynchronous work
+                await delay.Task.WaitAsync(Wait);
                 yield return new($"Message {index++}");
             }
         }
 
-        private async IAsyncEnumerable<StreamingExtendedResponse<string>> GetStringStreamContext(int responseCount)
+        private static async IAsyncEnumerable<StreamingExtendedResponse<string>> GetStringResponseStream(int responseCount, [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
             for (int i = 0; i < responseCount; i++)
             {
-                await Task.Delay(TimeSpan.FromMicroseconds(1)); // Simulate asynchronous work
+                await Task.Delay(TimeSpan.FromMicroseconds(1), cancellationToken); // Simulate asynchronous work
                 yield return new($"Message {i}");
             }
         }
 
-        private async IAsyncEnumerable<StreamingExtendedRequest<string>> GetStringRequestStreamWithDelay()
+        // A request stream whose first entry goes out, after which it is stuck.
+        private static async IAsyncEnumerable<StreamingExtendedRequest<string>> GetStuckStringRequestStream([EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
             for (int i = 0; i <= 10; i++)
             {
                 yield return new($"Message {i}");
-
-                await Task.Delay(TimeSpan.FromHours(1)); // Simulate asynchronous work that is stuck after the first request is sent
+                await Task.Delay(TimeSpan.FromHours(1), cancellationToken);
             }
         }
 
-        // Simulate a request stream that decides between entries to close gracefully
+        // Simulates a request stream that decides between entries to close gracefully.
         private static async IAsyncEnumerable<StreamingExtendedRequest<string>> GetStringRequestStreamWithYieldBreak()
         {
             for (int i = 0; true; i++)
@@ -437,157 +484,139 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             }
         }
 
-        private async IAsyncEnumerable<StreamingExtendedResponse<string>> SerialHandlerSingleResponse(IStreamContext<ReceivedStreamingExtendedRequest<string>> stream, RequestStreamMetadata streamMetadata)
+        private static async IAsyncEnumerable<StreamingExtendedResponse<string>> EndlessResponses([EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
-            await SaveReceivedRequests(stream, streamMetadata, false, stream.CancellationToken);
-
-            await foreach (var response in GetStringStreamContext(3).WithCancellation(stream.CancellationToken))
+            for (int i = 0; ; i++)
             {
+                yield return new($"Response {i}");
+                await Task.Delay(TimeSpan.FromMilliseconds(100), cancellationToken);
+            }
+        }
+
+        private async IAsyncEnumerable<StreamingExtendedResponse<string>> SerialHandler(
+            IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests,
+            RequestStreamMetadata streamMetadata,
+            int responseCount,
+            bool manualAcks,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            await SaveReceivedRequests(requests, streamMetadata, manualAcks, cancellationToken);
+
+            await foreach (var response in GetStringResponseStream(responseCount, cancellationToken))
+            {
+                _sentResponses.GetOrAdd(streamMetadata.CorrelationId, _ => new()).Add(response);
                 yield return response;
             }
         }
 
-        private async IAsyncEnumerable<StreamingExtendedResponse<string>> SerialHandlerExpectsCancellationWhileStreamingRequests(IStreamContext<ReceivedStreamingExtendedRequest<string>> stream, RequestStreamMetadata streamMetadata)
+        private static async IAsyncEnumerable<StreamingExtendedResponse<string>> DrainRequests(IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests)
         {
             try
             {
-                await foreach (var request in stream.Entries.WithCancellation(stream.CancellationToken))
+                await foreach (var request in requests)
                 {
                 }
             }
-            catch (OperationCanceledException)
+            catch (AkriMqttException ex) when (ex.Kind == AkriMqttErrorKind.Cancellation)
             {
-                // The stream was cancelled by the invoker while it streamed requests
-                Dictionary<string, string>? cancellationUserProperties = stream.GetCancellationRequestUserProperties();
-
-                //TODO assert received user properties in the cancellation request
+                // The invoker canceled the exchange while it streamed requests.
             }
 
-            yield return new("should never be reached");
+            yield break;
         }
 
-        private async IAsyncEnumerable<StreamingExtendedResponse<string>> SerialHandlerMultipleResponses(IStreamContext<ReceivedStreamingExtendedRequest<string>> stream, RequestStreamMetadata streamMetadata)
+        private static async IAsyncEnumerable<StreamingExtendedResponse<string>> HandlerWithYieldBreakAfterFirstResponse(
+            IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
-            await SaveReceivedRequests(stream, streamMetadata, false, stream.CancellationToken);
-
-            await foreach (var response in GetStringStreamContext(3).WithCancellation(stream.CancellationToken))
+            await foreach (var request in requests.WithCancellation(cancellationToken))
             {
-                _sentResponses.TryAdd(streamMetadata.CorrelationId, new());
-                if (_sentResponses.TryGetValue(streamMetadata.CorrelationId, out var sentResponses))
-                {
-                    sentResponses.Add(response);
-                }
-
-                yield return response;
             }
-        }
 
-        private async IAsyncEnumerable<StreamingExtendedResponse<string>> SerialHandlerMultipleResponsesWithYieldBreakAfterFirstResponse(IStreamContext<ReceivedStreamingExtendedRequest<string>> stream, RequestStreamMetadata streamMetadata)
-        {
-            await SaveReceivedRequests(stream, streamMetadata, false, stream.CancellationToken);
-
-            await foreach (var response in GetStringStreamContext(3).WithCancellation(stream.CancellationToken))
+            await foreach (var response in GetStringResponseStream(3, cancellationToken))
             {
-                _sentResponses.TryAdd(streamMetadata.CorrelationId, new());
-                if (_sentResponses.TryGetValue(streamMetadata.CorrelationId, out var sentResponses))
-                {
-                    sentResponses.Add(response);
-                }
-
                 yield return response;
                 yield break; // Break after sending the first response
             }
         }
 
-        private async IAsyncEnumerable<StreamingExtendedResponse<string>> ParallelHandlerEchoResponses(IStreamContext<ReceivedStreamingExtendedRequest<string>> stream, RequestStreamMetadata streamMetadata)
+        private async IAsyncEnumerable<StreamingExtendedResponse<string>> ParallelHandlerEchoResponses(
+            IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests,
+            RequestStreamMetadata streamMetadata)
         {
-            await foreach (StreamingExtendedRequest<string> requestStreamEntry in stream.Entries.WithCancellation(stream.CancellationToken))
+            await foreach (ReceivedStreamingExtendedRequest<string> request in requests)
             {
-                // doesn't overwrite if the correlationId already exists in the dictionary
-                _receivedRequests.TryAdd(streamMetadata.CorrelationId, new());
-
-                if (_receivedRequests.TryGetValue(streamMetadata.CorrelationId, out var requestsReceived))
-                {
-                    requestsReceived.Add(requestStreamEntry);
-                }
-
-                yield return new(requestStreamEntry.Payload);
-            }
-        }
-
-        private async IAsyncEnumerable<StreamingExtendedResponse<string>> SerialHandlerMultipleResponsesWithDelay(IStreamContext<ReceivedStreamingExtendedRequest<string>> stream, RequestStreamMetadata streamMetadata)
-        {
-            await SaveReceivedRequests(stream, streamMetadata, false, stream.CancellationToken);
-
-            var asyncEnumeratorWithCancellation = GetStringRequestStreamWithDelay().WithCancellation(stream.CancellationToken).GetAsyncEnumerator();
-
-            bool readingRequestStream = true;
-            while (readingRequestStream)
-            {
-                StreamingExtendedRequest<string> request;
-                try
-                {
-                    readingRequestStream = await asyncEnumeratorWithCancellation.MoveNextAsync();
-                    request = asyncEnumeratorWithCancellation.Current;
-                }
-                catch (OperationCanceledException)
-                {
-                    // The invoker side will cancel this stream of responses (via the provided cancellation token) since it takes too long
-
-                    Dictionary<string, string>? cancellationUserProperties = stream.GetCancellationRequestUserProperties();
-
-                    //TODO assert these match the user properties sent by the invoker
-
-                    yield break;
-                }
-
+                _receivedRequests.GetOrAdd(streamMetadata.CorrelationId, _ => new()).Add(request);
                 yield return new(request.Payload);
             }
         }
 
-        private static async IAsyncEnumerable<StreamingExtendedResponse<string>> SerialHandlerThatCancelsWhileStreamingRequests(IStreamContext<ReceivedStreamingExtendedRequest<string>> stream, RequestStreamMetadata streamMetadata)
+        private static async IAsyncEnumerable<StreamingExtendedResponse<string>> EchoUserProperties(IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests)
         {
-            CancellationTokenSource requestTimeoutCancellationTokenSource = new CancellationTokenSource();
-            requestTimeoutCancellationTokenSource.CancelAfter(TimeSpan.FromSeconds(1));
-
-            var asyncEnumeratorWithCancellation = stream.Entries.WithCancellation(requestTimeoutCancellationTokenSource.Token).GetAsyncEnumerator();
-
-            bool readingRequestStream = true;
-            while (readingRequestStream)
+            int index = 0;
+            await foreach (ReceivedStreamingExtendedRequest<string> request in requests)
             {
-                StreamingExtendedRequest<string> request;
-                try
+                yield return new(request.Payload, new StreamMessageMetadata
                 {
-                    readingRequestStream = await asyncEnumeratorWithCancellation.MoveNextAsync();
-                    request = asyncEnumeratorWithCancellation.Current;
-                }
-                catch (OperationCanceledException)
-                {
-                    // simulates timing out while waiting on an entry in the stream and the executor deciding to cancel the stream as a result
-                    await stream.CancelAsync();
-                    yield break;
-                }
-
-                yield return new(request.Payload);
+                    UserData = new()
+                    {
+                        ["requestProperty"] = request.Metadata.UserData["requestProperty"],
+                        ["responseProperty"] = $"response {index++}",
+                    },
+                });
             }
         }
 
-        private async IAsyncEnumerable<StreamingExtendedResponse<string>> SerialHandlerThatCancelsStreamingWhileStreamingResponses(IStreamContext<ReceivedStreamingExtendedRequest<string>> stream, RequestStreamMetadata streamMetadata)
+        private static async IAsyncEnumerable<StreamingExtendedResponse<string>> HandlerThatCancelsWhileStreamingRequests(
+            IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests,
+            RequestStreamMetadata streamMetadata,
+            IExchangeHandle exchange)
         {
-            await SaveReceivedRequests(stream, streamMetadata, false, stream.CancellationToken);
+            using CancellationTokenSource requestTimeout = new(TimeSpan.FromSeconds(1));
+            await using IAsyncEnumerator<ReceivedStreamingExtendedRequest<string>> enumerator = requests.GetAsyncEnumerator(requestTimeout.Token);
 
-            CancellationTokenSource cts = new();
-            cts.CancelAfter(TimeSpan.FromSeconds(1));
+            while (true)
+            {
+                bool moved;
+                try
+                {
+                    moved = await enumerator.MoveNextAsync();
+                }
+                catch (OperationCanceledException)
+                {
+                    // Timing out while waiting for a request, the executor decides to cancel the exchange.
+                    moved = false;
+                    await exchange.CancelAsync(new Dictionary<string, string> { ["reason"] = "requestTimedOut" });
+                }
+
+                if (!moved)
+                {
+                    yield break;
+                }
+
+                yield return new(enumerator.Current.Payload);
+            }
+        }
+
+        private static async IAsyncEnumerable<StreamingExtendedResponse<string>> HandlerThatCancelsWhileStreamingResponses(
+            IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests,
+            RequestStreamMetadata streamMetadata,
+            IExchangeHandle exchange)
+        {
+            await foreach (var request in requests)
+            {
+            }
+
             for (int responseCount = 0; responseCount < 5; responseCount++)
             {
                 if (responseCount == 3)
                 {
                     Dictionary<string, string> cancellationCustomUserProperties = new()
                     {
-                        { "someUserPropertyKey", "someUserPropertyValue"}
+                        { "someUserPropertyKey", "someUserPropertyValue" },
                     };
 
-                    await stream.CancelAsync(cancellationCustomUserProperties);
+                    await exchange.CancelAsync(cancellationCustomUserProperties);
                     yield break;
                 }
 
@@ -595,34 +624,21 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             }
         }
 
-        private async IAsyncEnumerable<StreamingExtendedResponse<string>> SerialHandlerSingleResponseManualAcks(IStreamContext<ReceivedStreamingExtendedRequest<string>> stream, RequestStreamMetadata streamMetadata)
+        private async Task SaveReceivedRequests(
+            IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests,
+            RequestStreamMetadata streamMetadata,
+            bool manualAcks,
+            CancellationToken cancellationToken)
         {
-            await SaveReceivedRequests(stream, streamMetadata, true, stream.CancellationToken);
-
-            await foreach (var response in GetStringStreamContext(3).WithCancellation(stream.CancellationToken))
+            await foreach (ReceivedStreamingExtendedRequest<string> request in requests.WithCancellation(cancellationToken))
             {
-                yield return response;
-            }
-        }
-
-        private async Task SaveReceivedRequests(IStreamContext<ReceivedStreamingExtendedRequest<string>> stream, RequestStreamMetadata streamMetadata, bool manualAcks, CancellationToken cancellationToken)
-        {
-            await foreach (ReceivedStreamingExtendedRequest<string> requestStreamEntry in stream.Entries.WithCancellation(cancellationToken))
-            {
-                // doesn't overwrite if the correlationId already exists in the dictionary
-                _receivedRequests.TryAdd(streamMetadata.CorrelationId, new());
-
-                if (_receivedRequests.TryGetValue(streamMetadata.CorrelationId, out var requestsReceived))
-                {
-                    requestsReceived.Add(requestStreamEntry);
-                }
+                _receivedRequests.GetOrAdd(streamMetadata.CorrelationId, _ => new()).Add(request);
 
                 if (manualAcks)
                 {
-                    await requestStreamEntry.AcknowledgeAsync();
+                    await request.AcknowledgeAsync(cancellationToken);
                 }
             }
         }
     }
 }
-#endif

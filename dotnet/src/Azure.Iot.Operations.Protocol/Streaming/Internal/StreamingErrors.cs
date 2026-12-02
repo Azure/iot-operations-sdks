@@ -253,7 +253,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
 
         // This side's liveness timer fired: the peer was silent for 3x the liveness interval. TimeoutValue is the interval.
         public static AkriMqttException LivenessTimeout(TimeSpan livenessInterval, Guid correlationId, string? commandName = null) =>
-            new($"The peer was silent for {(livenessInterval * 3).TotalSeconds} s (3x the liveness interval of {livenessInterval.TotalSeconds} s).")
+            new($"The peer was silent for {StreamingClock.Scale(livenessInterval, 3).TotalSeconds} s (3x the liveness interval of {livenessInterval.TotalSeconds} s).")
             {
                 Kind = AkriMqttErrorKind.Timeout,
                 IsShallow = false,

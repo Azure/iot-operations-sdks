@@ -2,6 +2,8 @@
 // Licensed under the MIT License.
 
 using Azure.Iot.Operations.Mqtt.Session;
+using Azure.Iot.Operations.Protocol.Events;
+using Azure.Iot.Operations.Protocol.Models;
 using Azure.Iot.Operations.Protocol.Streaming;
 using TestEnvoys;
 
@@ -65,14 +67,15 @@ public partial class StreamingPocTests
             }
         }
 
-        await using PacingExecutor executor = new(appContext, executorClient)
+        // The SDK no longer logs, so the executor's PUBACKs are recorded by wrapping its MQTT client.
+        PubAckRecordingClient recordingClient = new(executorClient, Record);
+        await using PacingExecutor executor = new(appContext, recordingClient)
         {
-            OnStreamingCommandReceived = (requests, _, _) => (RecordedProducer(requests, count, Record), new ResponseStreamMetadata()),
-            Log = Record,
+            OnStreamingCommandReceived = (requests, _, _) => RecordedProducer(requests, count, Record),
         };
         await executor.StartAsync();
 
-        await using PacingInvoker invoker = new(appContext, invokerClient) { Log = Log };
+        await using PacingInvoker invoker = new(appContext, invokerClient);
 
         List<string> received = new();
         await foreach (string item in invoker.ExecuteStreamingAsync("go"))
@@ -97,9 +100,9 @@ public partial class StreamingPocTests
     }
 
     private static async IAsyncEnumerable<StreamingExtendedResponse<string>> RecordedProducer(
-        IStreamContext<ReceivedStreamingExtendedRequest<string>> requests, int count, Action<string> record)
+        IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests, int count, Action<string> record)
     {
-        await foreach (ReceivedStreamingExtendedRequest<string> _ in requests.Entries)
+        await foreach (ReceivedStreamingExtendedRequest<string> _ in requests)
         {
         }
 
@@ -123,7 +126,7 @@ public partial class StreamingPocTests
         await using MqttSessionClient executorClient = await ClientFactory.CreateSessionClientFromEnvAsync();
         await using MqttSessionClient invokerClient = await ClientFactory.CreateSessionClientFromEnvAsync();
 
-        TaskCompletionSource<IExchangeContext> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<IExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
         int produced = 0;
 
         await using InvokerOverflowExecutor executor = new(appContext, executorClient)
@@ -131,13 +134,12 @@ public partial class StreamingPocTests
             OnStreamingCommandReceived = (requests, _, exchange) =>
             {
                 executorExchange.TrySetResult(exchange);
-                return (SteadyProducer(requests, wouldProduce, () => Interlocked.Increment(ref produced)), new ResponseStreamMetadata());
+                return SteadyProducer(requests, wouldProduce, () => Interlocked.Increment(ref produced));
             },
-            Log = Log,
         };
         await executor.StartAsync();
 
-        await using InvokerOverflowInvoker invoker = new(appContext, invokerClient) { Log = Log, StreamBufferLimit = bufferLimit };
+        await using InvokerOverflowInvoker invoker = new(appContext, invokerClient) { StreamBufferLimit = bufferLimit };
 
         var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(OneRequest("tags"), exchangeTimeout: TimeSpan.FromMinutes(1));
 
@@ -158,7 +160,7 @@ public partial class StreamingPocTests
         Assert.Equal((uint)bufferLimit, localOverflow.Index);
         Assert.Equal(Enumerable.Range(0, bufferLimit).Select(i => $"item {i}"), received);
 
-        IExchangeContext executorSide = await executorExchange.Task;
+        IExchangeHandle executorSide = await executorExchange.Task;
         StreamOverflowException remoteOverflow = await Assert.ThrowsAsync<StreamOverflowException>(() => executorSide.Completion.WaitAsync(TimeSpan.FromSeconds(10)));
         Log($"invoker: received {received.Count} item(s), then overflow at idx={localOverflow.Index}; executor saw remote overflow at idx={remoteOverflow.Index} after producing {Volatile.Read(ref produced)} of {wouldProduce}");
 
@@ -168,9 +170,9 @@ public partial class StreamingPocTests
     }
 
     private static async IAsyncEnumerable<StreamingExtendedResponse<string>> SteadyProducer(
-        IStreamContext<ReceivedStreamingExtendedRequest<string>> requests, int count, Action onProduced)
+        IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests, int count, Action onProduced)
     {
-        await foreach (ReceivedStreamingExtendedRequest<string> _ in requests.Entries)
+        await foreach (ReceivedStreamingExtendedRequest<string> _ in requests)
         {
         }
 
@@ -196,18 +198,21 @@ public partial class StreamingPocTests
         await using MqttSessionClient executorClient = await ClientFactory.CreateSessionClientFromEnvAsync();
         await using MqttSessionClient invokerClient = await ClientFactory.CreateSessionClientFromEnvAsync();
 
-        TaskCompletionSource<Exception> handlerSaw = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        List<string> handlerReceived = new();
+        TaskCompletionSource<(IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> Requests, IExchangeHandle Exchange)> handlerArguments = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         await using ExecutorOverflowExecutor executor = new(appContext, executorClient)
         {
-            OnStreamingCommandReceived = (requests, _, exchange) => (ReadAfterExchangeEnds(requests, exchange, handlerReceived, handlerSaw), new ResponseStreamMetadata()),
-            Log = Log,
+            OnStreamingCommandReceived = (requests, _, exchange) =>
+            {
+                // The handler doesn't read its requests; the test reads them once the exchange has ended.
+                handlerArguments.TrySetResult((requests, exchange));
+                return WaitForExchangeEnd(exchange);
+            },
             StreamBufferLimit = bufferLimit,
         };
         await executor.StartAsync();
 
-        await using ExecutorOverflowInvoker invoker = new(appContext, invokerClient) { Log = Log };
+        await using ExecutorOverflowInvoker invoker = new(appContext, invokerClient);
 
         int pulled = 0;
         var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(
@@ -222,7 +227,18 @@ public partial class StreamingPocTests
         });
         Assert.Same(remoteOverflow, await Assert.ThrowsAsync<StreamOverflowException>(() => exchange.Completion));
 
-        Exception handlerError = await handlerSaw.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        (IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> handlerRequests, IExchangeHandle executorSide) = await handlerArguments.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await Assert.ThrowsAsync<StreamOverflowException>(() => executorSide.Completion.WaitAsync(TimeSpan.FromSeconds(10)));
+
+        // The buffered requests are still readable after the exchange ended, followed by the overflow error.
+        List<string> handlerReceived = new();
+        Exception handlerError = await Assert.ThrowsAsync<StreamOverflowException>(async () =>
+        {
+            await foreach (ReceivedStreamingExtendedRequest<string> request in handlerRequests)
+            {
+                handlerReceived.Add(request.Payload);
+            }
+        });
         Log($"executor: handler received [{string.Join(", ", handlerReceived)}], then {handlerError.GetType().Name}; invoker saw remote overflow at idx={remoteOverflow.Index} after taking {Volatile.Read(ref pulled)} of {wouldSend} requests");
 
         Assert.True(remoteOverflow.IsRemote);
@@ -235,11 +251,7 @@ public partial class StreamingPocTests
         Assert.Equal(Enumerable.Range(0, bufferLimit).Select(i => $"chunk {i}"), handlerReceived);
     }
 
-    private static async IAsyncEnumerable<StreamingExtendedResponse<string>> ReadAfterExchangeEnds(
-        IStreamContext<ReceivedStreamingExtendedRequest<string>> requests,
-        IExchangeContext exchange,
-        List<string> received,
-        TaskCompletionSource<Exception> saw)
+    private static async IAsyncEnumerable<StreamingExtendedResponse<string>> WaitForExchangeEnd(IExchangeHandle exchange)
     {
         try
         {
@@ -247,21 +259,7 @@ public partial class StreamingPocTests
         }
         catch (Exception)
         {
-            // Expected: the overflow ended the exchange. The buffered requests are still readable.
-        }
-
-        try
-        {
-            await foreach (ReceivedStreamingExtendedRequest<string> request in requests.Entries)
-            {
-                received.Add(request.Payload);
-            }
-
-            saw.TrySetException(new InvalidOperationException("The request stream ended without an error."));
-        }
-        catch (Exception ex)
-        {
-            saw.TrySetResult(ex);
+            // Expected: the overflow ended the exchange.
         }
 
         yield break;
@@ -292,12 +290,11 @@ public partial class StreamingPocTests
 
         await using PullExecutor executor = new(appContext, executorClient)
         {
-            OnStreamingCommandReceived = (requests, _, _) => (AnswerBatches(requests), new ResponseStreamMetadata()),
-            Log = Log,
+            OnStreamingCommandReceived = (requests, _, _) => AnswerBatches(requests),
         };
         await executor.StartAsync();
 
-        await using PullInvoker invoker = new(appContext, invokerClient) { Log = Log, StreamBufferLimit = batchSize };
+        await using PullInvoker invoker = new(appContext, invokerClient) { StreamBufferLimit = batchSize };
 
         using SemaphoreSlim batchConsumed = new(0);
         var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(
@@ -319,6 +316,58 @@ public partial class StreamingPocTests
         Assert.Equal(Enumerable.Range(0, batches * batchSize).Select(i => $"item {i}"), received);
     }
 
+    // The same consumer-set pace through the batch-pull shortcut: the SDK asks for the next batch only once the caller
+    // consumed the previous one, and closes the request stream when the executor ends its response stream.
+    [Fact]
+    public async Task FlowControl_BatchPullShortcut()
+    {
+        const int batchSize = 5;
+        const int total = 23;
+        LogScenario($"SCENARIO flow control, batch-pull shortcut: the invoker pulls {total} items in batches of {batchSize}; its buffer holds one batch; a slow reader never overflows.");
+        ApplicationContext appContext = new();
+        await using MqttSessionClient executorClient = await ClientFactory.CreateSessionClientFromEnvAsync();
+        await using MqttSessionClient invokerClient = await ClientFactory.CreateSessionClientFromEnvAsync();
+
+        await using PullExecutor executor = new(appContext, executorClient)
+        {
+            OnStreamingCommandReceived = (requests, _, _) => AnswerBatchesUntil(requests, total),
+        };
+        await executor.StartAsync();
+
+        await using PullInvoker invoker = new(appContext, invokerClient) { StreamBufferLimit = batchSize };
+
+        List<string> received = new();
+        await foreach (string item in invoker.ExecuteStreamingBatchedAsync(
+            (_, size) => size.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            batchSize,
+            exchangeTimeout: TimeSpan.FromMinutes(1)))
+        {
+            received.Add(item);
+            await Task.Delay(10);
+        }
+
+        Assert.Equal(Enumerable.Range(0, total).Select(i => $"item {i}"), received);
+    }
+
+    private static async IAsyncEnumerable<StreamingExtendedResponse<string>> AnswerBatchesUntil(
+        IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests, int total)
+    {
+        int next = 0;
+        await foreach (ReceivedStreamingExtendedRequest<string> request in requests)
+        {
+            int size = int.Parse(request.Payload, System.Globalization.CultureInfo.InvariantCulture);
+            for (int i = 0; i < size && next < total; i++)
+            {
+                yield return new StreamingExtendedResponse<string>($"item {next++}");
+            }
+
+            if (next == total)
+            {
+                yield break;
+            }
+        }
+    }
+
     private static async IAsyncEnumerable<StreamingExtendedRequest<string>> AskForBatches(int batches, int batchSize, SemaphoreSlim batchConsumed)
     {
         for (int b = 0; b < batches; b++)
@@ -329,10 +378,10 @@ public partial class StreamingPocTests
     }
 
     private static async IAsyncEnumerable<StreamingExtendedResponse<string>> AnswerBatches(
-        IStreamContext<ReceivedStreamingExtendedRequest<string>> requests)
+        IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests)
     {
         int next = 0;
-        await foreach (ReceivedStreamingExtendedRequest<string> request in requests.Entries)
+        await foreach (ReceivedStreamingExtendedRequest<string> request in requests)
         {
             int size = int.Parse(request.Payload, System.Globalization.CultureInfo.InvariantCulture);
             for (int i = 0; i < size; i++)
@@ -340,5 +389,45 @@ public partial class StreamingPocTests
                 yield return new StreamingExtendedResponse<string>($"item {next++}");
             }
         }
+    }
+
+    // Records "executor: response idx=<i> accepted by the broker" once the broker accepted each response data entry.
+    private sealed class PubAckRecordingClient(IMqttPubSubClient inner, Action<string> record) : IMqttPubSubClient
+    {
+        public event Func<MqttApplicationMessageReceivedEventArgs, Task>? ApplicationMessageReceivedAsync
+        {
+            add => inner.ApplicationMessageReceivedAsync += value;
+            remove => inner.ApplicationMessageReceivedAsync -= value;
+        }
+
+        public string? ClientId => inner.ClientId;
+
+        public MqttProtocolVersion ProtocolVersion => inner.ProtocolVersion;
+
+        public async Task<MqttClientPublishResult> PublishAsync(MqttApplicationMessage applicationMessage, CancellationToken cancellationToken = default)
+        {
+            MqttClientPublishResult result = await inner.PublishAsync(applicationMessage, cancellationToken);
+            string? stream = applicationMessage.UserProperties?.FirstOrDefault(p => p.Name == AkriSystemProperties.Stream)?.Value;
+            if (result.IsSuccess && stream != null && stream.StartsWith("d:", StringComparison.Ordinal))
+            {
+                record($"executor: response idx={stream.Split(':')[1]} accepted by the broker");
+            }
+
+            return result;
+        }
+
+        public Task<MqttClientSubscribeResult> SubscribeAsync(MqttClientSubscribeOptions options, CancellationToken cancellationToken = default) =>
+            inner.SubscribeAsync(options, cancellationToken);
+
+        public Task<MqttClientUnsubscribeResult> UnsubscribeAsync(MqttClientUnsubscribeOptions options, CancellationToken cancellationToken = default) =>
+            inner.UnsubscribeAsync(options, cancellationToken);
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+        public ValueTask DisposeAsync(bool disposing) => ValueTask.CompletedTask;
+
+        public ValueTask DisposeAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
+
+        public ValueTask DisposeAsync(bool disposing, CancellationToken cancellationToken) => ValueTask.CompletedTask;
     }
 }

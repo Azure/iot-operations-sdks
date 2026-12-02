@@ -1,4 +1,4 @@
-﻿// Copyright (c) Microsoft Corporation.
+// Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
 using Azure.Iot.Operations.Protocol.Models;
@@ -13,11 +13,11 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         /// <summary>
         /// The content type of all messages in this response stream
         /// </summary>
-        public string? ContentType { get; set; }
+        public string? ContentType { get; internal init; }
 
         /// <summary>
         /// The payload format indicator for all messages in this response stream
         /// </summary>
-        public MqttPayloadFormatIndicator PayloadFormatIndicator { get; set; }
+        public MqttPayloadFormatIndicator PayloadFormatIndicator { get; internal init; }
     }
 }

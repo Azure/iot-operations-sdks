@@ -115,6 +115,12 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         /// side has handed over a <c>Canceled</c>: no peer is left to answer the cancellation, so canceling completes at once.
         /// </summary>
         public Action? OnNoPeerAfterCancel { get; init; }
+
+        /// <summary>
+        /// Called, outside the pump's lock, after each message is handed to the MQTT client; the argument is true when the
+        /// message was this side's <c>last</c> (or a repeat of it).
+        /// </summary>
+        public Action<bool>? OnHandedOver { get; init; }
     }
 
     /// <summary>
@@ -438,8 +444,10 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
                     {
                         hasNext = await enumerator.MoveNextAsync().ConfigureAwait(false);
                     }
-                    catch (OperationCanceledException) when (produceToken.IsCancellationRequested)
+                    catch (Exception) when (produceToken.IsCancellationRequested)
                     {
+                        // Production was already stopped (a status, the end of the exchange, or its deadline): whatever the
+                        // application's stream raised while abandoning its work changes nothing.
                         ThrowIfFailed();
                         return;
                     }
@@ -783,6 +791,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
                 _previousPublish = publish;
             }
 
+            InvokeSafely(() => _options.OnHandedOver?.Invoke(item.Kind == OutboundItemKind.Last));
             _ = ObservePublishAsync(item, publish);
         }
 

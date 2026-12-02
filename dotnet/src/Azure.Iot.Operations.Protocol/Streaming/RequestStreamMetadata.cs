@@ -16,31 +16,31 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         /// <summary>
         /// The correlationId for tracking this streaming request
         /// </summary>
-        public Guid CorrelationId { get; set; } = Guid.NewGuid();
+        public Guid CorrelationId { get; internal init; }
 
         /// <summary>
         /// The Id of the client that invoked this streaming request
         /// </summary>
-        public string? InvokerClientId { get; internal set; }
+        public string? InvokerClientId { get; internal init; }
 
         /// <summary>
         /// The MQTT topic tokens used in this streaming request.
         /// </summary>
-        public Dictionary<string, string> TopicTokens { get; internal set; } = new();
+        public Dictionary<string, string> TopicTokens { get; internal init; } = new();
 
         /// <summary>
         /// The partition associated with this streaming request.
         /// </summary>
-        public string? Partition { get; internal set; }
+        public string? Partition { get; internal init; }
 
         /// <summary>
         /// The content type of all messages sent in this request stream.
         /// </summary>
-        public string? ContentType { get; internal set; }
+        public string? ContentType { get; internal init; }
 
         /// <summary>
         /// The payload format indicator for all messages sent in this request stream.
         /// </summary>
-        public MqttPayloadFormatIndicator PayloadFormatIndicator { get; internal set; }
+        public MqttPayloadFormatIndicator PayloadFormatIndicator { get; internal init; }
     }
 }

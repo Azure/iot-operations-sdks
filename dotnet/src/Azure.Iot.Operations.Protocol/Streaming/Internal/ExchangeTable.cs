@@ -28,7 +28,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         public TimeSpan ExchangeTimeout { get; }
 
         /// <summary>How long the tombstone is kept once the exchange is terminal: twice the exchange timeout.</summary>
-        public TimeSpan TombstoneRetention => ExchangeTimeout * 2;
+        public TimeSpan TombstoneRetention => StreamingClock.Scale(ExchangeTimeout, 2);
 
         public void Dispose() => Timers.Dispose();
     }
@@ -271,6 +271,26 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
 
             entry.StateMachine.RegisterTerminatedCallback(_ => OnTerminated(entry));
             return entry.StateMachine.RejectBeforeHandler(statusCode, referenceIndex, error);
+        }
+
+        /// <summary>
+        /// Removes an exchange and releases its timers without keeping a tombstone, for an exchange that was never established
+        /// (for example when the invoker's first request could not be sent).
+        /// </summary>
+        /// <returns>True if the exchange was held and is now removed.</returns>
+        public bool TryRemove(Guid correlationId)
+        {
+            ExchangeEntry? entry;
+            lock (_lock)
+            {
+                if (!_entries.Remove(correlationId, out entry))
+                {
+                    return false;
+                }
+            }
+
+            entry.Dispose();
+            return true;
         }
 
         /// <summary>

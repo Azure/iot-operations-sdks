@@ -265,7 +265,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
     /// </summary>
     internal static class StreamHeaderCodec
     {
-        public const string StreamPropertyName = "__stream";
+        public const string StreamPropertyName = AkriSystemProperties.Stream;
 
         public const string PartitionPropertyName = "$partition";
 

@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.Threading.Tasks;
 
@@ -386,7 +387,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
                 }
             }
 
-            callback(this);
+            InvokeTerminatedCallback(callback);
         }
 
         /// <summary>
@@ -985,7 +986,20 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
 
             foreach (Action<ExchangeStateMachine> callback in callbacks)
             {
+                InvokeTerminatedCallback(callback);
+            }
+        }
+
+        // Each callback is isolated, so one that throws never keeps the others from releasing the exchange's resources.
+        private void InvokeTerminatedCallback(Action<ExchangeStateMachine> callback)
+        {
+            try
+            {
                 callback(this);
+            }
+            catch (Exception ex)
+            {
+                Trace.TraceError($"A terminated callback of streaming exchange {CorrelationId} threw: {ex}");
             }
         }
     }

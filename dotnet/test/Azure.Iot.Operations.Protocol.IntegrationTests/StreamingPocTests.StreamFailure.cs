@@ -50,12 +50,11 @@ public partial class StreamingPocTests
 
         await using AppErrorExecutor executor = new(appContext, executorClient)
         {
-            OnStreamingCommandReceived = (requests, _, _) => (BackfillThenSourceOffline(requests, recordsBeforeFailure), new ResponseStreamMetadata()),
-            Log = Log,
+            OnStreamingCommandReceived = (requests, _, _) => BackfillThenSourceOffline(requests, recordsBeforeFailure),
         };
         await executor.StartAsync();
 
-        await using AppErrorInvoker invoker = new(appContext, invokerClient) { Log = Log };
+        await using AppErrorInvoker invoker = new(appContext, invokerClient);
 
         List<string> received = new();
         StreamingApplicationException error = await Assert.ThrowsAsync<StreamingApplicationException>(async () =>
@@ -76,10 +75,10 @@ public partial class StreamingPocTests
     }
 
     private static async IAsyncEnumerable<StreamingExtendedResponse<string>> BackfillThenSourceOffline(
-        IStreamContext<ReceivedStreamingExtendedRequest<string>> requests, int recordsBeforeFailure)
+        IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests, int recordsBeforeFailure)
     {
         string tag = string.Empty;
-        await foreach (ReceivedStreamingExtendedRequest<string> request in requests.Entries)
+        await foreach (ReceivedStreamingExtendedRequest<string> request in requests)
         {
             tag = request.Payload;
         }
@@ -106,12 +105,11 @@ public partial class StreamingPocTests
 
         await using ExecutionErrorExecutor executor = new(appContext, executorClient)
         {
-            OnStreamingCommandReceived = (requests, _, _) => (ItemsThenCrash(requests, itemsBeforeFailure), new ResponseStreamMetadata()),
-            Log = Log,
+            OnStreamingCommandReceived = (requests, _, _) => ItemsThenCrash(requests, itemsBeforeFailure),
         };
         await executor.StartAsync();
 
-        await using ExecutionErrorInvoker invoker = new(appContext, invokerClient) { Log = Log };
+        await using ExecutionErrorInvoker invoker = new(appContext, invokerClient);
 
         var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(OneRequest("browse ns=2"));
 
@@ -136,9 +134,9 @@ public partial class StreamingPocTests
     }
 
     private static async IAsyncEnumerable<StreamingExtendedResponse<string>> ItemsThenCrash(
-        IStreamContext<ReceivedStreamingExtendedRequest<string>> requests, int itemsBeforeFailure)
+        IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests, int itemsBeforeFailure)
     {
-        await foreach (ReceivedStreamingExtendedRequest<string> _ in requests.Entries)
+        await foreach (ReceivedStreamingExtendedRequest<string> _ in requests)
         {
         }
 
@@ -166,23 +164,25 @@ public partial class StreamingPocTests
 
         await using RequestFailureExecutor executor = new(appContext, executorClient)
         {
-            OnStreamingCommandReceived = (requests, _, _) => (EchoUntilRequestStreamFails(requests, executorReceived, executorSaw), new ResponseStreamMetadata()),
-            Log = Log,
+            OnStreamingCommandReceived = (requests, _, _) => EchoUntilRequestStreamFails(requests, executorReceived, executorSaw),
         };
         await executor.StartAsync();
 
-        await using RequestFailureInvoker invoker = new(appContext, invokerClient) { Log = Log };
+        await using RequestFailureInvoker invoker = new(appContext, invokerClient);
 
         var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(OneRequestThenThrow("chunk 0", "Upload source closed."));
 
-        InvalidOperationException localError = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        // The SDK reports the request stream's failure as a local AkriMqttException wrapping the original error.
+        AkriMqttException localError = await Assert.ThrowsAsync<AkriMqttException>(async () =>
         {
             await foreach (StreamingExtendedResponse<string> _ in responses.Entries)
             {
             }
         });
         Assert.Equal("Upload source closed.", localError.Message);
-        Assert.Same(localError, await Assert.ThrowsAsync<InvalidOperationException>(() => exchange.Completion));
+        Assert.False(localError.IsRemote);
+        Assert.IsType<InvalidOperationException>(localError.InnerException);
+        Assert.Same(localError, await Assert.ThrowsAsync<AkriMqttException>(() => exchange.Completion));
 
         Exception remoteError = await executorSaw.Task.WaitAsync(TimeSpan.FromSeconds(10));
         Log($"executor: received [{string.Join(", ", executorReceived)}], then {remoteError.GetType().Name}: {remoteError.Message}");
@@ -195,10 +195,10 @@ public partial class StreamingPocTests
     }
 
     private static async IAsyncEnumerable<StreamingExtendedResponse<string>> EchoUntilRequestStreamFails(
-        IStreamContext<ReceivedStreamingExtendedRequest<string>> requests, List<string> received, TaskCompletionSource<Exception> saw)
+        IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests, List<string> received, TaskCompletionSource<Exception> saw)
     {
         // A yield can't sit inside a try with a catch, so the request stream is advanced by hand to observe its error.
-        await using IAsyncEnumerator<ReceivedStreamingExtendedRequest<string>> enumerator = requests.Entries.GetAsyncEnumerator();
+        await using IAsyncEnumerator<ReceivedStreamingExtendedRequest<string>> enumerator = requests.GetAsyncEnumerator();
         while (true)
         {
             bool moved;

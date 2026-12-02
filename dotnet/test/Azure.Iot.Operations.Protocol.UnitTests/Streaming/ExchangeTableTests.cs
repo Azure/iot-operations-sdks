@@ -89,12 +89,18 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
 
         private sealed class ManualTimer(ManualTimeProvider owner, TimerCallback callback, object? state) : ITimer
         {
+            // Like System.Threading.Timer, reject due times and periods above uint.MaxValue - 1 ms (about 49.7 days).
+            private static readonly TimeSpan MaxSupportedTimeout = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+
             public DateTimeOffset? DueAt { get; set; }
 
             public TimeSpan Period { get; private set; }
 
             public bool Change(TimeSpan dueTime, TimeSpan period)
             {
+                ArgumentOutOfRangeException.ThrowIfGreaterThan(dueTime, MaxSupportedTimeout);
+                ArgumentOutOfRangeException.ThrowIfGreaterThan(period, MaxSupportedTimeout);
+
                 lock (owner._lock)
                 {
                     if (!owner._timers.Contains(this))
@@ -570,6 +576,137 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
 
             Assert.Equal(3, ticks);
             Assert.Equal(timersBefore, time.LiveTimerCount);
+        }
+
+        [Fact]
+        public void ExchangeTimeoutAndTombstoneBeyondFiftyDaysFireAcrossTimerSlices()
+        {
+            ManualTimeProvider time = new();
+            Recorder recorder = new();
+            using ExchangeTable table = Table(time, isExecutor: false, recorder: recorder);
+            TimeSpan timeout = TimeSpan.FromDays(100);
+            Guid id = Guid.NewGuid();
+            ExchangeEntry entry = table.Add(id, timeout);
+
+            time.Advance(timeout - Tick);
+            Assert.Equal(ExchangeState.Active, entry.StateMachine.State);
+            time.Advance(Tick);
+            Assert.Equal(ExchangeState.TimedOut, entry.StateMachine.State);
+
+            time.Advance((timeout * 2) - Tick);
+            Assert.True(table.TryGet(id, out _));
+            time.Advance(Tick);
+            Assert.False(table.TryGet(id, out _));
+            Assert.Equal(0, time.LiveTimerCount);
+        }
+
+        [Fact]
+        public void LivenessSilenceBeyondFiftyDaysFiresAcrossTimerSlices()
+        {
+            ManualTimeProvider time = new();
+            Recorder recorder = new();
+            using ExchangeTable table = Table(time, isExecutor: false, recorder: recorder);
+            TimeSpan liveness = TimeSpan.FromDays(20);
+            Guid id = Guid.NewGuid();
+            ExchangeEntry entry = table.Add(id, TimeSpan.FromDays(365), liveness);
+
+            time.Advance((liveness * 3) - Tick);
+            Assert.Equal(ExchangeState.Active, entry.StateMachine.State);
+            Assert.Equal(2, recorder.Heartbeats.Count);
+
+            time.Advance(Tick);
+            Assert.Equal(ExchangeState.TimedOut, entry.StateMachine.State);
+            Assert.Equal([id], recorder.Unresponsive);
+        }
+
+        [Fact]
+        public void MaximumProtocolTimeoutAndLivenessIntervalAreSupported()
+        {
+            ManualTimeProvider time = new();
+            Recorder recorder = new();
+            using ExchangeTable table = Table(time, isExecutor: false, recorder: recorder);
+            TimeSpan max = TimeSpan.FromSeconds(uint.MaxValue);
+            Guid id = Guid.NewGuid();
+
+            ExchangeEntry entry = table.Add(id, max, max);
+            Assert.Equal(TimeSpan.FromSeconds((double)uint.MaxValue * 2), entry.TombstoneRetention);
+            Assert.Equal(TimeSpan.FromSeconds((double)uint.MaxValue * 3), StreamingClock.Scale(max, 3));
+            Assert.Equal(StreamingClock.MaxDuration, StreamingClock.Scale(TimeSpan.MaxValue, 3));
+
+            time.Advance(max - Tick);
+            Assert.Equal(ExchangeState.Active, entry.StateMachine.State);
+            Assert.Empty(recorder.Heartbeats);
+
+            time.Advance(Tick);
+            Assert.Equal(ExchangeState.TimedOut, entry.StateMachine.State);
+            Assert.Equal([id], recorder.Terminated);
+
+            time.Advance(entry.TombstoneRetention);
+            Assert.Equal(0, table.Count);
+            Assert.Equal(0, time.LiveTimerCount);
+        }
+
+        [Fact]
+        public void StreamingClockTimersChainSlicesBeyondFiftyDays()
+        {
+            ManualTimeProvider time = new();
+            StreamingClock clock = new(time);
+            TimeSpan period = TimeSpan.FromDays(60);
+
+            int ticks = 0;
+            using (ITimer periodic = clock.CreatePeriodicTimer(period, () => ticks++))
+            {
+                time.Advance((period * 3) - Tick);
+                Assert.Equal(2, ticks);
+                time.Advance(Tick);
+                Assert.Equal(3, ticks);
+            }
+
+            int fired = 0;
+            using ITimer oneShot = clock.CreateOneShotTimer(TimeSpan.FromDays(100), () => fired++);
+            time.Advance(TimeSpan.FromDays(50));
+            Assert.True(oneShot.Change(TimeSpan.FromDays(80), Timeout.InfiniteTimeSpan));
+            time.Advance(TimeSpan.FromDays(80) - Tick);
+            Assert.Equal(0, fired);
+            time.Advance(Tick);
+            Assert.Equal(1, fired);
+            time.Advance(TimeSpan.FromDays(200));
+            Assert.Equal(1, fired);
+
+            Assert.True(oneShot.Change(TimeSpan.FromDays(70), Timeout.InfiniteTimeSpan));
+            Assert.True(oneShot.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan));
+            time.Advance(TimeSpan.FromDays(100));
+            Assert.Equal(1, fired);
+
+            // A callback that throws is traced; it never escapes onto the timer thread.
+            using ITimer throwing = clock.CreateOneShotTimer(TimeSpan.FromDays(1), () => throw new InvalidOperationException("boom"));
+            time.Advance(TimeSpan.FromDays(1));
+        }
+
+        [Fact]
+        public async Task TerminatedCallbackThatThrowsDoesNotStopTheOthers()
+        {
+            ManualTimeProvider time = new();
+            using ExchangeTable table = Table(time, isExecutor: false);
+            ExchangeEntry entry = table.Add(Guid.NewGuid(), T);
+            List<string> ran = [];
+
+            entry.StateMachine.RegisterTerminatedCallback(_ =>
+            {
+                ran.Add("first");
+                throw new InvalidOperationException("first callback failed");
+            });
+            entry.StateMachine.RegisterTerminatedCallback(_ => ran.Add("second"));
+
+            Assert.True(entry.StateMachine.TryFail(new InvalidOperationException("ended")));
+
+            Assert.Equal(["first", "second"], ran);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => entry.StateMachine.Completion);
+
+            // Registered once terminal, a throwing callback runs at once without escaping to the caller.
+            entry.StateMachine.RegisterTerminatedCallback(_ => throw new InvalidOperationException("late callback failed"));
+            entry.StateMachine.RegisterTerminatedCallback(_ => ran.Add("late"));
+            Assert.Equal(["first", "second", "late"], ran);
         }
     }
 }
