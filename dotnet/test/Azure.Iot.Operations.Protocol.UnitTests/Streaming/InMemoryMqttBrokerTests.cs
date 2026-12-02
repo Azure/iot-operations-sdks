@@ -408,5 +408,45 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
 
             Assert.Equal(["ok"], Bodies(received));
         }
+
+        [Fact]
+        public async Task SessionLostFiresOnlyWhenTheSessionEndsAndReachesEverySubscriber()
+        {
+            InMemoryMqttBroker broker = new();
+            InMemoryMqttClient persistent = await broker.ConnectClientAsync("persistent");
+            InMemoryMqttClient ephemeral = await broker.ConnectClientAsync("ephemeral", sessionExpiryInterval: 0);
+            IMqttSessionMonitor monitor = persistent;
+
+            List<string> notified = [];
+            monitor.SessionLostAsync += _ => throw new InvalidOperationException("first subscriber fails");
+            monitor.SessionLostAsync += args =>
+            {
+                notified.Add($"persistent:{args.Reason}");
+                return Task.CompletedTask;
+            };
+            ((IMqttSessionMonitor)ephemeral).SessionLostAsync += args =>
+            {
+                notified.Add($"ephemeral:{args.Reason}");
+                return Task.CompletedTask;
+            };
+
+            await persistent.DisconnectAndReconnectPersistentAsync();
+            await persistent.DisconnectAsync();
+            await persistent.ReconnectAsync();
+            Assert.Empty(notified);
+
+            await persistent.CrashAndExpireSessionAsync();
+            Assert.Equal(["persistent:UnspecifiedError"], notified);
+            Assert.Single(persistent.HandlerExceptions);
+
+            await persistent.CrashAndExpireSessionAsync();
+            Assert.Equal(["persistent:UnspecifiedError"], notified);
+
+            await ephemeral.DisconnectAsync();
+            Assert.Equal(["persistent:UnspecifiedError", "ephemeral:NormalDisconnection"], notified);
+
+            await persistent.TriggerSessionLostAsync(MqttClientDisconnectReason.SessionTakenOver);
+            Assert.Equal(["persistent:UnspecifiedError", "ephemeral:NormalDisconnection", "persistent:SessionTakenOver"], notified);
+        }
     }
 }

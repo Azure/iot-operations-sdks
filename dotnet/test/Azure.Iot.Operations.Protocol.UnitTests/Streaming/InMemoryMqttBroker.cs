@@ -337,9 +337,11 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
     /// <remarks>
     /// Received messages are delivered one at a time, in order, on a background pump. QoS 1 messages stay in flight until their
     /// PUBACK reaches the broker; PUBACKs reach it only in arrival order (an unacknowledged message holds back the acknowledgements
-    /// of every later one), and at most <see cref="ReceiveMaximum"/> messages are in flight.
+    /// of every later one), and at most <see cref="ReceiveMaximum"/> messages are in flight. <see cref="SessionLostAsync"/> fires
+    /// when the client's session ends: <see cref="CrashAndExpireSessionAsync"/>, <see cref="DisconnectAsync"/> with a session
+    /// expiry interval of 0, or <see cref="TriggerSessionLostAsync"/>.
     /// </remarks>
-    public sealed class InMemoryMqttClient : IMqttClient
+    public sealed class InMemoryMqttClient : IMqttClient, IMqttSessionMonitor
     {
         private readonly InMemoryMqttBroker _broker;
         private readonly Dictionary<string, MqttQualityOfServiceLevel> _subscriptions = new(StringComparer.Ordinal);
@@ -375,6 +377,8 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         public event Func<MqttClientDisconnectedEventArgs, Task>? DisconnectedAsync;
 
         public event Func<MqttClientConnectedEventArgs, Task>? ConnectedAsync;
+
+        public event Func<MqttClientDisconnectedEventArgs, Task>? SessionLostAsync;
 
         public string? ClientId { get; }
 
@@ -431,7 +435,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         }
 
         /// <summary>
-        /// Exceptions thrown by the message handler.
+        /// Exceptions thrown by the message handler or by a <see cref="SessionLostAsync"/> handler.
         /// </summary>
         public IReadOnlyList<Exception> HandlerExceptions
         {
@@ -513,6 +517,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         public async Task DisconnectAsync(MqttClientDisconnectOptions? options = null, CancellationToken cancellationToken = default)
         {
             bool wasConnected;
+            bool sessionEnded = false;
             lock (_broker.SyncRoot)
             {
                 wasConnected = _connected;
@@ -524,6 +529,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
                 DropConnectionLocked();
                 if (_sessionExpiryInterval == 0)
                 {
+                    sessionEnded = _sessionExists;
                     EndSessionLocked(reclaimShared: false);
                 }
             }
@@ -531,6 +537,11 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             if (wasConnected)
             {
                 await RaiseDisconnectedAsync(MqttClientDisconnectReason.NormalDisconnection);
+            }
+
+            if (sessionEnded)
+            {
+                await RaiseSessionLostAsync(MqttClientDisconnectReason.NormalDisconnection);
             }
         }
 
@@ -561,9 +572,11 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         public async Task CrashAndExpireSessionAsync(bool reclaimUnackedToSharedGroup = false)
         {
             bool wasConnected;
+            bool sessionEnded;
             lock (_broker.SyncRoot)
             {
                 wasConnected = _connected;
+                sessionEnded = _sessionExists;
                 DropConnectionLocked();
                 EndSessionLocked(reclaimUnackedToSharedGroup);
             }
@@ -572,6 +585,20 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             {
                 await RaiseDisconnectedAsync(MqttClientDisconnectReason.UnspecifiedError);
             }
+
+            if (sessionEnded)
+            {
+                await RaiseSessionLostAsync(MqttClientDisconnectReason.UnspecifiedError);
+            }
+        }
+
+        /// <summary>
+        /// Raises <see cref="SessionLostAsync"/> without changing the client's connection or session state, as a session client
+        /// does when it reports a session loss it detected on its own (for example after giving up on reconnecting).
+        /// </summary>
+        public Task TriggerSessionLostAsync(MqttClientDisconnectReason reason = MqttClientDisconnectReason.UnspecifiedError)
+        {
+            return RaiseSessionLostAsync(reason);
         }
 
         /// <summary>
@@ -1018,6 +1045,32 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             if (handler != null)
             {
                 await handler(new MqttClientDisconnectedEventArgs(true, null, reason, "in-memory broker disconnect", [], null));
+            }
+        }
+
+        // Notifies every subscriber, even if another one throws or returns a faulted task.
+        private async Task RaiseSessionLostAsync(MqttClientDisconnectReason reason)
+        {
+            Func<MqttClientDisconnectedEventArgs, Task>? handlers = SessionLostAsync;
+            if (handlers == null)
+            {
+                return;
+            }
+
+            MqttClientDisconnectedEventArgs args = new(true, null, reason, "in-memory broker session lost", [], null);
+            foreach (Func<MqttClientDisconnectedEventArgs, Task> handler in handlers.GetInvocationList().Cast<Func<MqttClientDisconnectedEventArgs, Task>>())
+            {
+                try
+                {
+                    await handler(args);
+                }
+                catch (Exception ex)
+                {
+                    lock (_broker.SyncRoot)
+                    {
+                        _handlerExceptions.Add(ex);
+                    }
+                }
             }
         }
 
