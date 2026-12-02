@@ -18,6 +18,8 @@ variables:
   - group: aio-sdk-esrp
   - name: CARGO_TERM_COLOR
     value: always
+  - name: sdkSourceRef
+    value: $[ resources.repositories.IotOperationsSdks.ref ]
 
 resources:
   repositories:
@@ -168,7 +170,7 @@ extends:
                   RELEASE_VERSION: $(crateVersion)
                   RELEASE_TAG: ${{ parameters.tag }}
                   DRY_RUN: ${{ parameters.dry_run }}
-                  SDK_SOURCE_REF: $(resources.repositories.IotOperationsSdks.ref)
+                  SDK_SOURCE_REF: $(sdkSourceRef)
                   CARGO_TARGET_DIR: $(Agent.TempDirectory)/rust-release-target
 
       - stage: Release
