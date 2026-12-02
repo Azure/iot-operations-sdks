@@ -28,3 +28,18 @@
 - **Review Findings & Fixes**:
   1. Fixed `InMemoryMqttBroker.DisconnectAsync` / `ConnectAsync` to separate MQTT 5 `CleanStart` (applied only at `CONNECT`) from `SessionExpiryInterval > 0` (which keeps subscriptions, `$share` membership, and queued messages intact across `DISCONNECT` and `ReconnectAsync`).
 - **Validation**: `Azure.Iot.Operations.sln` built with 0 warnings/errors; 22 unit tests across `HlcDeduplicatorTests`, `ManualAckTrackerTests`, and `InMemoryMqttBrokerTests` passed (610 total in `Protocol.UnitTests`, 170 in `Mqtt.UnitTests`).
+
+## Commit 4 — `b25b40c28`: ADR 25 Public API Types, `IMqttSessionMonitor` Test Wiring & `OutboundStreamPump`
+
+- **Summary**: Added `[CompleteDeliveryAttribute]`, `LivenessMode`, `IExchangeHandle`, `IResponseStream<T>`, and `ResponseStream<T>`; updated `ReceivedStreamingExtendedRequest<TReq>`, `RequestStreamMetadata`, and `StreamMessageMetadata`; wired `IMqttSessionMonitor` onto `InMemoryMqttClient`; and implemented `OutboundStreamPump` enforcing single-sequence outbound handoff (`d`, `c:last`, `c:alive`, `s:*`), `PUBACK` producer pacing, `NoMatchingSubscribers` mapping, `uint.MaxValue` index guard, and `Automatic` / `ReportedProgress` heartbeat rules.
+- **Review Findings & Fixes**:
+  1. Handled a subtle pre-existing `HybridLogicalClock.Update()` issue where sub-millisecond `DateTime.UtcNow` comparisons could repeat `(ms, 0)` within the same millisecond or fault on wall-clock step-backs > 1 minute: `OutboundStreamPump` passes `maxClockDrift: TimeSpan.MaxValue` and monotonically advances `(_lastStamp.Timestamp, checked(_lastStamp.Counter + 1))` on step-back or clock-drift exceptions, and routes `last`/`alive`/status publish failures through `FailStream(..., sendFailedStatus: false)`.
+  2. Guarded `OutboundStreamPump` against empty request streams (`IsRequestDirection && count == 0`), failing shallowly with zero packets published instead of emitting `c:0:last` (while empty response streams still validly emit `c:0:last`).
+- **Validation**: `Azure.Iot.Operations.sln` built with 0 warnings/errors; 15 `OutboundStreamPumpTests` + `SessionLostAsync` broker test passed.
+
+## Commit 5 — `2656c758c`: `ExchangeStateMachine`, `InboundStreamBuffer`, `ExchangeTable` & `TimeProvider` Timers
+
+- **Summary**: Implemented `ExchangeStateMachine` matching the TLA+-verified ADR 25 state machine (`Active`, `Canceling`, and tombstones `Completed`, `CanceledByPeer`, `CanceledOwn`, `Failed`, `TimedOut`, including TLA+ Fixes 1, 2, 4, and 5a and post-`last` `Failed` preservation of already-closed streams), `InboundStreamBuffer<T>` (yielding buffered entries before throwing `Overflow`/`Incomplete`/`Failed`), `ExchangeTable` (concurrent exchanges + $2\times T$ tombstone retention + session-loss termination), and `StreamingClock` (`TimeProvider`-backed deterministic timers for $T$, $L$, $3\times L$, and $2\times T$).
+- **Review Findings & Fixes**:
+  1. Fixed `TryFailLocalStream` in `ExchangeStateMachine` to return `false` (`sendFailedStatus = false`) without mutating state when called in `Canceling`, matching `Adr25Lifecycle.tla` so an unwinding producer iterator after `CancelAsync` never emits `500 Failed` after `499 Canceled` or overrides `Canceled` with `Failed`.
+- **Validation**: `Azure.Iot.Operations.sln` built with 0 warnings/errors; 70 new unit tests across `ExchangeStateMachineTests`, `InboundStreamBufferTests`, and `ExchangeTableTests` passed (696 total in `Protocol.UnitTests`).

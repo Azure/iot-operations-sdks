@@ -18,7 +18,8 @@
 | **1** | Wave 1 | `IMqttSessionMonitor` session-loss seam + `AkriMqttException` streaming hierarchy & error factories (`a8a9e7e65`) | Opus 5.5 (`w1-errors-session`) | Passed (4 comments fixed) | **Done** |
 | **2** | Wave 1 | `StreamingVersion` (`1.0`) + `StreamHeaderCodec` (`__stream` canonical `<uint>`, property & QoS validation, expiry math) (`beb7ad691`) | Opus 5.5 (`w1-wire-codec`) | Passed (1 comment fixed) | **Done** |
 | **3** | Wave 1 | `HlcDeduplicator` (TLA+ Fixes 1 & 4) + `ManualAckTracker` + `InMemoryMqttBroker` multi-client test harness (`672122c12`) | Opus 5.5 (`w1-dedup-ack-broker`) | Passed (1 comment fixed) | **Done** |
-| **4** | Wave 2 | ADR 25 public API types (`[CompleteDelivery]`, `LivenessMode`, `IExchangeHandle`, `IResponseStream<T>`, metadata & entries) | Opus 5.5 (`w2-public-api`) | Pending | In Progress |
-| **5** | Wave 2 | `StreamingExchange` & `ExchangeTable` (state machine, $2\times T$ tombstones, single-sequence pacing, bounded buffer, liveness & cancel timers) | Opus 5.5 (`w2-exchange-engine`) | Pending | In Progress |
-| **6** | Wave 3 | Production `StreamingCommandInvoker` & `StreamingCommandExecutor` (concurrent exchanges, batch-pull shortcut, POC cleanup & test migration) | Opus 5.5 (`w3-invoker-executor`) | Pending | Pending |
-| **7** | Wave 3 | Deterministic unit & multi-client `InMemoryMqttBroker` test suite (all 6 TLA+ traces, liveness, cancel, failover, violations) | Opus 5.5 (`w3-tla-e2e-tests`) | Pending | Pending |
+| **4** | Wave 2 | ADR 25 public API types, `IMqttSessionMonitor` test wiring & `OutboundStreamPump` (`b25b40c28`) | Opus 5.5 (`w2-public-and-outbound`) | Passed (2 comments fixed) | **Done** |
+| **5** | Wave 2 | `ExchangeStateMachine`, `InboundStreamBuffer`, `ExchangeTable` & `TimeProvider` timers (`2656c758c`) | Opus 5.5 (`w2-state-and-timers`) | Passed (1 comment fixed) | **Done** |
+| **6** | Wave 3 | Production `StreamingCommandInvoker` & `StreamingCommandExecutor` (concurrent exchanges, batch-pull shortcut, POC cleanup & test migration) | Opus 5.5 (`w3-invoker-executor`) | Pending | In Progress |
+| **7** | Wave 4 | Deterministic `InMemoryMqttBroker` tests: all 6 TLA+ traces, completeness, failover, manual ack & session loss | Opus 5.5 (`w4-tla-recovery-tests`) | Pending | Pending |
+| **8** | Wave 4 | Deterministic `InMemoryMqttBroker` tests: concurrent exchanges, liveness, cancellation, flow control, batch-pull & protocol violations | Opus 5.5 (`w4-lifecycle-flow-tests`) | Pending | Pending |
