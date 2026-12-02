@@ -15,10 +15,10 @@
 
 | Step | Wave | Slice / Commit Scope | Agent | Code Review Gate | Status |
 | :--- | :---: | :--- | :--- | :--- | :--- |
-| **1** | Wave 1 | `IMqttSessionMonitor` session-loss seam + `AkriMqttException` streaming hierarchy & error factories | Opus 5.5 (`w1-errors-session`) | Pending | In Progress |
-| **2** | Wave 1 | `StreamingVersion` (`1.0`) + `StreamHeaderCodec` (`__stream` canonical `<uint>`, property & QoS validation, expiry math) | Opus 5.5 (`w1-wire-codec`) | Pending | In Progress |
-| **3** | Wave 1 | `HlcDeduplicator` (TLA+ Fixes 1 & 4) + `ManualAckTracker` + `InMemoryMqttBroker` multi-client test harness | Opus 5.5 (`w1-dedup-ack-broker`) | Pending | In Progress |
-| **4** | Wave 2 | ADR 25 public API types (`[CompleteDelivery]`, `LivenessMode`, `IExchangeHandle`, `IResponseStream<T>`, metadata & entries) | Opus 5.5 (`w2-public-api`) | Pending | Pending |
-| **5** | Wave 2 | `StreamingExchange` & `ExchangeTable` (state machine, $2\times T$ tombstones, single-sequence pacing, bounded buffer, liveness & cancel timers) | Opus 5.5 (`w2-exchange-engine`) | Pending | Pending |
+| **1** | Wave 1 | `IMqttSessionMonitor` session-loss seam + `AkriMqttException` streaming hierarchy & error factories (`a8a9e7e65`) | Opus 5.5 (`w1-errors-session`) | Passed (4 comments fixed) | **Done** |
+| **2** | Wave 1 | `StreamingVersion` (`1.0`) + `StreamHeaderCodec` (`__stream` canonical `<uint>`, property & QoS validation, expiry math) (`beb7ad691`) | Opus 5.5 (`w1-wire-codec`) | Passed (1 comment fixed) | **Done** |
+| **3** | Wave 1 | `HlcDeduplicator` (TLA+ Fixes 1 & 4) + `ManualAckTracker` + `InMemoryMqttBroker` multi-client test harness (`672122c12`) | Opus 5.5 (`w1-dedup-ack-broker`) | Passed (1 comment fixed) | **Done** |
+| **4** | Wave 2 | ADR 25 public API types (`[CompleteDelivery]`, `LivenessMode`, `IExchangeHandle`, `IResponseStream<T>`, metadata & entries) | Opus 5.5 (`w2-public-api`) | Pending | In Progress |
+| **5** | Wave 2 | `StreamingExchange` & `ExchangeTable` (state machine, $2\times T$ tombstones, single-sequence pacing, bounded buffer, liveness & cancel timers) | Opus 5.5 (`w2-exchange-engine`) | Pending | In Progress |
 | **6** | Wave 3 | Production `StreamingCommandInvoker` & `StreamingCommandExecutor` (concurrent exchanges, batch-pull shortcut, POC cleanup & test migration) | Opus 5.5 (`w3-invoker-executor`) | Pending | Pending |
 | **7** | Wave 3 | Deterministic unit & multi-client `InMemoryMqttBroker` test suite (all 6 TLA+ traces, liveness, cancel, failover, violations) | Opus 5.5 (`w3-tla-e2e-tests`) | Pending | Pending |
