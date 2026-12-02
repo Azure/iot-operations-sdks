@@ -61,11 +61,9 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             RequestTopicPattern = AttributeRetriever.GetAttribute<CommandTopicAttribute>(this)?.RequestTopic ?? string.Empty;
             TopicTokenMap = new();
 
-            _mqttClient.ApplicationMessageReceivedAsync += MessageReceivedCallbackAsync;
-            if (_mqttClient is IMqttSessionMonitor sessionMonitor)
-            {
-                sessionMonitor.SessionLostAsync += SessionLostCallbackAsync;
-            }
+            // The MQTT client's events are attached with the first invocation rather than here: a property initializer that
+            // throws (such as RequireCompleteStream = false on a complete-delivery command) would otherwise leave them attached
+            // to an invoker the caller never receives.
         }
 
         /// <summary>
@@ -540,6 +538,13 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                         new ExchangeTableCallbacks(
                             HeartbeatDue: (entry, _) => Find(entry.CorrelationId)?.OnHeartbeatDue(),
                             UnresponsiveDue: entry => Find(entry.CorrelationId)?.OnUnresponsiveDue()));
+
+                    // Attached before the response topic is subscribed, so no response is delivered before this invoker listens.
+                    _mqttClient.ApplicationMessageReceivedAsync += MessageReceivedCallbackAsync;
+                    if (_mqttClient is IMqttSessionMonitor sessionMonitor)
+                    {
+                        sessionMonitor.SessionLostAsync += SessionLostCallbackAsync;
+                    }
                 }
 
                 return _table;

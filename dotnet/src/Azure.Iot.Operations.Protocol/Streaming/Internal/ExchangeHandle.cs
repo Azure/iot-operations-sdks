@@ -516,6 +516,16 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
 
         private void ReleaseStreams(ExchangeState state, Exception? terminalError, Exception? consumedError)
         {
+            // Production stops before the abort token fires, so an application stream that ends on that token is not taken for a
+            // failure. Both happen before the consumed stream ends: an application stream that iterates the consumed stream would
+            // otherwise wake up, throw, and have the pump report it as a failure of a stream that was already stopped.
+            Pump.StopProducing();
+
+            if (state != ExchangeState.Completed)
+            {
+                CancelSource(_abortCts);
+            }
+
             if (consumedError == null)
             {
                 Buffer.CompleteGracefully();
@@ -535,14 +545,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
                 {
                     _responseMetadata.TrySetException(terminalError);
                 }
-            }
-
-            // Production stops before the abort token fires, so an application stream that ends on that token is not taken for a failure.
-            Pump.StopProducing();
-
-            if (state != ExchangeState.Completed)
-            {
-                CancelSource(_abortCts);
             }
         }
 

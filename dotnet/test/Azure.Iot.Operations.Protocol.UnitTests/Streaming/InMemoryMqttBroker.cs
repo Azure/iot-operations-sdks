@@ -380,6 +380,12 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
 
         public event Func<MqttClientDisconnectedEventArgs, Task>? SessionLostAsync;
 
+        /// <summary>The number of handlers attached to <see cref="ApplicationMessageReceivedAsync"/>.</summary>
+        public int MessageReceivedHandlerCount => ApplicationMessageReceivedAsync?.GetInvocationList().Length ?? 0;
+
+        /// <summary>The number of handlers attached to <see cref="SessionLostAsync"/>.</summary>
+        public int SessionLostHandlerCount => SessionLostAsync?.GetInvocationList().Length ?? 0;
+
         public string? ClientId { get; }
 
         public MqttProtocolVersion ProtocolVersion => MqttProtocolVersion.V500;

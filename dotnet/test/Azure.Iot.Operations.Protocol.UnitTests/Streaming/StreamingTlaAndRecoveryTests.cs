@@ -744,6 +744,117 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.False(remote.Completion.IsCompleted);
         }
 
+        // When the exchange ends, production stops and the abort token fires before the request stream ends: a handler blocked
+        // reading requests wakes into an exchange whose production already stopped, so its unwinding is never sent as 500 Failed,
+        // neither ahead of the executor's 499 reply to the invoker's cancellation nor after a session loss.
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task HandlerBlockedOnRequestsNeverPublishesFailedWhenTheExchangeEnds(bool executorLosesSession)
+        {
+            await using World world = new();
+            Peer invokerPeer = await world.ConnectAsync("invoker");
+            Peer executorPeer = await world.ConnectAsync("executor");
+            string responseTopic = $"clients/invoker/{RunTopic}";
+            TaskCompletionSource<IExchangeHandle> blocked = NewSignal<IExchangeHandle>();
+            TaskCompletionSource<bool> wokeAfterAbort = NewSignal<bool>();
+            ConcurrentQueue<MqttApplicationMessage> responsesPublished = new();
+
+            world.Broker.ShouldDropPublish = message =>
+            {
+                if (message.Topic == responseTopic)
+                {
+                    responsesPublished.Enqueue(message);
+                }
+
+                return false;
+            };
+
+            await using RunExecutor executor = NewRunExecutor(world, executorPeer, (requests, _, exchange) => BlockOnRequests(requests, exchange));
+            await executor.StartAsync();
+
+            // Reads the request stream without a cancellation token, so only the end of that stream wakes it.
+            async IAsyncEnumerable<StreamingExtendedResponse<string>> BlockOnRequests(
+                IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests,
+                IExchangeHandle exchange)
+            {
+                try
+                {
+                    await foreach (ReceivedStreamingExtendedRequest<string> request in requests)
+                    {
+                        blocked.TrySetResult(exchange);
+                    }
+                }
+                finally
+                {
+                    wokeAfterAbort.TrySetResult(exchange.CancellationToken.IsCancellationRequested);
+                }
+
+                yield break;
+            }
+
+            await using RunInvoker invoker = NewRunInvoker(world, invokerPeer);
+            TaskCompletionSource never = NewSignal();
+            (_, IExchangeHandle exchange) = await invoker.InvokeStreamingCommandAsync(Requests(["q0", never.Task]));
+            IExchangeHandle executorSide = await blocked.Task.WaitAsync(Wait);
+
+            if (executorLosesSession)
+            {
+                await executorPeer.Client.TriggerSessionLostAsync();
+                AkriMqttException lost = await Assert.ThrowsAsync<AkriMqttException>(() => executorSide.Completion.WaitAsync(Wait));
+                Assert.Equal(AkriMqttErrorKind.MqttError, lost.Kind);
+            }
+            else
+            {
+                await exchange.CancelAsync().WaitAsync(Wait);
+                Assert.True(exchange.IsCanceled);
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => executorSide.Completion.WaitAsync(Wait));
+                Assert.True(executorSide.IsCanceled);
+            }
+
+            Assert.True(await wokeAfterAbort.Task.WaitAsync(Wait));
+            await Task.Delay(50);
+            await world.Broker.WaitForIdleAsync();
+
+            string[] expected = executorLosesSession ? [] : ["s:0:499"];
+            Assert.DoesNotContain(responsesPublished, m => UserProperty(m, AkriSystemProperties.Status) == "500");
+            Assert.Equal(expected, responsesPublished.Select(Describe));
+        }
+
+        // A property initializer that rejects its value throws after the constructor ran: the instance the caller never receives
+        // must not have left a handler attached to the MQTT client.
+        [Fact]
+        public async Task FailedPropertyInitializerLeavesNoHandlerOnTheMqttClient()
+        {
+            await using World world = new();
+            Peer peer = await world.ConnectAsync("config");
+
+            Assert.Throws<AkriMqttException>(() => new CompleteInvoker(peer.Context, peer.Client) { RequireCompleteStream = false });
+            Assert.Throws<AkriMqttException>(() => new CompleteExecutor(peer.Context, peer.Client)
+            {
+                RequireCompleteStream = false,
+                OnStreamingCommandReceived = (requests, _, _) => EchoAll(requests),
+            });
+            Assert.Throws<AkriMqttException>(() => new RunInvoker(peer.Context, peer.Client) { StreamBufferLimit = 0 });
+            Assert.Throws<AkriMqttException>(() => new RunExecutor(peer.Context, peer.Client)
+            {
+                StreamBufferLimit = 0,
+                OnStreamingCommandReceived = (requests, _, _) => EchoAll(requests),
+            });
+
+            Assert.Equal(0, peer.Client.MessageReceivedHandlerCount);
+            Assert.Equal(0, peer.Client.SessionLostHandlerCount);
+
+            // A valid executor attaches its handlers when started and detaches them when disposed.
+            RunExecutor executor = NewRunExecutor(world, peer, (requests, _, _) => EchoAll(requests));
+            await executor.StartAsync();
+            Assert.Equal(1, peer.Client.MessageReceivedHandlerCount);
+            Assert.Equal(1, peer.Client.SessionLostHandlerCount);
+            await executor.DisposeAsync();
+            Assert.Equal(0, peer.Client.MessageReceivedHandlerCount);
+            Assert.Equal(0, peer.Client.SessionLostHandlerCount);
+        }
+
         // The executor stops subscribing mid-stream: the invoker's next request finds no subscriber.
         [Fact]
         public async Task ExecutorUnsubscribingMidStreamFailsTheInvokerWithNoAvailableStreamingExecutor()

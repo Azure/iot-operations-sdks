@@ -220,6 +220,12 @@ namespace Azure.Iot.Operations.Protocol.RPC
 
         private async Task MessageReceivedCallbackAsync(MqttApplicationMessageReceivedEventArgs args)
         {
+            // A message carrying __stream belongs to a streaming command (ADR 25) on an overlapping topic filter.
+            if (args.ApplicationMessage.UserProperties?.Any(p => p.Name == AkriSystemProperties.Stream) == true)
+            {
+                return;
+            }
+
             if (args.ApplicationMessage.CorrelationData != null && GuidExtensions.TryParseBytes(args.ApplicationMessage.CorrelationData, out Guid? requestGuid))
             {
                 string requestGuidString = requestGuid!.Value.ToString();

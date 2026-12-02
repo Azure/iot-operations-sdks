@@ -896,7 +896,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.DoesNotContain(h.InvokerClient.ReceivedMessages, m => Prop(m, "__stream") != null);
         }
 
-        [Fact(Skip = "Production gap: the unary CommandExecutor does not skip messages carrying __stream, so on a shared topic it runs its handler on streaming requests and publishes unary responses into the streaming exchange.")]
+        [Fact]
         public async Task UnaryExecutorOnTheSameTopicIgnoresStreamingRequests()
         {
             await using Harness h = await Harness.CreateAsync();

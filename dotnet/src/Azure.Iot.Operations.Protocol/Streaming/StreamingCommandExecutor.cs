@@ -62,11 +62,9 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             RequestTopicPattern = AttributeRetriever.GetAttribute<CommandTopicAttribute>(this)?.RequestTopic ?? string.Empty;
             TopicTokenMap = new();
 
-            _mqttClient.ApplicationMessageReceivedAsync += MessageReceivedCallbackAsync;
-            if (_mqttClient is IMqttSessionMonitor sessionMonitor)
-            {
-                sessionMonitor.SessionLostAsync += SessionLostCallbackAsync;
-            }
+            // The MQTT client's events are attached in StartAsync rather than here: a property initializer that throws (such as
+            // RequireCompleteStream = false on a complete-delivery command) would otherwise leave them attached to an executor
+            // the caller never receives.
         }
 
         /// <summary>
@@ -198,16 +196,29 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                     return;
                 }
 
+                ObjectDisposedException.ThrowIf(_isDisposed, this);
+
                 _clock ??= new StreamingClock(TimeProvider);
-                _table ??= new ExchangeTable(
-                    isExecutor: true,
-                    RequireCompleteStream,
-                    _commandName,
-                    DefaultExchangeTimeout,
-                    _clock,
-                    new ExchangeTableCallbacks(
-                        HeartbeatDue: (entry, _) => Find(entry.CorrelationId)?.OnHeartbeatDue(),
-                        UnresponsiveDue: entry => Find(entry.CorrelationId)?.OnUnresponsiveDue()));
+                if (_table == null)
+                {
+                    _table = new ExchangeTable(
+                        isExecutor: true,
+                        RequireCompleteStream,
+                        _commandName,
+                        DefaultExchangeTimeout,
+                        _clock,
+                        new ExchangeTableCallbacks(
+                            HeartbeatDue: (entry, _) => Find(entry.CorrelationId)?.OnHeartbeatDue(),
+                            UnresponsiveDue: entry => Find(entry.CorrelationId)?.OnUnresponsiveDue()));
+
+                    // Attached before subscribing, so no request is delivered before this executor listens for it.
+                    _mqttClient.ApplicationMessageReceivedAsync += MessageReceivedCallbackAsync;
+                    if (_mqttClient is IMqttSessionMonitor sessionMonitor)
+                    {
+                        sessionMonitor.SessionLostAsync += SessionLostCallbackAsync;
+                    }
+                }
+
                 _requestTopicFilter = requestTopic;
             }
 
