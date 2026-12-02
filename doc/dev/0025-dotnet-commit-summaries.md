@@ -69,3 +69,18 @@
   2. Filtered out messages carrying `__stream` at the entry of unary `CommandExecutor.MessageReceivedCallbackAsync` and `CommandInvoker.MessageReceivedCallbackAsync` (before `AutoAcknowledge` is modified) per ADR 25 Diagram 9, and enabled `UnaryExecutorOnTheSameTopicIgnoresStreamingRequests`.
   3. Attached `ApplicationMessageReceivedAsync` and `SessionLostAsync` lazily under `_lock` (`StartAsync` on executor, `EnsureTable` on invoker) so invalid property initializers (`RequireCompleteStream = false` on `[CompleteDelivery]`, `StreamBufferLimit <= 0`) leave zero handlers attached while keeping post-start setter validation safe.
 - **Final Review & Validation**: Full-branch Opus 5.5 audit (`rev-final`) verified thread safety of concurrent `EnsureTable`, `StartAsync`/`StopAsync` idempotency, `ConfigureAwait(false)` usage, and resource disposal; 467/467 Streaming tests, 756/756 `Protocol.UnitTests`, and 170/170 `Mqtt.UnitTests` passed with 0 warnings/errors.
+
+## Commit 10 — `afe89661b`: Live-Broker Liveness, Exchange Timeout & Complete Delivery Integration Tests
+
+- **Summary**: Added `StreamingIntegrationTests.LivenessAndCompleteness.cs` exercising live TCP MQTT v5 over Podman Eclipse Mosquitto 2.1.4 (`127.0.0.1:1883`) for `LivenessMode.Automatic` (`c:0:alive` keeping a quiet exchange alive past `3×L`), `LivenessMode.ReportedProgress` hang detection (`408 Unresponsive` announced over the broker), independent local `ExchangeTimeout` on both sides, `[CompleteDelivery]` full & empty (`c:0:last`) response metadata, sequential `$share` failover rejected with `412 Incomplete`, and permissive-mode orphaned post-`last` heartbeat rejected with `412 Incomplete` (TLA+ Fix 2).
+- **Review Findings & Fixes**:
+  1. Disconnected `executor1MqttClient` immediately after `executor1.StopAsync()` in the permissive post-`last` failover test so `executor1` genuinely simulates a dead executor rather than racing `executor2`'s `412` with a late `408` on slow CI hosts, and synchronized wire-tap assertions via async bounded waits.
+- **Validation**: 6/6 passed across 3 consecutive runs (plus parallel stress runs) against live Mosquitto 2.1.4.
+
+## Commit 11 — `79474e110`: Live-Broker Concurrency, Peer-Unreachable, Session-Loss & Protocol-Violation Integration Tests
+
+- **Summary**: Added `StreamingIntegrationTests.ConcurrencyAndProtocol.cs` testing live Mosquitto 2.1.4 `PUBACK` `NoMatchingSubscribers` (`16`) on `request[0]`, later requests, and response topics; 8 concurrent bidirectional exchanges with topic tokens, `TopicNamespace`, user properties, and monotonic HLC checks on a single shared invoker/executor pair; `IMqttSessionMonitor.SessionLostAsync` on both sides; live `400`/`415`/`505` wire protocol violations (`QoS 0`, missing/unsupported `__protVer`, unsupported `ContentType`, post-`last` data); and concurrent unary + streaming coexistence on the same clients and topic.
+- **Review Findings & Fixes**:
+  1. Cleared `_subscriptionTopic = null` under `_lock` in `StreamingCommandExecutor.SessionLostCallbackAsync` (matching `StreamingCommandInvoker`), eliminating a 5-second `UNSUBSCRIBE` disposal stall after executor session loss.
+  2. Scoped the `$share` subscription topic filter in `ConcurrencyStreamingExecutor` by `{testId}` so concurrent test runs against the same broker never collide on the shared group.
+- **Validation**: Full live-broker streaming integration suite passed **44/44** tests against Mosquitto 2.1.4, and `Protocol.UnitTests` passed **756/756** tests with 0 warnings/errors.

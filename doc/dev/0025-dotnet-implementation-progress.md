@@ -24,6 +24,8 @@
 | **7** | Wave 4 | Deterministic `InMemoryMqttBroker` tests: all 6 TLA+ traces, completeness, failover, manual ack & session loss (`e4f19c8d8`) | Opus 5.5 (`w4-tla-recovery-tests`) | Passed | **Done** |
 | **8** | Wave 4 | Deterministic `InMemoryMqttBroker` tests: concurrent exchanges, liveness, cancellation, flow control, batch-pull & protocol violations (`8e36c1476`) | Opus 5.5 (`w4-lifecycle-flow-tests`) | Passed | **Done** |
 | **9** | Wave 5 | Fix `ReleaseStreams` stop-before-fault ordering, unary RPC `__stream` filtering & lazy event handler attachment (`2f1db9ad8`) | Opus 5.5 (`w5-edge-fixes`) | Passed (`rev-final`) | **Done** |
+| **10** | Wave 6 | Live-broker (Podman Mosquitto 2.1.4) integration tests: liveness (`Automatic` & `ReportedProgress` `408`), exchange timeout, `[CompleteDelivery]`, sequential `$share` failover & post-`last` heartbeat `412` (`afe89661b`) | Opus 5.5 (`it-liveness-completeness`) | Passed (1 comment fixed) | **Done** |
+| **11** | Wave 6 | Live-broker integration tests: 8-way concurrency, `NoMatchingSubscribers`, `SessionLost` (plus executor `_subscriptionTopic` reset fix), `400`/`415`/`505` wire violations & unary coexistence (`79474e110`) | Opus 5.5 (`it-concurrency-protocol`) | Passed (2 comments fixed) | **Done** |
 
 ## Final Validation Summary
 
@@ -31,4 +33,4 @@
 - **Streaming unit & multi-client broker simulation tests**: **467 passed, 0 failed** (including deterministic regression tests for all 6 TLA+ counterexample traces).
 - **`Azure.Iot.Operations.Protocol.UnitTests`**: **756 passed, 0 failed** (2 pre-existing skipped unary cache tests).
 - **`Azure.Iot.Operations.Mqtt.UnitTests`**: **170 passed, 0 failed** (1 pre-existing skipped queue signal test).
-- **`Azure.Iot.Operations.Protocol.IntegrationTests`**: All 4 streaming integration test suites (`StreamingPocTests.cs`, `StreamingPocTests.FlowControl.cs`, `StreamingPocTests.StreamFailure.cs`, `StreamingIntegrationTests.cs` un-quarantined) migrated to the final ADR 25 API and compiling cleanly.
+- **Live MQTT v5 Broker Integration Tests (`Azure.Iot.Operations.Protocol.IntegrationTests` over Podman Eclipse Mosquitto 2.1.4)**: **44 passed, 0 failed** across `StreamingIntegrationTests` (`StreamingIntegrationTests.cs`, `StreamingIntegrationTests.LivenessAndCompleteness.cs`, `StreamingIntegrationTests.ConcurrencyAndProtocol.cs`) and `StreamingPocTests` (`StreamingPocTests.cs`, `StreamingPocTests.FlowControl.cs`, `StreamingPocTests.StreamFailure.cs`).
