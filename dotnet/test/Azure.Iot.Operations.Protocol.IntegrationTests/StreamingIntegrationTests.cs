@@ -9,7 +9,7 @@ using TestEnvoys;
 
 namespace Azure.Iot.Operations.Protocol.IntegrationTests
 {
-    public class StreamingIntegrationTests
+    public partial class StreamingIntegrationTests
     {
         private static readonly TimeSpan Wait = TimeSpan.FromSeconds(30);
 
