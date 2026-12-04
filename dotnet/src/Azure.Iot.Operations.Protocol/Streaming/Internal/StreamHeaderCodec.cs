@@ -143,19 +143,15 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
 
     internal sealed class StreamPacketValidationResult
     {
-        private StreamPacketValidationResult(StreamPacketDisposition disposition, Guid? correlationId, StreamHeader? parsedHeader, StreamIncomingPacket? packet, StreamProtocolViolation? violation)
+        private StreamPacketValidationResult(StreamPacketDisposition disposition, StreamHeader? parsedHeader, StreamIncomingPacket? packet, StreamProtocolViolation? violation)
         {
             Disposition = disposition;
-            CorrelationId = correlationId;
             ParsedHeader = parsedHeader;
             Packet = packet;
             Violation = violation;
         }
 
         public StreamPacketDisposition Disposition { get; }
-
-        /// <summary>The parsed correlation; set unless the message was discarded for unusable correlation data.</summary>
-        public Guid? CorrelationId { get; }
 
         /// <summary>
         /// The message's <c>__stream</c> value, whenever it parsed for the message's direction — including on a protocol
@@ -174,13 +170,13 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         public bool IsProtocolViolation => Disposition == StreamPacketDisposition.ProtocolViolation;
 
         internal static StreamPacketValidationResult Valid(StreamIncomingPacket packet) =>
-            new(StreamPacketDisposition.Valid, packet.CorrelationId, packet.Header, packet, null);
+            new(StreamPacketDisposition.Valid, packet.Header, packet, null);
 
-        internal static StreamPacketValidationResult Discard(Guid? correlationId, StreamHeader? parsedHeader) =>
-            new(StreamPacketDisposition.DiscardSilently, correlationId, parsedHeader, null, null);
+        internal static StreamPacketValidationResult Discard(StreamHeader? parsedHeader) =>
+            new(StreamPacketDisposition.DiscardSilently, parsedHeader, null, null);
 
-        internal static StreamPacketValidationResult Violated(Guid correlationId, StreamHeader? parsedHeader, StreamProtocolViolation violation) =>
-            new(StreamPacketDisposition.ProtocolViolation, correlationId, parsedHeader, null, violation);
+        internal static StreamPacketValidationResult Violated(StreamHeader? parsedHeader, StreamProtocolViolation violation) =>
+            new(StreamPacketDisposition.ProtocolViolation, parsedHeader, null, violation);
     }
 
     /// <summary>
@@ -236,6 +232,13 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         private const string AliveWord = "alive";
 
         private const string CanceledStatusText = "499";
+
+        /// <summary>
+        /// The longest exchange timeout or liveness interval, in whole seconds (about 49.7 days): the longest a
+        /// <see cref="TimeProvider"/> timer can wait, <c>uint.MaxValue - 1</c> ms. The invoker rejects longer values, and the
+        /// executor limits a longer <c>timeout_length</c> or <c>liveness_interval</c> from another SDK to it.
+        /// </summary>
+        public const uint MaxIntervalSeconds = (uint.MaxValue - 1) / 1000;
 
         /// <summary>
         /// Parses an ADR 25 <c>&lt;uint&gt;</c>: decimal digits only, no sign or whitespace, no leading zeros (except <c>"0"</c>),
@@ -412,7 +415,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         }
 
         /// <summary>
-        /// Converts the exchange's remaining time, at most <see cref="StreamingProtocol.MaxIntervalSeconds"/>, to the
+        /// Converts the exchange's remaining time, at most <see cref="MaxIntervalSeconds"/>, to the
         /// <c>timeout_length</c> (and default expiry) in whole seconds, rounding up so it is never 0. Returns false when the
         /// exchange budget has elapsed, in which case nothing may be sent.
         /// </summary>
@@ -462,7 +465,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
 
             if (message.CorrelationData == null || !GuidExtensions.TryParseBytes(message.CorrelationData, out Guid? parsedCorrelation) || parsedCorrelation == null)
             {
-                return StreamPacketValidationResult.Discard(null, null);
+                return StreamPacketValidationResult.Discard(null);
             }
 
             Guid correlationId = parsedCorrelation.Value;
@@ -481,14 +484,14 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
                     || (streamParts is ["s", _, ..] && GetFirst(userProperties, AkriSystemProperties.Status) != CanceledStatusText)
                     || string.IsNullOrEmpty(message.ResponseTopic)))
             {
-                return StreamPacketValidationResult.Discard(correlationId, parsedHeader);
+                return StreamPacketValidationResult.Discard(parsedHeader);
             }
 
             // The s:<index> of a status reply references the offending message; 0 when its index is unreadable.
             uint diagnosticIndex = streamParts.Length >= 2 && TryParseCanonicalUInt32(streamParts[1], out uint readIndex) ? readIndex : 0;
 
             StreamPacketValidationResult Violation(uint statusCode, uint referenceIndex, string statusMessage, string? propertyName = null, string? propertyValue = null) =>
-                StreamPacketValidationResult.Violated(correlationId, parsedHeader, new StreamProtocolViolation(statusCode, referenceIndex, statusMessage, propertyName, propertyValue));
+                StreamPacketValidationResult.Violated(parsedHeader, new StreamProtocolViolation(statusCode, referenceIndex, statusMessage, propertyName, propertyValue));
 
             if (message.QualityOfServiceLevel != MqttQualityOfServiceLevel.AtLeastOnce)
             {
@@ -503,7 +506,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
                 || Array.IndexOf(StreamingVersion.SupportedMajorVersions, parsedVersion.MajorVersion) < 0)
             {
                 bool isVersionMissing = string.IsNullOrEmpty(protocolVersion);
-                return StreamPacketValidationResult.Violated(correlationId, parsedHeader, new StreamProtocolViolation(
+                return StreamPacketValidationResult.Violated(parsedHeader, new StreamProtocolViolation(
                     StreamStatusCode.VersionNotSupported,
                     diagnosticIndex,
                     isVersionMissing

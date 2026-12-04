@@ -322,25 +322,26 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             MqttApplicationMessage message = args.ApplicationMessage;
             args.AutoAcknowledge = true;
 
-            Guid? correlationId = message.CorrelationData != null && GuidExtensions.TryParseBytes(message.CorrelationData, out Guid? parsed) ? parsed : null;
-            ExchangeHandle<TResp, TReq, ReceivedStreamingExtendedRequest<TReq>>? exchange = null;
+            // A message without usable correlation data belongs to no exchange, and is discarded.
+            if (message.CorrelationData == null || !GuidExtensions.TryParseBytes(message.CorrelationData, out Guid? parsed) || parsed is not Guid correlationId)
+            {
+                return;
+            }
+
+            ExchangeHandle<TResp, TReq, ReceivedStreamingExtendedRequest<TReq>>? exchange;
             bool isNew = false;
             StreamPacketValidationResult validation;
             lock (_lock)
             {
-                if (correlationId != null)
-                {
-                    _exchanges.TryGetValue(correlationId.Value, out exchange);
-                }
-
+                _exchanges.TryGetValue(correlationId, out exchange);
                 validation = StreamHeaderCodec.ValidateIncomingPacket(message, isRequestDirection: true, isKnownCorrelation: exchange != null);
 
                 // A message for an unknown correlation that is not discarded either begins an exchange or is answered without
                 // invoking the handler; either way its state is kept, so the exchange's later messages do not begin it again.
                 if (exchange == null && validation.Disposition != StreamPacketDisposition.DiscardSilently && !_isDisposed)
                 {
-                    exchange = NewExchange(validation.CorrelationId!.Value, message.ResponseTopic!, validation.ParsedHeader);
-                    _exchanges.Add(exchange.CorrelationId, exchange);
+                    exchange = NewExchange(correlationId, message.ResponseTopic!, validation.ParsedHeader);
+                    _exchanges.Add(correlationId, exchange);
                     isNew = true;
                 }
             }
@@ -389,8 +390,8 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                     IsExecutor = true,
                     RequireCompleteStream = RequireCompleteStream,
                     Route = new StreamRoute(responseTopic, correlationId),
-                    ExchangeTimeout = firstHeader?.TimeoutSeconds is uint timeout ? TimeSpan.FromSeconds(Math.Min(timeout, StreamingProtocol.MaxIntervalSeconds)) : DefaultExchangeTimeout,
-                    LivenessInterval = firstHeader?.LivenessIntervalSeconds is uint liveness ? TimeSpan.FromSeconds(Math.Min(liveness, StreamingProtocol.MaxIntervalSeconds)) : null,
+                    ExchangeTimeout = firstHeader?.TimeoutSeconds is uint timeout ? TimeSpan.FromSeconds(Math.Min(timeout, StreamHeaderCodec.MaxIntervalSeconds)) : DefaultExchangeTimeout,
+                    LivenessInterval = firstHeader?.LivenessIntervalSeconds is uint liveness ? TimeSpan.FromSeconds(Math.Min(liveness, StreamHeaderCodec.MaxIntervalSeconds)) : null,
                     LivenessMode = DefaultLivenessMode,
                     StreamBufferLimit = StreamBufferLimit,
                     ManualAcknowledgement = !AutomaticallyAcknowledgeRequests,

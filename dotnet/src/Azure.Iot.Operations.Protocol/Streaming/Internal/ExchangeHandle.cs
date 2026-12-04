@@ -62,7 +62,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
     {
         // TimeProvider timers wait at most about 49.7 days, so 3x the liveness interval and the tombstone's 2x the exchange
         // timeout are clamped to the longest exchange timeout.
-        private static readonly TimeSpan MaxTimerDueTime = TimeSpan.FromSeconds(StreamingProtocol.MaxIntervalSeconds);
+        private static readonly TimeSpan MaxTimerDueTime = TimeSpan.FromSeconds(StreamHeaderCodec.MaxIntervalSeconds);
 
         private readonly ExchangeHandleOptions _options;
         private readonly Func<TConsumedPayload, StreamMessageMetadata, Func<CancellationToken, Task>, TConsumed> _entryFactory;
@@ -196,7 +196,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             // Progress reported after the interval has already passed goes out at once rather than at the next interval.
             if (due && StateMachine.CanProduce)
             {
-                StreamingProtocol.Observe(SendControlAsync(StreamControlWord.Alive));
+                Observe(SendControlAsync(StreamControlWord.Alive));
             }
         }
 
@@ -207,7 +207,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             if (StateMachine.TryInitiateCancel(userProperties))
             {
                 Cancel(_produceCts);
-                StreamingProtocol.Observe(SendStatusAsync(new OutboundStatus(StreamStatusCode.Canceled, UserProperties: StateMachine.OutgoingCancellationUserProperties)));
+                Observe(SendStatusAsync(new OutboundStatus(StreamStatusCode.Canceled, UserProperties: StateMachine.OutgoingCancellationUserProperties)));
             }
 
             try
@@ -247,7 +247,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         {
             if (!StateMachine.IsTerminal)
             {
-                StreamingProtocol.Observe(CancelAsync());
+                Observe(CancelAsync());
             }
         }
 
@@ -320,7 +320,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             if (StateMachine.TryFailLocalStream(error, out bool sendFailed) && sendFailed)
             {
                 StreamingApplicationException? applicationError = error as StreamingApplicationException;
-                StreamingProtocol.Observe(SendStatusAsync(new OutboundStatus(
+                Observe(SendStatusAsync(new OutboundStatus(
                     StreamStatusCode.Failed,
                     StatusMessage: error.Message,
                     ApplicationErrorCode: applicationError?.ErrorCode,
@@ -365,7 +365,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         public void ReceiveViolation(StreamProtocolViolation violation)
         {
             MarkReceived();
-            Reject(OutboundStatus.For(violation), StreamingProtocol.ViolationToError(violation, CorrelationId, _options.CommandName));
+            Reject(OutboundStatus.For(violation), ViolationToError(violation));
         }
 
         public void Reject(OutboundStatus reply, Exception error) => Reply(StateMachine.Reject(reply, error));
@@ -404,7 +404,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             }
             catch (Exception ex)
             {
-                ReceiveViolation(StreamingProtocol.ClassifyDeserializationFailure(ex, packet));
+                ReceiveViolation(ClassifyDeserializationFailure(ex, packet));
                 return;
             }
 
@@ -434,7 +434,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         {
             if (decision.Reply is OutboundStatus status)
             {
-                StreamingProtocol.Observe(SendStatusAsync(status));
+                Observe(SendStatusAsync(status));
             }
         }
 
@@ -645,7 +645,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
 
             if (StateMachine.OnLivenessTimeout(interval))
             {
-                StreamingProtocol.Observe(SendStatusAsync(new OutboundStatus(
+                Observe(SendStatusAsync(new OutboundStatus(
                     StreamStatusCode.Unresponsive,
                     StatusMessage: $"Nothing was heard from the peer for {(interval * 3).TotalSeconds} s (3x the liveness interval).")));
             }
@@ -674,7 +674,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
                 HeartbeatKind.ReissueCanceled => SendStatusAsync(new OutboundStatus(StreamStatusCode.Canceled, UserProperties: StateMachine.OutgoingCancellationUserProperties)),
                 _ => Task.CompletedTask,
             };
-            StreamingProtocol.Observe(heartbeat);
+            Observe(heartbeat);
         }
 
         private void OnTerminated()
@@ -707,7 +707,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
 
             if (_ackTracker != null)
             {
-                StreamingProtocol.Observe(_ackTracker.AcknowledgeAllRemainingAsync());
+                Observe(_ackTracker.AcknowledgeAllRemainingAsync());
             }
 
             CancellationTokenRegistration callerRegistration;
@@ -773,39 +773,39 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         private static (uint Index, HybridLogicalClock Timestamp) AckKey(StreamIncomingPacket packet) => (packet.Header.Index, packet.Timestamp!);
 
         // The exchange's own outcome tasks fault whenever it fails, which the application is told about. This only keeps one nobody
-        // awaits from being reported as unobserved, without the warning StreamingProtocol.Observe traces for a background send.
+        // awaits from being reported as unobserved, without the warning Observe traces for a background send.
         private static void MarkObservedOnFault(Task task) =>
             task.ContinueWith(static t => _ = t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-    }
 
-    /// <summary>
-    /// Protocol helpers shared by the streaming invoker and executor.
-    /// </summary>
-    internal static class StreamingProtocol
-    {
-        /// <summary>
-        /// The longest exchange timeout or liveness interval, in whole seconds (about 49.7 days): the longest a
-        /// <see cref="TimeProvider"/> timer can wait, <c>uint.MaxValue - 1</c> ms. The invoker rejects longer values, and the
-        /// executor limits a longer <c>timeout_length</c> or <c>liveness_interval</c> from another SDK to it.
-        /// </summary>
-        public const uint MaxIntervalSeconds = (uint.MaxValue - 1) / 1000;
+        // Traces the failure of a background send instead of leaving it unobserved.
+        private static void Observe(Task task)
+        {
+            if (task.IsCompletedSuccessfully)
+            {
+                return;
+            }
 
-        public static AkriMqttException ViolationToError(StreamProtocolViolation violation, Guid correlationId, string? commandName)
+            task.ContinueWith(
+                static t => Trace.TraceWarning($"A background streaming operation failed: {t.Exception?.GetBaseException().Message}"),
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
+
+        private AkriMqttException ViolationToError(StreamProtocolViolation violation)
         {
             string message = $"Protocol violation: {violation.StatusMessage}";
             return violation.StatusCode switch
             {
-                StreamStatusCode.VersionNotSupported => StreamingErrors.UnsupportedVersion(false, correlationId, violation.RequestedProtocolVersion, StreamingVersion.SupportedMajorVersions, message, commandName),
-                StreamStatusCode.UnsupportedMediaType => StreamingErrors.UnsupportedMediaType(false, correlationId, violation.InvalidPropertyValue, message, commandName),
-                _ => StreamingErrors.BadRequest(false, correlationId, message, violation.InvalidPropertyName, violation.InvalidPropertyValue, commandName),
+                StreamStatusCode.VersionNotSupported => StreamingErrors.UnsupportedVersion(false, CorrelationId, violation.RequestedProtocolVersion, StreamingVersion.SupportedMajorVersions, message, _options.CommandName),
+                StreamStatusCode.UnsupportedMediaType => StreamingErrors.UnsupportedMediaType(false, CorrelationId, violation.InvalidPropertyValue, message, _options.CommandName),
+                _ => StreamingErrors.BadRequest(false, CorrelationId, message, violation.InvalidPropertyName, violation.InvalidPropertyValue, _options.CommandName),
             };
         }
 
-        /// <summary>
-        /// Classifies a payload the serializer could not deserialize: an unsupported content type or payload format indicator is
-        /// <c>415</c>, anything else <c>400</c>.
-        /// </summary>
-        public static StreamProtocolViolation ClassifyDeserializationFailure(Exception error, StreamIncomingPacket packet)
+        // A payload the serializer could not deserialize: an unsupported content type or payload format indicator is 415,
+        // anything else 400.
+        private static StreamProtocolViolation ClassifyDeserializationFailure(Exception error, StreamIncomingPacket packet)
         {
             if (error is AkriMqttException { Kind: AkriMqttErrorKind.HeaderInvalid, HeaderName: StreamingErrors.ContentTypeHeaderName or StreamingErrors.PayloadFormatIndicatorHeaderName } akriError)
             {
@@ -818,21 +818,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             }
 
             return new StreamProtocolViolation(StreamStatusCode.BadRequest, packet.Header.Index, $"The payload could not be deserialized: {error.Message}");
-        }
-
-        // Traces the failure of a background send instead of leaving it unobserved.
-        public static void Observe(Task task)
-        {
-            if (task.IsCompletedSuccessfully)
-            {
-                return;
-            }
-
-            task.ContinueWith(
-                static t => Trace.TraceWarning($"A background streaming operation failed: {t.Exception?.GetBaseException().Message}"),
-                CancellationToken.None,
-                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
-                TaskScheduler.Default);
         }
     }
 }

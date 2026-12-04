@@ -266,7 +266,6 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             StreamPacketValidationResult result = StreamHeaderCodec.ValidateIncomingPacket(message, isRequestDirection: true, isKnownCorrelation: true);
 
             Assert.Equal(StreamPacketDisposition.DiscardSilently, result.Disposition);
-            Assert.Null(result.CorrelationId);
         }
 
         [Fact]
@@ -287,7 +286,6 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             StreamPacketValidationResult result = StreamHeaderCodec.ValidateIncomingPacket(message, isRequestDirection: true, isKnownCorrelation: false);
 
             Assert.Equal(StreamPacketDisposition.DiscardSilently, result.Disposition);
-            Assert.Equal(CorrelationId, result.CorrelationId);
         }
 
         [Fact]
@@ -311,7 +309,6 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             StreamPacketValidationResult result = StreamHeaderCodec.ValidateIncomingPacket(message, isRequestDirection: true, isKnownCorrelation: true);
 
             AssertViolation(result, 400, 6);
-            Assert.Equal(CorrelationId, result.CorrelationId);
         }
 
         [Fact]
@@ -1031,7 +1028,6 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         {
             Assert.True(result.IsProtocolViolation, $"Expected a protocol violation but got {result.Disposition}.");
             Assert.Null(result.Packet);
-            Assert.Equal(CorrelationId, result.CorrelationId);
             Assert.Equal(expectedStatus, result.Violation.StatusCode);
             Assert.Equal(expectedIndex, result.Violation.ReferenceIndex);
             Assert.False(string.IsNullOrEmpty(result.Violation.StatusMessage));
@@ -1051,7 +1047,6 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.False(result.IsProtocolViolation);
             Assert.Null(result.Packet);
             Assert.Null(result.Violation);
-            Assert.Equal(CorrelationId, result.CorrelationId);
         }
 
         private static void AssertParsedHeader(StreamPacketValidationResult result, string? stream, bool isRequestDirection)

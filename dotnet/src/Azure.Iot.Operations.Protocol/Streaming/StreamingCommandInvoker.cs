@@ -631,9 +631,9 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
 
             double seconds = Math.Ceiling(value.TotalSeconds);
-            if (seconds > StreamingProtocol.MaxIntervalSeconds)
+            if (seconds > StreamHeaderCodec.MaxIntervalSeconds)
             {
-                throw AkriMqttException.GetArgumentInvalidException(_commandName, argumentName, value, $"{argumentName} cannot be longer than {StreamingProtocol.MaxIntervalSeconds} seconds (about 49.7 days).");
+                throw AkriMqttException.GetArgumentInvalidException(_commandName, argumentName, value, $"{argumentName} cannot be longer than {StreamHeaderCodec.MaxIntervalSeconds} seconds (about 49.7 days).");
             }
 
             return TimeSpan.FromSeconds(seconds);

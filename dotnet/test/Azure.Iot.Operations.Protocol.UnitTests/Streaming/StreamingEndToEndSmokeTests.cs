@@ -311,7 +311,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         [Fact]
         public async Task MaximumExchangeTimeoutAndLivenessIntervalWorkOnBothSides()
         {
-            TimeSpan max = TimeSpan.FromSeconds(StreamingProtocol.MaxIntervalSeconds);
+            TimeSpan max = TimeSpan.FromSeconds(StreamHeaderCodec.MaxIntervalSeconds);
             ManualTimeProvider time = new();
             await using Harness harness = await Harness.CreateAsync();
             TaskCompletionSource<IExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
