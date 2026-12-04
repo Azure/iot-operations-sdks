@@ -2,7 +2,6 @@
 // Licensed under the MIT License.
 
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
@@ -35,10 +34,9 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         private readonly bool _isCompleteDelivery;
         private readonly object _lock = new();
         private readonly Dictionary<string, Task> _subscriptions = new(StringComparer.Ordinal);
-        private readonly ConcurrentDictionary<Guid, ExchangeHandle<TReq, TResp, StreamingExtendedResponse<TResp>>> _exchanges = new();
+        private readonly Dictionary<Guid, ExchangeHandle<TReq, TResp, StreamingExtendedResponse<TResp>>> _exchanges = [];
 
-        private ExchangeTable? _table;
-        private StreamingClock? _clock;
+        private bool _isAttached;
         private bool _requireCompleteStream;
         private int _streamBufferLimit = 1000;
         private bool _isDisposed;
@@ -60,10 +58,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
             RequestTopicPattern = AttributeRetriever.GetAttribute<CommandTopicAttribute>(this)?.RequestTopic ?? string.Empty;
             TopicTokenMap = new();
-
-            // The MQTT client's events are attached with the first invocation rather than here: a property initializer that
-            // throws (such as RequireCompleteStream = false on a complete-delivery command) would otherwise leave them attached
-            // to an invoker the caller never receives.
         }
 
         /// <summary>
@@ -174,6 +168,18 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             Guid? correlationId = default,
             CancellationToken cancellationToken = default)
         {
+            ExchangeHandle<TReq, TResp, StreamingExtendedResponse<TResp>> exchange = await InvokeCoreAsync(requests, additionalTopicTokenMap, exchangeTimeout, livenessInterval, correlationId, cancellationToken).ConfigureAwait(false);
+            return (new ResponseStream<StreamingExtendedResponse<TResp>>(exchange.Entries, exchange.ResponseMetadata), exchange);
+        }
+
+        private async Task<ExchangeHandle<TReq, TResp, StreamingExtendedResponse<TResp>>> InvokeCoreAsync(
+            IAsyncEnumerable<StreamingExtendedRequest<TReq>> requests,
+            Dictionary<string, string>? additionalTopicTokenMap,
+            TimeSpan? exchangeTimeout,
+            TimeSpan? livenessInterval,
+            Guid? correlationId,
+            CancellationToken cancellationToken)
+        {
             cancellationToken.ThrowIfCancellationRequested();
             ObjectDisposedException.ThrowIf(_isDisposed, this);
 
@@ -224,63 +230,52 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             string responseTopic = GetCommandTopic(responseTopicPattern, combinedTopicTokenMap);
             string responseTopicFilter = GetCommandTopic(responseTopicPattern, TopicTokenMap);
 
-            ExchangeTable table = EnsureTable();
-            if (table.TryGet(exchangeId, out _))
-            {
-                throw DuplicateCorrelation(exchangeId, null);
-            }
+            AttachOnce();
 
             // The response topic is subscribed before the first request is published, so no early response is missed.
             await SubscribeAsNeededAsync(responseTopicFilter, cancellationToken).ConfigureAwait(false);
 
             // The exchange is registered before its first request is published, so a response that arrives before the PUBACK
             // is buffered rather than dropped.
-            ExchangeEntry entry;
-            try
+            ExchangeHandle<TReq, TResp, StreamingExtendedResponse<TResp>> exchange;
+            lock (_lock)
             {
-                entry = table.Add(exchangeId, reifiedTimeout, reifiedLiveness);
-            }
-            catch (InvalidOperationException ex)
-            {
-                throw DuplicateCorrelation(exchangeId, ex);
-            }
-
-            ExchangeHandle<TReq, TResp, StreamingExtendedResponse<TResp>> exchange = new(
-                entry,
-                new ExchangeHandleOptions
+                if (_exchanges.ContainsKey(exchangeId))
                 {
-                    MqttClient = _mqttClient,
-                    ApplicationContext = _applicationContext,
-                    Serializer = _serializer,
-                    CommandName = _commandName,
-                    IsExecutor = false,
-                    ProducedTopic = requestTopic,
-                    ResponseTopic = responseTopic,
-                    Partition = clientId,
-                    SourceId = clientId,
-                    ExchangeTimeout = reifiedTimeout,
-                    LivenessInterval = reifiedLiveness,
-                    StreamBufferLimit = StreamBufferLimit,
-                    Clock = _clock!,
-                },
-                static (payload, metadata, _) => new StreamingExtendedResponse<TResp>(payload, metadata));
-
-            _exchanges[exchangeId] = exchange;
-            exchange.OnRetired(() => _exchanges.TryRemove(new KeyValuePair<Guid, ExchangeHandle<TReq, TResp, StreamingExtendedResponse<TResp>>>(exchangeId, exchange)));
-
-            TaskCompletionSource firstAccepted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            Task run = exchange.StartProducing(SignalFirstAccepted(requests, firstAccepted, CancellationToken.None));
-
-            Exception? establishmentError = null;
-            try
-            {
-                await Task.WhenAny(firstAccepted.Task, run).WaitAsync(cancellationToken).ConfigureAwait(false);
-                if (!firstAccepted.Task.IsCompleted)
-                {
-                    establishmentError = run.IsFaulted
-                        ? run.Exception!.GetBaseException()
-                        : exchange.StateMachine.TerminalError ?? StreamingErrors.ExchangeTimeout(reifiedTimeout, exchangeId, _commandName);
+                    throw DuplicateCorrelation(exchangeId);
                 }
+
+                exchange = new ExchangeHandle<TReq, TResp, StreamingExtendedResponse<TResp>>(
+                    exchangeId,
+                    new ExchangeHandleOptions
+                    {
+                        MqttClient = _mqttClient,
+                        ApplicationContext = _applicationContext,
+                        Serializer = _serializer,
+                        CommandName = _commandName,
+                        IsExecutor = false,
+                        RequireCompleteStream = RequireCompleteStream,
+                        ProducedTopic = requestTopic,
+                        ResponseTopic = responseTopic,
+                        Partition = clientId,
+                        SourceId = clientId,
+                        ExchangeTimeout = reifiedTimeout,
+                        LivenessInterval = reifiedLiveness,
+                        StreamBufferLimit = StreamBufferLimit,
+                        TimeProvider = TimeProvider,
+                    },
+                    static (payload, metadata, _) => new StreamingExtendedResponse<TResp>(payload, metadata),
+                    Forget);
+                _exchanges.Add(exchangeId, exchange);
+            }
+
+            // The request stream is sent in the background; the invocation returns once the broker accepted the first request.
+            _ = exchange.ProduceAsync(requests, static request => (request.Payload, request.Metadata, request.MessageExpiry));
+
+            bool established;
+            try
+            {
+                established = await exchange.FirstEntryAccepted.WaitAsync(cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException ex) when (cancellationToken.IsCancellationRequested)
             {
@@ -296,17 +291,17 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 };
             }
 
-            if (establishmentError != null)
+            if (!established)
             {
                 // The exchange never got under way, so it is forgotten rather than kept as a tombstone.
-                exchange.StateMachine.TryFail(establishmentError);
-                table.TryRemove(exchangeId);
-                await exchange.RetireAsync().ConfigureAwait(false);
-                throw establishmentError;
+                Exception error = exchange.StateMachine.TerminalError ?? StreamingErrors.ExchangeTimeout(reifiedTimeout, exchangeId, _commandName);
+                Forget(exchange);
+                exchange.Dispose();
+                throw error;
             }
 
             exchange.CancelWhenSignaled(cancellationToken);
-            return (new ResponseStream<StreamingExtendedResponse<TResp>>(exchange.Entries, exchange.ResponseMetadata), exchange);
+            return exchange;
         }
 
         /// <summary>
@@ -330,17 +325,12 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             TimeSpan? livenessInterval = default,
             [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
-            (IResponseStream<StreamingExtendedResponse<TResp>> responses, IExchangeHandle exchange) = await InvokeStreamingCommandAsync(
-                SingleRequest(request),
-                additionalTopicTokenMap,
-                exchangeTimeout,
-                livenessInterval,
-                cancellationToken: cancellationToken).ConfigureAwait(false);
+            ExchangeHandle<TReq, TResp, StreamingExtendedResponse<TResp>> exchange = await InvokeCoreAsync(SingleRequest(request), additionalTopicTokenMap, exchangeTimeout, livenessInterval, null, cancellationToken).ConfigureAwait(false);
 
             bool completed = false;
             try
             {
-                await foreach (StreamingExtendedResponse<TResp> response in responses.Entries.WithCancellation(cancellationToken).ConfigureAwait(false))
+                await foreach (StreamingExtendedResponse<TResp> response in exchange.Entries.WithCancellation(cancellationToken).ConfigureAwait(false))
                 {
                     yield return response.Payload;
                 }
@@ -351,7 +341,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             {
                 if (!completed)
                 {
-                    ((ExchangeHandle<TReq, TResp, StreamingExtendedResponse<TResp>>)exchange).CancelInBackground();
+                    exchange.CancelInBackground();
                 }
             }
         }
@@ -400,18 +390,19 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             SemaphoreSlim nextBatch = new(0);
             CancellationTokenSource stop = new();
 
-            (IResponseStream<StreamingExtendedResponse<TResp>> responses, IExchangeHandle exchange) = await InvokeStreamingCommandAsync(
+            ExchangeHandle<TReq, TResp, StreamingExtendedResponse<TResp>> exchange = await InvokeCoreAsync(
                 BatchRequests(batchRequestFactory, batchSize, nextBatch, stop.Token),
                 additionalTopicTokenMap,
                 exchangeTimeout,
                 livenessInterval,
-                cancellationToken: cancellationToken).ConfigureAwait(false);
+                null,
+                cancellationToken).ConfigureAwait(false);
 
             bool completed = false;
             try
             {
                 int consumedInBatch = 0;
-                await foreach (StreamingExtendedResponse<TResp> response in responses.Entries.WithCancellation(cancellationToken).ConfigureAwait(false))
+                await foreach (StreamingExtendedResponse<TResp> response in exchange.Entries.WithCancellation(cancellationToken).ConfigureAwait(false))
                 {
                     yield return response.Payload;
 
@@ -431,7 +422,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 stop.Cancel();
                 if (!completed)
                 {
-                    ((ExchangeHandle<TReq, TResp, StreamingExtendedResponse<TResp>>)exchange).CancelInBackground();
+                    exchange.CancelInBackground();
                 }
             }
         }
@@ -478,7 +469,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
         protected virtual async ValueTask DisposeAsyncCore()
         {
-            ExchangeTable? table;
+            List<ExchangeHandle<TReq, TResp, StreamingExtendedResponse<TResp>>> exchanges;
             lock (_lock)
             {
                 if (_isDisposed)
@@ -487,7 +478,8 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 }
 
                 _isDisposed = true;
-                table = _table;
+                exchanges = [.. _exchanges.Values];
+                _exchanges.Clear();
             }
 
             _mqttClient.ApplicationMessageReceivedAsync -= MessageReceivedCallbackAsync;
@@ -496,13 +488,10 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 sessionMonitor.SessionLostAsync -= SessionLostCallbackAsync;
             }
 
-            table?.Dispose();
-            foreach (ExchangeHandle<TReq, TResp, StreamingExtendedResponse<TResp>> exchange in _exchanges.Values)
+            foreach (ExchangeHandle<TReq, TResp, StreamingExtendedResponse<TResp>> exchange in exchanges)
             {
-                await exchange.RetireAsync().ConfigureAwait(false);
+                exchange.Dispose();
             }
-
-            _exchanges.Clear();
 
             try
             {
@@ -515,61 +504,66 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
         }
 
-        private AkriMqttException DuplicateCorrelation(Guid correlationId, Exception? innerException)
-        {
-            string message = $"Streaming command '{_commandName}' invocation failed due to a duplicate exchange with the same correlation ID.";
-            return innerException == null
-                ? new AkriMqttException(message) { Kind = AkriMqttErrorKind.StateInvalid, IsShallow = true, IsRemote = false, CommandName = _commandName, CorrelationId = correlationId }
-                : new AkriMqttException(message, innerException) { Kind = AkriMqttErrorKind.StateInvalid, IsShallow = true, IsRemote = false, CommandName = _commandName, CorrelationId = correlationId };
-        }
+        private AkriMqttException DuplicateCorrelation(Guid correlationId) =>
+            new($"Streaming command '{_commandName}' invocation failed due to a duplicate exchange with the same correlation ID.")
+            {
+                Kind = AkriMqttErrorKind.StateInvalid,
+                IsShallow = true,
+                IsRemote = false,
+                CommandName = _commandName,
+                CorrelationId = correlationId,
+            };
 
-        private ExchangeTable EnsureTable()
+        // The MQTT client's events are attached with the first invocation rather than in the constructor: a property initializer
+        // that throws (such as RequireCompleteStream = false on a complete-delivery command) would otherwise leave them attached to
+        // an invoker the caller never receives. They are attached before the response topic is subscribed, so no response is missed.
+        private void AttachOnce()
         {
             lock (_lock)
             {
                 ObjectDisposedException.ThrowIf(_isDisposed, this);
-                if (_table == null)
+                if (_isAttached)
                 {
-                    _clock = new StreamingClock(TimeProvider);
-                    _table = new ExchangeTable(
-                        isExecutor: false,
-                        RequireCompleteStream,
-                        _commandName,
-                        DefaultExchangeTimeout,
-                        _clock,
-                        new ExchangeTableCallbacks(
-                            HeartbeatDue: (entry, _) => Find(entry.CorrelationId)?.OnHeartbeatDue(),
-                            UnresponsiveDue: entry => Find(entry.CorrelationId)?.OnUnresponsiveDue()));
-
-                    // Attached before the response topic is subscribed, so no response is delivered before this invoker listens.
-                    _mqttClient.ApplicationMessageReceivedAsync += MessageReceivedCallbackAsync;
-                    if (_mqttClient is IMqttSessionMonitor sessionMonitor)
-                    {
-                        sessionMonitor.SessionLostAsync += SessionLostCallbackAsync;
-                    }
+                    return;
                 }
 
-                return _table;
+                _isAttached = true;
+                _mqttClient.ApplicationMessageReceivedAsync += MessageReceivedCallbackAsync;
+                if (_mqttClient is IMqttSessionMonitor sessionMonitor)
+                {
+                    sessionMonitor.SessionLostAsync += SessionLostCallbackAsync;
+                }
             }
         }
 
-        private ExchangeHandle<TReq, TResp, StreamingExtendedResponse<TResp>>? Find(Guid correlationId) =>
-            _exchanges.TryGetValue(correlationId, out ExchangeHandle<TReq, TResp, StreamingExtendedResponse<TResp>>? exchange) ? exchange : null;
+        // Forgets an exchange once its tombstone is evicted, or when it never got under way.
+        private void Forget(ExchangeHandle<TReq, TResp, StreamingExtendedResponse<TResp>> exchange)
+        {
+            lock (_lock)
+            {
+                if (_exchanges.TryGetValue(exchange.CorrelationId, out ExchangeHandle<TReq, TResp, StreamingExtendedResponse<TResp>>? current) && current == exchange)
+                {
+                    _exchanges.Remove(exchange.CorrelationId);
+                }
+            }
+        }
 
         private Task MessageReceivedCallbackAsync(MqttApplicationMessageReceivedEventArgs args)
         {
             MqttApplicationMessage message = args.ApplicationMessage;
-            if (message.CorrelationData == null
-                || !GuidExtensions.TryParseBytes(message.CorrelationData, out Guid? correlationId)
-                || correlationId == null
-                || !_exchanges.TryGetValue(correlationId.Value, out ExchangeHandle<TReq, TResp, StreamingExtendedResponse<TResp>>? exchange)
-                || !string.Equals(message.Topic, exchange.ConsumedTopic, StringComparison.Ordinal))
+            if (message.CorrelationData == null || !GuidExtensions.TryParseBytes(message.CorrelationData, out Guid? correlationId) || correlationId == null)
             {
                 return Task.CompletedTask;
             }
 
-            ExchangeTable? table = _table;
-            if (table == null)
+            // The invoker never takes over an exchange, so a message for an unknown correlation is left to other handlers.
+            ExchangeHandle<TReq, TResp, StreamingExtendedResponse<TResp>>? exchange;
+            lock (_lock)
+            {
+                _exchanges.TryGetValue(correlationId.Value, out exchange);
+            }
+
+            if (exchange == null || !string.Equals(message.Topic, exchange.ConsumedTopic, StringComparison.Ordinal))
             {
                 return Task.CompletedTask;
             }
@@ -580,19 +574,11 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             StreamPacketValidationResult validation = StreamHeaderCodec.ValidateIncomingPacket(message, isRequestDirection: false, isKnownCorrelation: true);
             if (validation.IsProtocolViolation)
             {
-                exchange.HandleViolation(validation.Violation);
-                return Task.CompletedTask;
+                exchange.ReceiveViolation(validation.Violation);
             }
-
-            if (!validation.IsValid)
+            else if (validation.IsValid)
             {
-                return Task.CompletedTask;
-            }
-
-            DispatchResult dispatch = table.Dispatch(validation.Packet);
-            if (dispatch.Disposition == DispatchDisposition.Existing && dispatch.Decision is InboundDecision decision)
-            {
-                exchange.HandleInbound(validation.Packet, decision, args);
+                exchange.Receive(validation.Packet, args);
             }
 
             return Task.CompletedTask;
@@ -600,13 +586,19 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
         private Task SessionLostCallbackAsync(MqttClientDisconnectedEventArgs args)
         {
+            List<ExchangeHandle<TReq, TResp, StreamingExtendedResponse<TResp>>> exchanges;
             lock (_lock)
             {
                 // The broker no longer holds the subscriptions; the next exchange subscribes again.
                 _subscriptions.Clear();
+                exchanges = [.. _exchanges.Values];
             }
 
-            _table?.FailAllOnSessionLost(correlationId => StreamingErrors.SessionLost(args, correlationId, _commandName));
+            foreach (ExchangeHandle<TReq, TResp, StreamingExtendedResponse<TResp>> exchange in exchanges)
+            {
+                exchange.StateMachine.TryFail(StreamingErrors.SessionLost(args, exchange.CorrelationId, _commandName));
+            }
+
             return Task.CompletedTask;
         }
 
@@ -711,20 +703,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
             commandTopic.Append(MqttTopicProcessor.ResolveTopic(pattern, topicTokenMap));
             return commandTopic.ToString();
-        }
-
-        // Passes the request stream through, completing firstAccepted once the producer asks for the second entry: it does so
-        // only after the broker accepted the first one.
-        private static async IAsyncEnumerable<StreamingExtendedRequest<TReq>> SignalFirstAccepted(
-            IAsyncEnumerable<StreamingExtendedRequest<TReq>> requests,
-            TaskCompletionSource firstAccepted,
-            [EnumeratorCancellation] CancellationToken cancellationToken = default)
-        {
-            await foreach (StreamingExtendedRequest<TReq> request in requests.WithCancellation(cancellationToken).ConfigureAwait(false))
-            {
-                yield return request;
-                firstAccepted.TrySetResult();
-            }
         }
 
         private static async IAsyncEnumerable<StreamingExtendedRequest<TReq>> SingleRequest(TReq request)

@@ -75,10 +75,9 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             InboundDecision last = sm.OnLast(1, Ts("e", 2));
 
             Assert.Equal(InboundAction.ConsumedStreamClosed, last.Action);
-            Assert.Equal(ConsumedStreamSignal.CloseGracefully, last.ConsumedStream);
-            Assert.True(last.BecameTerminal);
+            Assert.True(sm.IsTerminal);
             Assert.Equal(ExchangeState.Completed, sm.State);
-            Assert.Null(last.Error);
+            Assert.Null(sm.TerminalError);
             await sm.Completion;
             Assert.Equal(HeartbeatKind.None, sm.GetHeartbeatKind());
         }
@@ -90,8 +89,8 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
 
             Assert.Equal(InboundAction.AcceptData, sm.OnData(0, Ts("i", 1)).Action);
             InboundDecision last = sm.OnLast(1, Ts("i", 2));
-            Assert.Equal(ConsumedStreamSignal.CloseGracefully, last.ConsumedStream);
-            Assert.False(last.BecameTerminal);
+            Assert.Equal(InboundAction.ConsumedStreamClosed, last.Action);
+            Assert.False(sm.IsTerminal);
             Assert.Equal(ExchangeState.Active, sm.State);
             Assert.False(sm.Completion.IsCompleted);
 
@@ -106,12 +105,12 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             // TLA+ Fix 5a: own last went out before the cancellation, then the peer's last arrives before any Canceled.
             ExchangeStateMachine sm = Invoker();
             Assert.True(sm.MarkProducedLast());
-            Assert.Equal(CancelInitiation.Initiated, sm.TryInitiateCancel());
+            Assert.True(sm.TryInitiateCancel());
             Assert.Equal(ExchangeState.Canceling, sm.State);
 
             InboundDecision last = sm.OnLast(0, Ts("e", 1));
 
-            Assert.True(last.BecameTerminal);
+            Assert.True(sm.IsTerminal);
             Assert.Equal(ExchangeState.Completed, sm.State);
             await sm.Completion;
 
@@ -125,8 +124,8 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             ExchangeStateMachine sm = Invoker();
             Dictionary<string, string> reason = new() { ["why"] = "no longer needed" };
 
-            Assert.Equal(CancelInitiation.Initiated, sm.TryInitiateCancel(reason));
-            Assert.Equal(CancelInitiation.AlreadyCanceling, sm.TryInitiateCancel());
+            Assert.True(sm.TryInitiateCancel(reason));
+            Assert.False(sm.TryInitiateCancel());
             Assert.Equal("no longer needed", sm.OutgoingCancellationUserProperties!["why"]);
             Assert.Equal(HeartbeatKind.ReissueCanceled, sm.GetHeartbeatKind());
             Assert.False(sm.CanProduce);
@@ -135,20 +134,20 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             // Entries sent before the peer saw the cancellation are still delivered, and its last still closes the stream.
             Assert.Equal(InboundAction.AcceptData, sm.OnData(0, Ts("e", 1)).Action);
             InboundDecision last = sm.OnLast(1, Ts("e", 2));
-            Assert.Equal(ConsumedStreamSignal.CloseGracefully, last.ConsumedStream);
+            Assert.Equal(InboundAction.ConsumedStreamClosed, last.Action);
             Assert.Equal(ExchangeState.Canceling, sm.State);
 
             InboundDecision answer = sm.OnStatus(StreamStatusCode.Canceled);
-            Assert.Equal(InboundAction.NoReply, answer.Action);
-            Assert.Null(answer.ReplyStatusCode);
-            Assert.Equal(ConsumedStreamSignal.None, answer.ConsumedStream);
+            Assert.Equal(InboundAction.Ignore, answer.Action);
+            Assert.Null(answer.Reply?.StatusCode);
+            Assert.Null(sm.ConsumedStreamError);
             Assert.Equal(ExchangeState.CanceledOwn, sm.State);
             Assert.True(sm.IsCanceled);
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => sm.Completion);
 
             // Never answer a further Canceled, or the two sides would answer each other forever.
             Assert.Equal(InboundAction.Ignore, sm.OnStatus(StreamStatusCode.Canceled).Action);
-            Assert.Equal(CancelInitiation.AlreadyTerminal, sm.TryInitiateCancel());
+            Assert.False(sm.TryInitiateCancel());
         }
 
         [Fact]
@@ -160,11 +159,10 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
 
             InboundDecision decision = sm.OnStatus(StreamStatusCode.Canceled, userProperties: reason);
 
-            Assert.Equal(InboundAction.ReplyCanceled, decision.Action);
-            Assert.Equal(StreamStatusCode.Canceled, decision.ReplyStatusCode);
-            Assert.True(decision.BecameTerminal);
-            Assert.Equal(ConsumedStreamSignal.Fault, decision.ConsumedStream);
-            AkriMqttException error = Assert.IsType<AkriMqttException>(decision.Error);
+            Assert.Equal(StreamStatusCode.Canceled, decision.Reply?.StatusCode);
+            Assert.True(sm.IsTerminal);
+            Assert.NotNull(sm.ConsumedStreamError);
+            AkriMqttException error = Assert.IsType<AkriMqttException>(sm.TerminalError);
             Assert.Equal(AkriMqttErrorKind.Cancellation, error.Kind);
             Assert.True(error.IsRemote);
             Assert.Equal(ExchangeState.CanceledByPeer, sm.State);
@@ -173,8 +171,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => sm.Completion);
 
             // A re-issued cancellation whose answer was lost is answered again, and the tombstone ignores everything else.
-            Assert.Equal(InboundAction.ReplyCanceled, sm.OnStatus(StreamStatusCode.Canceled).Action);
-            Assert.Equal(InboundAction.ReplyCanceled, sm.OnStatus(StreamStatusCode.Canceled).Action);
+            Assert.Equal(StreamStatusCode.Canceled, sm.OnStatus(StreamStatusCode.Canceled).Reply?.StatusCode);
             Assert.Equal(InboundAction.Ignore, sm.OnData(1, Ts("i", 2)).Action);
             Assert.Equal(InboundAction.Ignore, sm.OnLast(2, Ts("i", 3)).Action);
             Assert.Equal(InboundAction.Ignore, sm.OnStatus(StreamStatusCode.Failed).Action);
@@ -207,15 +204,13 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
 
             InboundDecision decision = sm.OnData(1, Ts("e", 3));
 
-            Assert.Equal(InboundAction.SendBadRequest, decision.Action);
-            Assert.Equal(StreamStatusCode.BadRequest, decision.ReplyStatusCode);
-            Assert.Equal(1u, decision.ReplyReferenceIndex);
+            Assert.Equal(StreamStatusCode.BadRequest, decision.Reply?.StatusCode);
+            Assert.Equal(1u, decision.Reply?.ReferenceIndex);
             Assert.Equal(ExchangeState.Failed, sm.State);
 
             // The consumed stream already ended normally and keeps that end.
-            Assert.Equal(ConsumedStreamSignal.None, decision.ConsumedStream);
             Assert.Null(sm.ConsumedStreamError);
-            AkriMqttException error = Assert.IsType<AkriMqttException>(decision.Error);
+            AkriMqttException error = Assert.IsType<AkriMqttException>(sm.TerminalError);
             Assert.False(error.IsRemote);
             Assert.Equal(AkriMqttErrorKind.HeaderInvalid, error.Kind);
         }
@@ -227,9 +222,9 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             ExchangeStateMachine sm = Executor();
             Assert.Equal(InboundAction.AcceptData, sm.OnData(3, Ts("i", 10)).Action);
             Assert.Equal(InboundAction.AcceptData, sm.OnData(4, Ts("i", 11)).Action);
-            Assert.Equal(ConsumedStreamSignal.CloseGracefully, sm.OnLast(5, Ts("i", 12)).ConsumedStream);
+            Assert.Equal(InboundAction.ConsumedStreamClosed, sm.OnLast(5, Ts("i", 12)).Action);
 
-            Assert.Equal(InboundAction.IgnoreAndAck, sm.OnData(2, Ts("i", 5)).Action);
+            Assert.Equal(InboundAction.Ignore, sm.OnData(2, Ts("i", 5)).Action);
             Assert.Equal(InboundAction.AckDuplicate, sm.OnData(2, Ts("i", 5)).Action);
             Assert.Equal(ExchangeState.Active, sm.State);
         }
@@ -250,10 +245,9 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
 
             InboundDecision decision = sm.OnLast(0, Ts("i", 1));
 
-            Assert.Equal(InboundAction.SendBadRequest, decision.Action);
-            Assert.Equal(StreamStatusCode.BadRequest, decision.ReplyStatusCode);
+            Assert.Equal(StreamStatusCode.BadRequest, decision.Reply?.StatusCode);
             Assert.Equal(ExchangeState.Failed, sm.State);
-            Assert.Equal(ConsumedStreamSignal.Fault, decision.ConsumedStream);
+            Assert.NotNull(sm.ConsumedStreamError);
         }
 
         [Fact]
@@ -264,7 +258,6 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             InboundDecision decision = sm.OnLast(0, Ts("e", 1));
 
             Assert.Equal(InboundAction.ConsumedStreamClosed, decision.Action);
-            Assert.True(sm.ConsumedClosed);
 
             // A repeated last (post-last heartbeat) is ignored.
             Assert.Equal(InboundAction.Ignore, sm.OnLast(0, Ts("e", 2)).Action);
@@ -275,16 +268,14 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         {
             ExchangeStateMachine sm = Invoker(strict: true);
             Assert.Equal(InboundAction.AcceptData, sm.OnData(0, Ts("e", 1)).Action);
-            Assert.Equal(1u, sm.ExpectedIndex);
 
             InboundDecision decision = sm.OnData(2, Ts("e", 3));
 
-            Assert.Equal(InboundAction.SendIncomplete, decision.Action);
-            Assert.Equal(StreamStatusCode.Incomplete, decision.ReplyStatusCode);
-            Assert.Equal(2u, decision.ReplyReferenceIndex);
+            Assert.Equal(StreamStatusCode.Incomplete, decision.Reply?.StatusCode);
+            Assert.Equal(2u, decision.Reply?.ReferenceIndex);
             Assert.Equal(ExchangeState.Failed, sm.State);
-            Assert.Equal(ConsumedStreamSignal.Fault, decision.ConsumedStream);
-            StreamIncompleteException error = Assert.IsType<StreamIncompleteException>(decision.Error);
+            Assert.NotNull(sm.ConsumedStreamError);
+            StreamIncompleteException error = Assert.IsType<StreamIncompleteException>(sm.TerminalError);
             Assert.Equal(1u, error.ExpectedIndex);
             Assert.Equal(2u, error.ActualIndex);
             Assert.False(error.ProducerChanged);
@@ -299,8 +290,8 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
 
             InboundDecision decision = sm.OnData(1, Ts("e2", 2));
 
-            Assert.Equal(InboundAction.SendIncomplete, decision.Action);
-            Assert.True(Assert.IsType<StreamIncompleteException>(decision.Error).ProducerChanged);
+            Assert.Equal(StreamStatusCode.Incomplete, decision.Reply?.StatusCode);
+            Assert.True(Assert.IsType<StreamIncompleteException>(sm.TerminalError).ProducerChanged);
         }
 
         [Fact]
@@ -309,10 +300,9 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             ExchangeStateMachine sm = Executor(strict: true);
 
             Assert.Equal(InboundAction.Ignore, sm.OnAlive(0, Ts("i1", 1)).Action);
-            Assert.Equal("i1", sm.ExpectedNodeId);
 
             // A producer that restarted before sending any data is detected.
-            Assert.Equal(InboundAction.SendIncomplete, sm.OnData(0, Ts("i2", 2)).Action);
+            Assert.Equal(StreamStatusCode.Incomplete, sm.OnData(0, Ts("i2", 2)).Reply?.StatusCode);
         }
 
         [Fact]
@@ -321,11 +311,10 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             ExchangeStateMachine sm = Invoker(strict: true);
 
             Assert.Equal(InboundAction.ConsumedStreamClosed, sm.OnLast(0, Ts("e1", 1)).Action);
-            Assert.Equal("e1", sm.ExpectedNodeId);
 
             // A repeated last from the same producer is ignored; one from another producer is not.
             Assert.Equal(InboundAction.Ignore, sm.OnLast(0, Ts("e1", 2)).Action);
-            Assert.Equal(InboundAction.SendIncomplete, sm.OnLast(0, Ts("e2", 1)).Action);
+            Assert.Equal(StreamStatusCode.Incomplete, sm.OnLast(0, Ts("e2", 1)).Reply?.StatusCode);
         }
 
         [Fact]
@@ -336,9 +325,9 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
 
             InboundDecision decision = sm.OnLast(3, Ts("e", 4));
 
-            Assert.Equal(InboundAction.SendIncomplete, decision.Action);
-            Assert.Equal(3u, decision.ReplyReferenceIndex);
-            Assert.False(sm.ConsumedClosed);
+            Assert.Equal(StreamStatusCode.Incomplete, decision.Reply?.StatusCode);
+            Assert.Equal(3u, decision.Reply?.ReferenceIndex);
+            Assert.NotNull(sm.ConsumedStreamError);
         }
 
         [Fact]
@@ -355,7 +344,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
 
             // A fresh alive's count is checked: c:1:alive is right, c:0:alive later than every entry means one was lost.
             Assert.Equal(InboundAction.Ignore, sm.OnAlive(1, Ts("e", 3)).Action);
-            Assert.Equal(InboundAction.SendIncomplete, sm.OnAlive(0, Ts("e", 4)).Action);
+            Assert.Equal(StreamStatusCode.Incomplete, sm.OnAlive(0, Ts("e", 4)).Reply?.StatusCode);
         }
 
         [Fact]
@@ -364,7 +353,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             ExchangeStateMachine sm = Invoker(strict: true);
             sm.OnData(0, Ts("e1", 2));
 
-            Assert.Equal(InboundAction.SendIncomplete, sm.OnAlive(0, Ts("e2", 1)).Action);
+            Assert.Equal(StreamStatusCode.Incomplete, sm.OnAlive(0, Ts("e2", 1)).Reply?.StatusCode);
         }
 
         [Fact]
@@ -376,7 +365,6 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.Equal(InboundAction.AcceptData, sm.OnData(0, Ts("e2", 1)).Action);
             Assert.Equal(InboundAction.Ignore, sm.OnAlive(9, Ts("e3", 1)).Action);
             Assert.Equal(InboundAction.ConsumedStreamClosed, sm.OnLast(1, Ts("e2", 2)).Action);
-            Assert.Null(sm.ExpectedNodeId);
         }
 
         [Fact]
@@ -385,15 +373,14 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             // A replacement executor that does not know the response stream already closed sends Failed.
             ExchangeStateMachine sm = Invoker();
             sm.OnData(0, Ts("e1", 1));
-            Assert.Equal(ConsumedStreamSignal.CloseGracefully, sm.OnLast(1, Ts("e1", 2)).ConsumedStream);
+            Assert.Equal(InboundAction.ConsumedStreamClosed, sm.OnLast(1, Ts("e1", 2)).Action);
             Assert.Equal(ExchangeState.Active, sm.State);
 
             InboundDecision decision = sm.OnStatus(StreamStatusCode.Failed, statusMessage: "bad cp", applicationErrorCode: "BadContinuationPointInvalid", applicationErrorPayload: "{}");
 
-            Assert.Equal(InboundAction.NoReply, decision.Action);
-            Assert.True(decision.BecameTerminal);
+            Assert.Equal(InboundAction.Ignore, decision.Action);
+            Assert.True(sm.IsTerminal);
             Assert.Equal(ExchangeState.Failed, sm.State);
-            Assert.Equal(ConsumedStreamSignal.None, decision.ConsumedStream);
             Assert.Null(sm.ConsumedStreamError);
             StreamingApplicationException appError = await Assert.ThrowsAsync<StreamingApplicationException>(() => sm.Completion);
             Assert.Equal("BadContinuationPointInvalid", appError.ErrorCode);
@@ -409,8 +396,8 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
 
             InboundDecision decision = sm.OnStatus(StreamStatusCode.Failed, statusMessage: "handler threw");
 
-            Assert.Equal(ConsumedStreamSignal.Fault, decision.ConsumedStream);
-            AkriMqttException error = Assert.IsType<AkriMqttException>(decision.Error);
+            Assert.NotNull(sm.ConsumedStreamError);
+            AkriMqttException error = Assert.IsType<AkriMqttException>(sm.TerminalError);
             Assert.Equal(AkriMqttErrorKind.ExecutionException, error.Kind);
             Assert.Same(error, sm.ConsumedStreamError);
             Assert.Same(error, await Assert.ThrowsAsync<AkriMqttException>(() => sm.Completion));
@@ -436,10 +423,10 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
 
                 InboundDecision decision = sm.OnStatus(statusCode, referenceIndex: 4, statusMessage: "peer says");
 
-                Assert.Equal(InboundAction.NoReply, decision.Action);
-                Assert.Null(decision.ReplyStatusCode);
+                Assert.Equal(InboundAction.Ignore, decision.Action);
+                Assert.Null(decision.Reply?.StatusCode);
                 Assert.Equal(Enum.Parse<ExchangeState>(expectedState), sm.State);
-                AkriMqttException error = Assert.IsAssignableFrom<AkriMqttException>(decision.Error);
+                AkriMqttException error = Assert.IsAssignableFrom<AkriMqttException>(sm.TerminalError);
                 Assert.True(error.IsRemote);
                 Assert.False(error.IsShallow);
                 Assert.Equal(CorrelationId, error.CorrelationId);
@@ -450,13 +437,16 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         public void ReceivedOverflowAndIncompleteCarryReferencedIndex()
         {
             ExchangeStateMachine overflow = Invoker();
-            Assert.Equal(7u, Assert.IsType<StreamOverflowException>(overflow.OnStatus(StreamStatusCode.Overflow, 7).Error).Index);
+            overflow.OnStatus(StreamStatusCode.Overflow, 7);
+            Assert.Equal(7u, Assert.IsType<StreamOverflowException>(overflow.TerminalError).Index);
 
             ExchangeStateMachine incomplete = Invoker();
-            Assert.Equal(3u, Assert.IsType<StreamIncompleteException>(incomplete.OnStatus(StreamStatusCode.Incomplete, 3).Error).ActualIndex);
+            incomplete.OnStatus(StreamStatusCode.Incomplete, 3);
+            Assert.Equal(3u, Assert.IsType<StreamIncompleteException>(incomplete.TerminalError).ActualIndex);
 
             ExchangeStateMachine unknown = Invoker();
-            Assert.Equal("999", Assert.IsType<AkriMqttException>(unknown.OnStatus(999).Error).HeaderValue);
+            unknown.OnStatus(999);
+            Assert.Equal("999", Assert.IsType<AkriMqttException>(unknown.TerminalError).HeaderValue);
         }
 
         [Fact]
@@ -467,10 +457,9 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
 
             InboundDecision decision = sm.OnBufferOverflow(0);
 
-            Assert.Equal(InboundAction.SendOverflow, decision.Action);
-            Assert.Equal(StreamStatusCode.Overflow, decision.ReplyStatusCode);
-            Assert.Equal(ConsumedStreamSignal.Fault, decision.ConsumedStream);
-            Assert.False(Assert.IsType<StreamOverflowException>(decision.Error).IsRemote);
+            Assert.Equal(StreamStatusCode.Overflow, decision.Reply?.StatusCode);
+            Assert.NotNull(sm.ConsumedStreamError);
+            Assert.False(Assert.IsType<StreamOverflowException>(sm.TerminalError).IsRemote);
             Assert.Equal(InboundAction.Ignore, sm.OnBufferOverflow(1).Action);
         }
 
@@ -490,14 +479,14 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.Equal(ExchangeState.CanceledOwn, canceling.State);
 
             ExchangeStateMachine silent = Executor();
-            Assert.Equal(LivenessTimeoutOutcome.TimedOutSendUnresponsive, silent.OnLivenessTimeout(TimeSpan.FromSeconds(2)));
+            Assert.True(silent.OnLivenessTimeout(TimeSpan.FromSeconds(2)));
             Assert.Equal(StreamingErrors.LivenessTimeoutName, Assert.IsType<AkriMqttException>(silent.TerminalError).TimeoutName);
-            Assert.Equal(LivenessTimeoutOutcome.AlreadyTerminal, silent.OnLivenessTimeout(TimeSpan.FromSeconds(2)));
+            Assert.False(silent.OnLivenessTimeout(TimeSpan.FromSeconds(2)));
 
             // A canceling side already announced its cancellation, so it sends no Unresponsive.
             ExchangeStateMachine silentCanceling = Executor();
             silentCanceling.TryInitiateCancel();
-            Assert.Equal(LivenessTimeoutOutcome.CanceledOwn, silentCanceling.OnLivenessTimeout(TimeSpan.FromSeconds(2)));
+            Assert.False(silentCanceling.OnLivenessTimeout(TimeSpan.FromSeconds(2)));
             Assert.Equal(ExchangeState.CanceledOwn, silentCanceling.State);
         }
 
@@ -524,15 +513,15 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         public void LocalStreamFailureSendsFailedOnlyBeforeOwnLast()
         {
             ExchangeStateMachine open = Executor();
-            Assert.True(open.TryFailLocalStream(new InvalidOperationException("boom"), out bool sendOpen));
+            Assert.True(open.TryFailLocalStream(StreamingErrors.LocalStreamFailure(new InvalidOperationException("boom"), CorrelationId), out bool sendOpen));
             Assert.True(sendOpen);
             Assert.Equal(ExchangeState.Failed, open.State);
             Assert.Equal(AkriMqttErrorKind.UnknownError, Assert.IsType<AkriMqttException>(open.TerminalError).Kind);
-            Assert.False(open.TryFailLocalStream(new InvalidOperationException("again"), out _));
+            Assert.False(open.TryFailLocalStream(StreamingErrors.LocalStreamFailure(new InvalidOperationException("again"), CorrelationId), out _));
 
             ExchangeStateMachine closed = Executor();
             closed.MarkProducedLast();
-            Assert.True(closed.TryFailLocalStream(new InvalidOperationException("boom"), out bool sendClosed));
+            Assert.True(closed.TryFailLocalStream(StreamingErrors.LocalStreamFailure(new InvalidOperationException("boom"), CorrelationId), out bool sendClosed));
             Assert.False(sendClosed);
             Assert.Equal(ExchangeState.Failed, closed.State);
         }
@@ -541,15 +530,15 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         public async Task LocalStreamFailureWhileCancelingLeavesCancellationHandshakeIntact()
         {
             ExchangeStateMachine sm = Invoker();
-            Assert.Equal(CancelInitiation.Initiated, sm.TryInitiateCancel());
+            Assert.True(sm.TryInitiateCancel());
 
-            Assert.False(sm.TryFailLocalStream(new InvalidOperationException("boom"), out bool sendFailed));
+            Assert.False(sm.TryFailLocalStream(StreamingErrors.LocalStreamFailure(new InvalidOperationException("boom"), CorrelationId), out bool sendFailed));
             Assert.False(sendFailed);
             Assert.Equal(ExchangeState.Canceling, sm.State);
             Assert.Null(sm.TerminalError);
             Assert.False(sm.Completion.IsCompleted);
 
-            Assert.Equal(InboundAction.NoReply, sm.OnStatus(StreamStatusCode.Canceled).Action);
+            Assert.Equal(InboundAction.Ignore, sm.OnStatus(StreamStatusCode.Canceled).Action);
             Assert.Equal(ExchangeState.CanceledOwn, sm.State);
             Assert.True(sm.IsCanceled);
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => sm.Completion);
@@ -561,9 +550,9 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             ExchangeStateMachine sm = Invoker();
             Exception lost = StreamingErrors.SessionLost(null, CorrelationId);
 
-            Assert.True(sm.OnSessionLost(lost));
+            Assert.True(sm.TryFail(lost));
             Assert.Same(lost, sm.TerminalError);
-            Assert.False(sm.OnSessionLost(lost));
+            Assert.False(sm.TryFail(lost));
         }
 
         [Fact]
@@ -592,7 +581,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
 
             Dictionary<string, string> reason = new() { ["r"] = "v" };
             InboundDecision canceled = sm.OnPacket(ExchangeTestPackets.Status(CorrelationId, StreamStatusCode.Canceled, userProperties: reason));
-            Assert.Equal(InboundAction.ReplyCanceled, canceled.Action);
+            Assert.Equal(StreamStatusCode.Canceled, canceled.Reply?.StatusCode);
             Assert.Equal("v", sm.GetCancellationRequestUserProperties()!["r"]);
         }
 

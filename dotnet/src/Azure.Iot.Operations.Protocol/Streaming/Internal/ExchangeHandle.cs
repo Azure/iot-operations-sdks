@@ -28,16 +28,18 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         /// <summary>True on the executor (consuming requests, producing responses).</summary>
         public required bool IsExecutor { get; init; }
 
+        public bool RequireCompleteStream { get; init; }
+
         /// <summary>The topic this side produces on: the command topic for the invoker, the response topic for the executor.</summary>
         public required string ProducedTopic { get; init; }
 
-        /// <summary>The invoker's response topic; required on the invoker.</summary>
+        /// <summary>Invoker only: its response topic, which every request-direction message carries.</summary>
         public string? ResponseTopic { get; init; }
 
-        /// <summary>The <c>$partition</c> value; required on the invoker.</summary>
+        /// <summary>Invoker only: the <c>$partition</c> value.</summary>
         public string? Partition { get; init; }
 
-        /// <summary>The <c>__srcId</c> value; invoker only.</summary>
+        /// <summary>Invoker only: the <c>__srcId</c> value.</summary>
         public string? SourceId { get; init; }
 
         public required TimeSpan ExchangeTimeout { get; init; }
@@ -51,121 +53,109 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         /// <summary>True when the handler acknowledges each consumed entry itself (executor only).</summary>
         public bool ManualAcknowledgement { get; init; }
 
-        public required StreamingClock Clock { get; init; }
+        public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
     }
 
     /// <summary>
-    /// One side of one streaming exchange: the concrete <see cref="IExchangeHandle"/>, which also owns the consumed stream's buffer,
-    /// the produced stream's pump, and (on the invoker) the response stream metadata. It applies the decisions of the exchange's
-    /// <see cref="ExchangeStateMachine"/> to them.
+    /// One side of one streaming exchange: the concrete <see cref="IExchangeHandle"/>. It owns the exchange's state machine and
+    /// timers, the consumed stream's buffer, and the produced stream, which it hands to the MQTT client one message at a time.
+    /// Once the exchange is terminal, only its tombstone is left, kept for twice the exchange timeout and then evicted.
     /// </summary>
-    /// <typeparam name="TProduced">The payload type of the produced stream.</typeparam>
-    /// <typeparam name="TConsumedPayload">The payload type of the consumed stream.</typeparam>
-    /// <typeparam name="TConsumed">The entry type of the consumed stream, as surfaced to the application.</typeparam>
-    internal sealed class ExchangeHandle<TProduced, TConsumedPayload, TConsumed> : IExchangeHandle, IAsyncDisposable
+    internal sealed class ExchangeHandle<TProduced, TConsumedPayload, TConsumed> : IExchangeHandle, IDisposable
         where TProduced : class
         where TConsumedPayload : class
         where TConsumed : class
     {
-        private static readonly Func<CancellationToken, Task> s_noAcknowledgement = _ => Task.CompletedTask;
+        // TimeProvider timers reject due times above about 49.7 days, so longer durations are clamped to it.
+        private static readonly TimeSpan MaxTimerDueTime = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
 
         private readonly ExchangeHandleOptions _options;
         private readonly Func<TConsumedPayload, StreamMessageMetadata, Func<CancellationToken, Task>, TConsumed> _entryFactory;
-        private readonly TaskCompletionSource _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private readonly TaskCompletionSource _onTerminatedCompleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private readonly TaskCompletionSource<ResponseStreamMetadata>? _responseMetadata;
-        private readonly CancellationTokenSource _abortCts = new();
-        private readonly CancellationTokenSource _deadlineCts = new();
-        private readonly ITimer _deadlineTimer;
+        private readonly Action<ExchangeHandle<TProduced, TConsumedPayload, TConsumed>> _onEvicted;
+        private readonly DateTimeOffset _deadline;
+        private readonly uint? _livenessSeconds;
         private readonly Channel<TConsumed> _buffer;
+        private readonly ManualAckTracker? _ackTracker;
+        private readonly TaskCompletionSource<ResponseStreamMetadata>? _responseMetadata;
+        private readonly TaskCompletionSource<bool> _firstEntryAccepted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // None of these has a timer or linked tokens, so none needs disposing.
+        private readonly CancellationTokenSource _abortCts = new();
+        private readonly CancellationTokenSource _produceCts = new();
+        private readonly CancellationTokenSource _deadlineCts = new();
+
+        // Hands messages to the MQTT client one at a time, in the order they are decided (ADR 25 "Publishing order").
+        private readonly SemaphoreSlim _gate = new(1, 1);
         private readonly object _lock = new();
 
-        // Serializes canceling the abort and deadline sources with disposing them, so neither is canceled once disposed.
-        private readonly object _ctsLock = new();
-        private bool _ctsDisposed;
+        private ITimer? _deadlineTimer;
+        private StreamRoute _route;
+        private ITimer? _livenessTimer;
+        private ITimer? _heartbeatTimer;
+        private ITimer? _evictionTimer;
+        private Task<bool> _lastPublish = Task.FromResult(true);
+        private uint _sentDataCount;
+        private HybridLogicalClock? _lastTimestamp;
+        private DateTimeOffset _lastSentAt;
+        private DateTimeOffset _lastReceivedAt;
+        private bool _progressReported;
+        private LivenessMode _livenessMode;
         private CancellationTokenRegistration _callerRegistration;
-        private ITimer? _retireTimer;
-        private Action? _onRetired;
-        private bool _retired;
+        private bool _disposed;
 
         public ExchangeHandle(
-            ExchangeEntry entry,
+            Guid correlationId,
             ExchangeHandleOptions options,
-            Func<TConsumedPayload, StreamMessageMetadata, Func<CancellationToken, Task>, TConsumed> entryFactory)
+            Func<TConsumedPayload, StreamMessageMetadata, Func<CancellationToken, Task>, TConsumed> entryFactory,
+            Action<ExchangeHandle<TProduced, TConsumedPayload, TConsumed>> onEvicted)
         {
-            ArgumentNullException.ThrowIfNull(entry);
-            ArgumentNullException.ThrowIfNull(options);
-            ArgumentNullException.ThrowIfNull(entryFactory);
-
-            Entry = entry;
             _options = options;
             _entryFactory = entryFactory;
+            _onEvicted = onEvicted;
+            StateMachine = new ExchangeStateMachine(options.IsExecutor, options.RequireCompleteStream, correlationId, options.CommandName, options.LivenessInterval);
+            _route = new StreamRoute(options.ProducedTopic, correlationId, options.IsExecutor ? null : options.ResponseTopic, options.Partition, options.SourceId);
             _buffer = Channel.CreateBounded<TConsumed>(options.StreamBufferLimit);
-            AckTracker = options.IsExecutor && options.ManualAcknowledgement ? new ManualAckTracker() : null;
-            ExchangeDeadline = StreamingClock.AddClamped(options.Clock.UtcNow, options.ExchangeTimeout);
-
-            // A StreamingClock timer rather than CancellationTokenSource(TimeSpan), which rejects timeouts above about 49.7 days.
-            _deadlineTimer = options.Clock.CreateOneShotTimer(options.ExchangeTimeout, () => CancelSource(_deadlineCts));
-            CancellationToken = _abortCts.Token;
-
+            _ackTracker = options.IsExecutor && options.ManualAcknowledgement ? new ManualAckTracker() : null;
+            _livenessMode = options.IsExecutor ? options.LivenessMode : LivenessMode.Automatic;
             if (!options.IsExecutor)
             {
                 _responseMetadata = new TaskCompletionSource<ResponseStreamMetadata>(TaskCreationOptions.RunContinuationsAsynchronously);
                 MarkObservedOnFault(_responseMetadata.Task);
             }
 
-            MarkObservedOnFault(_completion.Task);
+            MarkObservedOnFault(StateMachine.Completion);
+            StateMachine.RegisterTerminatedCallback(_ => OnTerminated());
 
-            Pump = new OutboundStreamPump<TProduced>(new OutboundStreamPumpOptions
+            _lastSentAt = _lastReceivedAt = options.TimeProvider.GetUtcNow();
+            _deadline = _lastSentAt + options.ExchangeTimeout;
+            _deadlineTimer = CreateTimer(options.ExchangeTimeout, OnDeadline);
+            if (options.LivenessInterval is TimeSpan interval)
             {
-                MqttClient = options.MqttClient,
-                ApplicationContext = options.ApplicationContext,
-                Serializer = options.Serializer,
-                Topic = options.ProducedTopic,
-                CorrelationId = entry.CorrelationId,
-                IsRequestDirection = !options.IsExecutor,
-                ExchangeDeadline = ExchangeDeadline,
-                ExchangeDeadlineToken = _deadlineCts.Token,
-                ResponseTopic = options.ResponseTopic,
-                Partition = options.Partition,
-                SourceId = options.SourceId,
-                LivenessInterval = options.LivenessInterval,
-                LivenessMode = options.IsExecutor ? options.LivenessMode : LivenessMode.Automatic,
-                CommandName = options.CommandName,
-                TimeProvider = options.Clock.TimeProvider,
-                OnFailed = OnPumpFailed,
-                OnNoPeerAfterCancel = () => StateMachine.OnNoMatchingSubscribers(),
-                OnHandedOver = OnHandedOver,
-            });
-
-            entry.StateMachine.RegisterTerminatedCallback(_ => OnTerminated());
+                _livenessSeconds = (uint)Math.Ceiling(interval.TotalSeconds);
+                _livenessTimer = CreateTimer(interval * 3, OnLivenessTimer);
+                _heartbeatTimer = CreateTimer(interval, OnHeartbeatTimer);
+            }
         }
 
-        public ExchangeEntry Entry { get; }
+        public ExchangeStateMachine StateMachine { get; }
 
-        public ExchangeStateMachine StateMachine => Entry.StateMachine;
-
-        public Guid CorrelationId => Entry.CorrelationId;
-
-        public OutboundStreamPump<TProduced> Pump { get; }
-
-        /// <summary>The consumed stream: the buffered entries, then its normal end or the exchange's error.</summary>
-        public IAsyncEnumerable<TConsumed> Entries => _buffer.Reader.ReadAllAsync();
-
-        public ManualAckTracker? AckTracker { get; }
-
-        public DateTimeOffset ExchangeDeadline { get; }
+        public Guid CorrelationId => StateMachine.CorrelationId;
 
         /// <summary>The topic the consumed stream arrives on: the invoker's response topic, or null on the executor.</summary>
         public string? ConsumedTopic => _options.IsExecutor ? null : _options.ResponseTopic;
 
+        /// <summary>The consumed stream: the buffered entries, then its normal end or the exchange's error.</summary>
+        public IAsyncEnumerable<TConsumed> Entries => _buffer.Reader.ReadAllAsync();
+
         /// <summary>The invoker's response stream metadata.</summary>
-        public Task<ResponseStreamMetadata> ResponseMetadata =>
-            _responseMetadata?.Task ?? throw new InvalidOperationException("Only the invoker has response stream metadata.");
+        public Task<ResponseStreamMetadata> ResponseMetadata => _responseMetadata!.Task;
 
-        public Task Completion => _completion.Task;
+        /// <summary>True once the broker accepted the first data entry; false if production ended before that.</summary>
+        public Task<bool> FirstEntryAccepted => _firstEntryAccepted.Task;
 
-        public CancellationToken CancellationToken { get; }
+        public Task Completion => StateMachine.Completion;
+
+        public CancellationToken CancellationToken => _abortCts.Token;
 
         public bool IsCanceled => StateMachine.IsCanceled;
 
@@ -173,7 +163,14 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
 
         public LivenessMode LivenessMode
         {
-            get => _options.IsExecutor ? Pump.LivenessMode : LivenessMode.Automatic;
+            get
+            {
+                lock (_lock)
+                {
+                    return _livenessMode;
+                }
+            }
+
             set
             {
                 if (!_options.IsExecutor)
@@ -181,7 +178,10 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
                     throw new InvalidOperationException("The invoker always uses automatic liveness; only an executor can choose the liveness mode of its response stream.");
                 }
 
-                Pump.LivenessMode = value;
+                lock (_lock)
+                {
+                    _livenessMode = value;
+                }
             }
         }
 
@@ -189,9 +189,22 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
 
         public void ReportProgress()
         {
-            if (_options.IsExecutor && Pump.LivenessMode == LivenessMode.ReportedProgress)
+            bool due;
+            lock (_lock)
             {
-                Pump.ReportProgress();
+                if (_livenessMode != LivenessMode.ReportedProgress || _options.LivenessInterval is not TimeSpan interval)
+                {
+                    return;
+                }
+
+                _progressReported = true;
+                due = _options.TimeProvider.GetUtcNow() - _lastSentAt >= interval;
+            }
+
+            // Progress reported after the interval has already passed goes out at once rather than at the next interval.
+            if (due && StateMachine.CanProduce)
+            {
+                StreamingProtocol.Observe(SendControlAsync(StreamControlWord.Alive));
             }
         }
 
@@ -199,32 +212,21 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         {
             StreamHeaderCodec.ValidateUserProperties(userProperties, _options.CommandName);
 
-            if (StateMachine.TryInitiateCancel(userProperties) == CancelInitiation.Initiated)
+            if (StateMachine.TryInitiateCancel(userProperties))
             {
-                StreamingProtocol.Observe(Pump.SendCanceledAsync(StateMachine.OutgoingCancellationUserProperties));
+                Cancel(_produceCts);
+                StreamingProtocol.Observe(SendStatusAsync(new OutboundStatus(StreamStatusCode.Canceled, UserProperties: StateMachine.OutgoingCancellationUserProperties)));
             }
 
             try
             {
-                await _completion.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                await Completion.WaitAsync(cancellationToken).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (_completion.Task.IsCanceled)
+            catch (OperationCanceledException) when (Completion.IsCanceled)
             {
                 // The exchange ended by cancellation, which is what was asked for.
             }
         }
-
-        /// <summary>
-        /// Starts producing the invoker's request stream.
-        /// </summary>
-        public Task StartProducing(IAsyncEnumerable<StreamingExtendedRequest<TProduced>> requests) =>
-            SetRunTask(Pump.RunAsync(requests));
-
-        /// <summary>
-        /// Starts producing the executor's response stream.
-        /// </summary>
-        public Task StartProducing(IAsyncEnumerable<StreamingExtendedResponse<TProduced>> responses) =>
-            SetRunTask(Pump.RunAsync(responses));
 
         /// <summary>
         /// Makes a best-effort cancellation of the exchange when <paramref name="cancellationToken"/> is signaled.
@@ -264,127 +266,160 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         }
 
         /// <summary>
-        /// Registers what to do once the exchange's tombstone retention has passed and this handle is released.
+        /// Produces this side's stream: takes each entry from the application's stream only after the broker accepted the previous
+        /// one, then ends the stream with <c>last</c> when the application's stream completes, or with <c>Failed</c> when it throws.
         /// </summary>
-        public void OnRetired(Action onRetired)
+        public async Task ProduceAsync<TEntry>(IAsyncEnumerable<TEntry> entries, Func<TEntry, (TProduced Payload, StreamMessageMetadata Metadata, TimeSpan? MessageExpiry)> select)
         {
-            lock (_lock)
+            CancellationToken produceToken = _produceCts.Token;
+            IAsyncEnumerator<TEntry>? enumerator = null;
+            try
             {
-                _onRetired = onRetired;
+                enumerator = entries.GetAsyncEnumerator(produceToken);
+                while (true)
+                {
+                    bool hasNext;
+                    try
+                    {
+                        hasNext = await enumerator.MoveNextAsync().ConfigureAwait(false);
+                    }
+                    catch (Exception) when (produceToken.IsCancellationRequested)
+                    {
+                        // Production was already stopped: whatever the application's stream raised while abandoning its work changes nothing.
+                        return;
+                    }
+
+                    if (!hasNext)
+                    {
+                        if (!_options.IsExecutor && _sentDataCount == 0)
+                        {
+                            // c:0:last would be a protocol violation on the request direction, so an empty request stream fails locally.
+                            StateMachine.TryFail(AkriMqttException.GetArgumentInvalidException(_options.CommandName, "requests", null, "The request stream must contain at least one entry."));
+                        }
+                        else
+                        {
+                            await SendControlAsync(StreamControlWord.Last, closesStream: true).ConfigureAwait(false);
+                        }
+
+                        return;
+                    }
+
+                    (TProduced payload, StreamMessageMetadata metadata, TimeSpan? messageExpiry) = select(enumerator.Current);
+                    if (!await SendDataAsync(payload, metadata ?? new StreamMessageMetadata(), messageExpiry).WaitAsync(produceToken).ConfigureAwait(false))
+                    {
+                        return;
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (produceToken.IsCancellationRequested)
+            {
+            }
+            catch (Exception ex)
+            {
+                FailProducing(StreamingErrors.LocalStreamFailure(ex, CorrelationId, _options.CommandName));
+            }
+            finally
+            {
+                _firstEntryAccepted.TrySetResult(false);
+                if (enumerator != null)
+                {
+                    try
+                    {
+                        await enumerator.DisposeAsync().ConfigureAwait(false);
+                    }
+                    catch (Exception)
+                    {
+                        // Production already ended; a failure while abandoning the application's stream changes nothing.
+                    }
+                }
             }
         }
 
         /// <summary>
-        /// Applies the state machine's decision about a received, wire-valid message for this exchange.
+        /// Ends the exchange because this side's own stream failed, with a best-effort <c>Failed</c> unless its <c>last</c> already
+        /// went out. A canceling side has already stopped producing, so its cancellation handshake ends the exchange instead.
         /// </summary>
-        public void HandleInbound(StreamIncomingPacket packet, InboundDecision decision, MqttApplicationMessageReceivedEventArgs args)
+        public void FailProducing(AkriMqttException error)
         {
+            if (StateMachine.TryFailLocalStream(error, out bool sendFailed) && sendFailed)
+            {
+                StreamingApplicationException? applicationError = error as StreamingApplicationException;
+                StreamingProtocol.Observe(SendStatusAsync(new OutboundStatus(
+                    StreamStatusCode.Failed,
+                    StatusMessage: error.Message,
+                    ApplicationErrorCode: applicationError?.ErrorCode,
+                    ApplicationErrorPayload: applicationError?.ErrorPayload)));
+            }
+        }
+
+        /// <summary>
+        /// Applies a received, wire-valid message for this exchange.
+        /// </summary>
+        public void Receive(StreamIncomingPacket packet, MqttApplicationMessageReceivedEventArgs args)
+        {
+            MarkReceived();
+
+            // Every request-direction message carries the response topic, so the executor replies where the latest one says.
+            if (_options.IsExecutor && packet.ResponseTopic != null)
+            {
+                _route = _route with { Topic = packet.ResponseTopic };
+            }
+
+            InboundDecision decision = StateMachine.OnPacket(packet);
             switch (decision.Action)
             {
                 case InboundAction.AcceptData:
                     AcceptData(packet, args);
                     break;
                 case InboundAction.AckDuplicate:
-                    AckTracker?.HandleDuplicateRedelivery(AckKey(packet), args);
+                    _ackTracker?.HandleDuplicateRedelivery(AckKey(packet), args);
                     break;
                 case InboundAction.ConsumedStreamClosed:
                     _buffer.Writer.TryComplete();
                     _responseMetadata?.TrySetResult(new ResponseStreamMetadata());
                     break;
-                case InboundAction.SendBadRequest:
-                case InboundAction.SendIncomplete:
-                case InboundAction.SendOverflow:
-                case InboundAction.ReplyCanceled:
-                    SendReply(decision);
-                    break;
             }
+
+            Reply(decision);
         }
 
         /// <summary>
-        /// Ends the exchange because a correlation-matched message broke the wire contract, answering with the error status.
+        /// Ends the exchange because a message for it broke the wire contract, answering with the error status.
         /// </summary>
-        public void HandleViolation(StreamProtocolViolation violation)
+        public void ReceiveViolation(StreamProtocolViolation violation)
         {
-            ArgumentNullException.ThrowIfNull(violation);
-
-            if (StateMachine.IsTerminal)
-            {
-                return;
-            }
-
-            Entry.Timers.NotifyPeerMessageReceived();
-            AkriMqttException error = StreamingProtocol.ViolationToError(violation, CorrelationId, _options.CommandName);
-            InboundDecision decision = StateMachine.RejectBeforeHandler(violation.StatusCode, violation.ReferenceIndex, error);
-            if (decision.ReplyStatusCode != null)
-            {
-                StreamingProtocol.Observe(Pump.SendStatusAsync(OutboundStatus.For(violation)));
-            }
+            MarkReceived();
+            Reject(OutboundStatus.For(violation), StreamingProtocol.ViolationToError(violation, CorrelationId, _options.CommandName));
         }
 
         /// <summary>
-        /// Buffers a data entry that began the executor's exchange, before its handler is invoked.
+        /// Ends the exchange with <paramref name="error"/> because of a received message, answering with <paramref name="reply"/>.
         /// </summary>
-        public void AcceptFirstEntry(StreamIncomingPacket packet, TConsumedPayload payload, MqttApplicationMessageReceivedEventArgs args) =>
-            Enqueue(packet, payload, args);
+        public void Reject(OutboundStatus reply, Exception error) => Reply(StateMachine.Reject(reply, error));
 
         /// <summary>
-        /// The liveness interval passed without anything sent: send the heartbeat due, if any.
+        /// Ends the exchange if it is still running, and releases its timers.
         /// </summary>
-        public void OnHeartbeatDue() => StreamingProtocol.Observe(Pump.SendHeartbeatIfDueAsync());
-
-        /// <summary>
-        /// The peer was silent for 3x the liveness interval and the exchange timed out: announce it with <c>Unresponsive</c>.
-        /// </summary>
-        public void OnUnresponsiveDue()
+        public void Dispose()
         {
-            TimeSpan silence = StreamingClock.Scale(StateMachine.LivenessInterval ?? TimeSpan.Zero, 3);
-            StreamingProtocol.Observe(Pump.SendStatusAsync(new OutboundStatus(
-                StreamStatusCode.Unresponsive,
-                0,
-                $"Nothing was heard from the peer for {silence.TotalSeconds} s (3x the liveness interval).")));
-        }
-
-        /// <summary>
-        /// Releases the produced stream's pump and timers; the exchange's state is ended first if it is still running.
-        /// </summary>
-        public async ValueTask RetireAsync()
-        {
-            Action? onRetired;
             lock (_lock)
             {
-                if (_retired)
+                if (_disposed)
                 {
                     return;
                 }
 
-                _retired = true;
-                onRetired = _onRetired;
-                _retireTimer?.Dispose();
-                _retireTimer = null;
+                _disposed = true;
             }
 
-            if (!StateMachine.IsTerminal)
+            StateMachine.TryFail(StreamingErrors.LocalStreamFailure(new ObjectDisposedException(GetType().Name), CorrelationId, _options.CommandName));
+            lock (_lock)
             {
-                StateMachine.TryFail(StreamingErrors.LocalStreamFailure(new ObjectDisposedException(GetType().Name), CorrelationId, _options.CommandName));
+                _deadlineTimer?.Dispose();
+                _deadlineTimer = null;
+                _evictionTimer?.Dispose();
+                _evictionTimer = null;
             }
-
-            _callerRegistration.Unregister();
-
-            // Production itself is not awaited: an application stream that ignores its cancellation must not hold up disposal.
-            await Pump.DisposeAsync().ConfigureAwait(false);
-
-            // The state machine is terminal before its terminated callbacks run, so OnTerminated may still be using the sources.
-            await _onTerminatedCompleted.Task.ConfigureAwait(false);
-
-            DisposeSources();
-            onRetired?.Invoke();
-        }
-
-        private static Task SetRunTask(Task run)
-        {
-            // Every production failure also ends the exchange through OnPumpFailed, so the task itself is only observed here.
-            MarkObservedOnFault(run);
-            return run;
         }
 
         private void AcceptData(StreamIncomingPacket packet, MqttApplicationMessageReceivedEventArgs args)
@@ -396,24 +431,10 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             }
             catch (Exception ex)
             {
-                StreamProtocolViolation violation = StreamingProtocol.ClassifyDeserializationFailure(ex, packet);
-                InboundDecision decision = StateMachine.RejectBeforeHandler(
-                    violation.StatusCode,
-                    violation.ReferenceIndex,
-                    StreamingProtocol.ViolationToError(violation, CorrelationId, _options.CommandName));
-                if (decision.ReplyStatusCode != null)
-                {
-                    StreamingProtocol.Observe(Pump.SendStatusAsync(OutboundStatus.For(violation)));
-                }
-
+                ReceiveViolation(StreamingProtocol.ClassifyDeserializationFailure(ex, packet));
                 return;
             }
 
-            Enqueue(packet, payload, args);
-        }
-
-        private void Enqueue(StreamIncomingPacket packet, TConsumedPayload payload, MqttApplicationMessageReceivedEventArgs args)
-        {
             StreamMessageMetadata metadata = new()
             {
                 Index = packet.Header.Index,
@@ -421,7 +442,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
                 UserData = new Dictionary<string, string>(packet.ApplicationUserProperties),
             };
 
-            Func<CancellationToken, Task> acknowledge = AckTracker != null ? AckTracker.TrackIncomingData(AckKey(packet), args) : s_noAcknowledgement;
+            Func<CancellationToken, Task> acknowledge = _ackTracker != null ? _ackTracker.TrackIncomingData(AckKey(packet), args) : static _ => Task.CompletedTask;
 
             _responseMetadata?.TrySetResult(new ResponseStreamMetadata
             {
@@ -432,180 +453,338 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             if (!_buffer.Writer.TryWrite(_entryFactory(payload, metadata, acknowledge)))
             {
                 // An entry held for manual acknowledgement is released when the exchange ends, which the overflow does.
-                SendReply(StateMachine.OnBufferOverflow(packet.Header.Index));
+                Reply(StateMachine.OnBufferOverflow(packet.Header.Index));
             }
         }
 
-        private void SendReply(InboundDecision decision)
+        private void Reply(InboundDecision decision)
         {
-            if (decision.ReplyStatusCode is not uint statusCode)
+            if (decision.Reply is OutboundStatus status)
             {
-                return;
-            }
-
-            Task<OutboundPublishOutcome> send = statusCode == StreamStatusCode.Canceled
-                ? Pump.SendCanceledAsync()
-                : Pump.SendStatusAsync(new OutboundStatus(statusCode, decision.ReplyReferenceIndex, decision.ReplyStatusMessage));
-            StreamingProtocol.Observe(send);
-        }
-
-        private void OnPumpFailed(AkriMqttException error)
-        {
-            if (error is NoAvailableStreamingExecutorException or NoAvailableStreamingInvokerException)
-            {
-                StateMachine.OnNoMatchingSubscribers();
-                return;
-            }
-
-            // A canceling side has already stopped producing; its cancellation handshake ends the exchange.
-            if (StateMachine.State == ExchangeState.Canceling)
-            {
-                return;
-            }
-
-            StateMachine.TryFail(error);
-        }
-
-        private void OnHandedOver(bool isLast)
-        {
-            Entry.Timers.NotifyMessageSent();
-            if (isLast)
-            {
-                StateMachine.MarkProducedLast();
+                StreamingProtocol.Observe(SendStatusAsync(status));
             }
         }
 
-        ValueTask IAsyncDisposable.DisposeAsync() => RetireAsync();
-
-        private void OnTerminated()
+        private async Task<bool> SendDataAsync(TProduced payload, StreamMessageMetadata metadata, TimeSpan? messageExpiry)
         {
-            try
-            {
-                ExchangeState state = StateMachine.State;
-                Exception? terminalError = StateMachine.TerminalError;
-                try
+            SerializedPayloadContext serialized = _options.Serializer.ToBytes(payload);
+
+            // Producer pacing: a data entry waits until the broker has accepted the message before it.
+            await _lastPublish.ConfigureAwait(false);
+
+            uint index = _sentDataCount;
+            bool accepted = await HandOverAsync(
+                remainingSeconds =>
                 {
-                    ReleaseStreams(state, terminalError, StateMachine.ConsumedStreamError);
-                }
-                finally
-                {
-                    try
+                    if (!StateMachine.CanProduce)
                     {
-                        if (AckTracker != null)
-                        {
-                            StreamingProtocol.Observe(AckTracker.AcknowledgeAllRemainingAsync());
-                        }
+                        return null;
+                    }
 
+                    if (index == uint.MaxValue)
+                    {
+                        throw new InvalidOperationException($"The stream cannot carry more than {uint.MaxValue} entries.");
+                    }
+
+                    HybridLogicalClock timestamp = NextTimestamp();
+                    MqttApplicationMessage message = StreamHeaderCodec.CreateDataMessage(
+                        _route,
+                        StreamHeader.ForData(index, RequestTimeout(remainingSeconds), RequestLiveness),
+                        StreamHeaderCodec.ComputeDataMessageExpirySeconds(messageExpiry, remainingSeconds),
+                        timestamp,
+                        serialized,
+                        metadata.UserData);
+                    _sentDataCount++;
+                    metadata.SetIndex(index);
+                    metadata.SetTimestamp(timestamp);
+                    lock (_lock)
+                    {
+                        _progressReported = false;
+                    }
+
+                    return message;
+                },
+                $"stream entry {index}").ConfigureAwait(false);
+
+            if (accepted)
+            {
+                _firstEntryAccepted.TrySetResult(true);
+            }
+
+            return accepted;
+        }
+
+        private Task<bool> SendControlAsync(StreamControlWord word, bool closesStream = false) =>
+            HandOverAsync(
+                remainingSeconds =>
+                {
+                    // This side's own last is decided under the gate, so neither an entry nor a last can follow its cancellation.
+                    if (closesStream && !StateMachine.MarkProducedLast())
+                    {
+                        return null;
+                    }
+
+                    bool isAlive = word == StreamControlWord.Alive;
+                    if (isAlive)
+                    {
                         lock (_lock)
                         {
-                            _callerRegistration.Unregister();
-                            if (!_retired)
-                            {
-                                _retireTimer = _options.Clock.CreateOneShotTimer(Entry.TombstoneRetention, () => StreamingProtocol.Observe(RetireAsync().AsTask()));
-                            }
+                            _progressReported = false;
                         }
                     }
-                    finally
-                    {
-                        ResolveCompletion(state, terminalError);
-                    }
+
+                    return StreamHeaderCodec.CreateControlMessage(
+                        _route,
+                        StreamHeader.ForControl(_sentDataCount, word, RequestTimeout(remainingSeconds), RequestLiveness),
+                        isAlive ? _livenessSeconds ?? remainingSeconds : remainingSeconds,
+                        NextTimestamp());
+                },
+                word == StreamControlWord.Alive ? "'alive' control message" : "'last' control message");
+
+        private Task<bool> SendStatusAsync(OutboundStatus status) =>
+            HandOverAsync(
+                remainingSeconds => StreamHeaderCodec.CreateStatusMessage(
+                    _route,
+                    StreamHeader.ForStatus(status.ReferenceIndex, RequestTimeout(remainingSeconds), RequestLiveness),
+                    remainingSeconds,
+                    status),
+                $"status message ({status.StatusCode})");
+
+        // Hands one message to the MQTT client under the gate, so messages go out in the order they are decided and c:N counts
+        // exactly the data entries handed over before it. Nothing is sent once the exchange timeout has passed, or when build
+        // decides against it. Returns whether the broker accepted the message.
+        private async Task<bool> HandOverAsync(Func<uint, MqttApplicationMessage?> build, string what)
+        {
+            Task<bool> accepted;
+            await _gate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                if (!StreamHeaderCodec.TryComputeRemainingTimeoutSeconds(_deadline - _options.TimeProvider.GetUtcNow(), out uint remainingSeconds)
+                    || build(remainingSeconds) is not MqttApplicationMessage message)
+                {
+                    return false;
+                }
+
+                Task<MqttClientPublishResult> publish;
+                try
+                {
+                    publish = _options.MqttClient.PublishAsync(message, _deadlineCts.Token);
+                }
+                catch (Exception ex)
+                {
+                    publish = Task.FromException<MqttClientPublishResult>(ex);
+                }
+
+                accepted = ObservePublishAsync(publish, what);
+                _lastPublish = accepted;
+                lock (_lock)
+                {
+                    _lastSentAt = _options.TimeProvider.GetUtcNow();
                 }
             }
             finally
             {
-                _onTerminatedCompleted.TrySetResult();
+                _gate.Release();
+            }
+
+            return await accepted.ConfigureAwait(false);
+        }
+
+        // Maps the broker's answer to a message onto the exchange. IsSuccess is also true for `no matching subscribers`, which
+        // means the peer is gone; a failure reason code ends the exchange.
+        private async Task<bool> ObservePublishAsync(Task<MqttClientPublishResult> publish, string what)
+        {
+            MqttClientPublishResult result;
+            try
+            {
+                result = await publish.WaitAsync(_deadlineCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (_deadlineCts.IsCancellationRequested)
+            {
+                return false;
+            }
+            catch (Exception ex)
+            {
+                FailProducing(StreamingErrors.LocalStreamFailure(ex, CorrelationId, _options.CommandName));
+                return false;
+            }
+
+            if (result.ReasonCode == MqttClientPublishReasonCode.NoMatchingSubscribers)
+            {
+                StateMachine.OnNoMatchingSubscribers();
+                return false;
+            }
+
+            if (!result.IsSuccess)
+            {
+                FailProducing(StreamingErrors.BrokerRejected(result.ReasonCode, what, CorrelationId, _options.CommandName));
+                return false;
+            }
+
+            return true;
+        }
+
+        // The HLC timestamp of a data entry, alive or last: the wall clock in whole milliseconds, but always later than this
+        // stream's previous one, so a consumer never takes a new message for a redelivery even if the wall clock steps back.
+        private HybridLogicalClock NextTimestamp()
+        {
+            DateTime now = DateTime.UtcNow;
+            now = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMillisecond));
+            string nodeId = _options.ApplicationContext.ApplicationHlc.NodeId;
+            _lastTimestamp = _lastTimestamp == null || now > _lastTimestamp.Timestamp
+                ? new HybridLogicalClock(now, 0, nodeId)
+                : new HybridLogicalClock(_lastTimestamp.Timestamp, _lastTimestamp.Counter + 1, nodeId);
+            return _lastTimestamp;
+        }
+
+        // Only request-direction messages carry the remaining exchange timeout and the liveness interval.
+        private uint? RequestTimeout(uint remainingSeconds) => _options.IsExecutor ? null : remainingSeconds;
+
+        private uint? RequestLiveness => _options.IsExecutor ? null : _livenessSeconds;
+
+        private void MarkReceived()
+        {
+            lock (_lock)
+            {
+                _lastReceivedAt = _options.TimeProvider.GetUtcNow();
             }
         }
 
-        private void ReleaseStreams(ExchangeState state, Exception? terminalError, Exception? consumedError)
+        private void OnDeadline()
         {
-            // Production stops before the abort token fires, so an application stream that ends on that token is not taken for a
-            // failure. Both happen before the consumed stream ends: an application stream that iterates the consumed stream would
-            // otherwise wake up, throw, and have the pump report it as a failure of a stream that was already stopped.
-            Pump.StopProducing();
+            // The state machine ends first, so whoever wakes up on the deadline token sees why.
+            StateMachine.OnExchangeTimeout(_options.ExchangeTimeout);
+            Cancel(_deadlineCts);
+        }
 
-            if (state != ExchangeState.Completed)
+        // Fires 3x the liveness interval after the last message from the peer. A message only records when it arrived; the timer
+        // checks that when it fires, and waits for the rest of the interval if one arrived since.
+        private void OnLivenessTimer()
+        {
+            TimeSpan interval = _options.LivenessInterval!.Value;
+            lock (_lock)
             {
-                CancelSource(_abortCts);
+                TimeSpan remaining = _lastReceivedAt + (interval * 3) - _options.TimeProvider.GetUtcNow();
+                if (_livenessTimer == null || remaining > TimeSpan.Zero)
+                {
+                    _livenessTimer?.Change(Clamp(remaining), Timeout.InfiniteTimeSpan);
+                    return;
+                }
             }
 
-            if (consumedError == null)
+            if (StateMachine.OnLivenessTimeout(interval))
             {
-                _buffer.Writer.TryComplete();
+                StreamingProtocol.Observe(SendStatusAsync(new OutboundStatus(
+                    StreamStatusCode.Unresponsive,
+                    StatusMessage: $"Nothing was heard from the peer for {(interval * 3).TotalSeconds} s (3x the liveness interval).")));
             }
-            else
+        }
+
+        // Fires once this side has sent nothing for the liveness interval, the same way: sending only records the time.
+        private void OnHeartbeatTimer()
+        {
+            TimeSpan interval = _options.LivenessInterval!.Value;
+            bool hasProgress;
+            lock (_lock)
+            {
+                if (_heartbeatTimer == null)
+                {
+                    return;
+                }
+
+                TimeSpan idle = _options.TimeProvider.GetUtcNow() - _lastSentAt;
+                _heartbeatTimer.Change(Clamp(idle < interval ? interval - idle : interval), Timeout.InfiniteTimeSpan);
+                if (idle < interval)
+                {
+                    return;
+                }
+
+                hasProgress = _livenessMode == LivenessMode.Automatic || _progressReported;
+            }
+
+            Task heartbeat = StateMachine.GetHeartbeatKind() switch
+            {
+                HeartbeatKind.Alive when hasProgress => SendControlAsync(StreamControlWord.Alive),
+                HeartbeatKind.RepeatLast => SendControlAsync(StreamControlWord.Last),
+                HeartbeatKind.ReissueCanceled => SendStatusAsync(new OutboundStatus(StreamStatusCode.Canceled, UserProperties: StateMachine.OutgoingCancellationUserProperties)),
+                _ => Task.CompletedTask,
+            };
+            StreamingProtocol.Observe(heartbeat);
+        }
+
+        private void OnTerminated()
+        {
+            // Production stops before the abort token fires and before the consumed stream ends, so an application stream that
+            // ends on either is not taken for a failure.
+            Cancel(_produceCts);
+            if (StateMachine.State != ExchangeState.Completed)
+            {
+                Cancel(_abortCts);
+            }
+
+            if (StateMachine.ConsumedStreamError is Exception consumedError)
             {
                 _buffer.Writer.TryComplete(consumedError);
             }
-
-            if (_responseMetadata != null)
+            else
             {
-                if (state == ExchangeState.Completed || terminalError == null)
+                _buffer.Writer.TryComplete();
+            }
+
+            if (StateMachine.TerminalError is Exception terminalError)
+            {
+                _responseMetadata?.TrySetException(terminalError);
+            }
+            else
+            {
+                _responseMetadata?.TrySetResult(new ResponseStreamMetadata());
+            }
+
+            if (_ackTracker != null)
+            {
+                StreamingProtocol.Observe(_ackTracker.AcknowledgeAllRemainingAsync());
+            }
+
+            CancellationTokenRegistration callerRegistration;
+            lock (_lock)
+            {
+                callerRegistration = _callerRegistration;
+
+                // Only the tombstone is left: the state machine with its de-duplication watermarks, kept for twice the exchange timeout.
+                _livenessTimer?.Dispose();
+                _livenessTimer = null;
+                _heartbeatTimer?.Dispose();
+                _heartbeatTimer = null;
+                if (!_disposed)
                 {
-                    _responseMetadata.TrySetResult(new ResponseStreamMetadata());
-                }
-                else
-                {
-                    _responseMetadata.TrySetException(terminalError);
+                    _evictionTimer = CreateTimer(_options.ExchangeTimeout * 2, Evict);
                 }
             }
+
+            callerRegistration.Unregister();
         }
 
-        private void ResolveCompletion(ExchangeState state, Exception? terminalError)
+        private void Evict()
         {
-            switch (state)
+            _onEvicted(this);
+            Dispose();
+        }
+
+        private ITimer CreateTimer(TimeSpan dueTime, Action callback) =>
+            _options.TimeProvider.CreateTimer(static state => ((Action)state!)(), callback, Clamp(dueTime), Timeout.InfiniteTimeSpan);
+
+        private static TimeSpan Clamp(TimeSpan duration) => duration < MaxTimerDueTime ? duration : MaxTimerDueTime;
+
+        // A callback the application registered on a token that throws must not stop the exchange's cleanup.
+        private void Cancel(CancellationTokenSource source)
+        {
+            try
             {
-                case ExchangeState.Completed:
-                    _completion.TrySetResult();
-                    break;
-                case ExchangeState.CanceledByPeer:
-                case ExchangeState.CanceledOwn:
-                    _completion.TrySetCanceled();
-                    break;
-                default:
-                    _completion.TrySetException(terminalError ?? new InvalidOperationException("The streaming exchange ended without an error."));
-                    break;
+                source.Cancel();
             }
-        }
-
-        // Cancels one of the exchange's token sources unless RetireAsync has already disposed it.
-        private void CancelSource(CancellationTokenSource source)
-        {
-            lock (_ctsLock)
+            catch (AggregateException ex)
             {
-                if (_ctsDisposed)
-                {
-                    return;
-                }
-
-                try
-                {
-                    source.Cancel();
-                }
-                catch (AggregateException ex)
-                {
-                    Trace.TraceWarning($"A callback registered on a cancellation token of streaming exchange {CorrelationId} threw: {ex.Message}");
-                }
-                catch (ObjectDisposedException)
-                {
-                    // Disposed by a path outside this handle's coordination; there is nothing left to cancel.
-                }
-            }
-        }
-
-        private void DisposeSources()
-        {
-            _deadlineTimer.Dispose();
-            lock (_ctsLock)
-            {
-                if (_ctsDisposed)
-                {
-                    return;
-                }
-
-                _ctsDisposed = true;
-                _deadlineCts.Dispose();
-                _abortCts.Dispose();
+                Trace.TraceWarning($"A callback registered on a cancellation token of streaming exchange {CorrelationId} threw: {ex.Message}");
             }
         }
 
@@ -620,8 +799,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
     /// </summary>
     internal static class StreamingProtocol
     {
-        public const uint DefaultUnknownTimeoutSeconds = 10;
-
         /// <summary>
         /// The error reported locally for a protocol violation this side detected on a received message.
         /// </summary>
@@ -656,19 +833,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         }
 
         /// <summary>
-        /// Sends a response-direction status for an exchange the executor holds no running state for, without waiting for it.
-        /// </summary>
-        public static void PublishResponseStatus(IMqttPubSubClient mqttClient, string responseTopic, Guid correlationId, OutboundStatus status, uint? timeoutSeconds)
-        {
-            MqttApplicationMessage message = StreamHeaderCodec.CreateStatusMessage(
-                new StreamRoute(responseTopic, correlationId),
-                StreamHeader.ForStatus(status.ReferenceIndex),
-                Math.Max(1u, timeoutSeconds ?? DefaultUnknownTimeoutSeconds),
-                status);
-            Observe(PublishAsync(mqttClient, message));
-        }
-
-        /// <summary>
         /// Observes a background task so that its failure is traced rather than left unobserved.
         /// </summary>
         public static void Observe(Task task)
@@ -683,15 +847,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
                 CancellationToken.None,
                 TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
                 TaskScheduler.Default);
-        }
-
-        private static async Task PublishAsync(IMqttPubSubClient mqttClient, MqttApplicationMessage message)
-        {
-            MqttClientPublishResult result = await mqttClient.PublishAsync(message, CancellationToken.None).ConfigureAwait(false);
-            if (!result.IsSuccess && result.ReasonCode != MqttClientPublishReasonCode.NoMatchingSubscribers)
-            {
-                Trace.TraceWarning($"The broker did not accept a streaming status ({result.ReasonCode}).");
-            }
         }
     }
 }

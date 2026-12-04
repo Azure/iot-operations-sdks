@@ -2,11 +2,9 @@
 // Licensed under the MIT License.
 
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
-using System.Runtime.ExceptionServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -26,7 +24,8 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         where TReq : class
         where TResp : class
     {
-        private static readonly TimeSpan DefaultExchangeTimeout = TimeSpan.FromSeconds(StreamingProtocol.DefaultUnknownTimeoutSeconds);
+        // Used for a message that begins an exchange without a readable timeout, such as one answered with a protocol violation.
+        private static readonly TimeSpan DefaultExchangeTimeout = TimeSpan.FromSeconds(10);
 
         private readonly ApplicationContext _applicationContext;
         private readonly IMqttPubSubClient _mqttClient;
@@ -34,12 +33,11 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         private readonly IPayloadSerializer _serializer;
         private readonly bool _isCompleteDelivery;
         private readonly object _lock = new();
-        private readonly ConcurrentDictionary<Guid, ExchangeHandle<TResp, TReq, ReceivedStreamingExtendedRequest<TReq>>> _exchanges = new();
+        private readonly Dictionary<Guid, ExchangeHandle<TResp, TReq, ReceivedStreamingExtendedRequest<TReq>>> _exchanges = [];
 
-        private ExchangeTable? _table;
-        private StreamingClock? _clock;
         private string? _subscriptionTopic;
         private string? _requestTopicFilter;
+        private bool _isAttached;
         private bool _requireCompleteStream;
         private int _streamBufferLimit = 1000;
         private bool _isDisposed;
@@ -199,20 +197,10 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
                 ObjectDisposedException.ThrowIf(_isDisposed, this);
 
-                _clock ??= new StreamingClock(TimeProvider);
-                if (_table == null)
+                // Attached before subscribing, so no request is delivered before this executor listens for it.
+                if (!_isAttached)
                 {
-                    _table = new ExchangeTable(
-                        isExecutor: true,
-                        RequireCompleteStream,
-                        _commandName,
-                        DefaultExchangeTimeout,
-                        _clock,
-                        new ExchangeTableCallbacks(
-                            HeartbeatDue: (entry, _) => Find(entry.CorrelationId)?.OnHeartbeatDue(),
-                            UnresponsiveDue: entry => Find(entry.CorrelationId)?.OnUnresponsiveDue()));
-
-                    // Attached before subscribing, so no request is delivered before this executor listens for it.
+                    _isAttached = true;
                     _mqttClient.ApplicationMessageReceivedAsync += MessageReceivedCallbackAsync;
                     if (_mqttClient is IMqttSessionMonitor sessionMonitor)
                     {
@@ -268,7 +256,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
         protected virtual async ValueTask DisposeAsyncCore()
         {
-            ExchangeTable? table;
+            List<ExchangeHandle<TResp, TReq, ReceivedStreamingExtendedRequest<TReq>>> exchanges;
             lock (_lock)
             {
                 if (_isDisposed)
@@ -277,7 +265,8 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 }
 
                 _isDisposed = true;
-                table = _table;
+                exchanges = [.. _exchanges.Values];
+                _exchanges.Clear();
             }
 
             _mqttClient.ApplicationMessageReceivedAsync -= MessageReceivedCallbackAsync;
@@ -286,13 +275,10 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 sessionMonitor.SessionLostAsync -= SessionLostCallbackAsync;
             }
 
-            table?.Dispose();
-            foreach (ExchangeHandle<TResp, TReq, ReceivedStreamingExtendedRequest<TReq>> exchange in _exchanges.Values)
+            foreach (ExchangeHandle<TResp, TReq, ReceivedStreamingExtendedRequest<TReq>> exchange in exchanges)
             {
-                await exchange.RetireAsync().ConfigureAwait(false);
+                exchange.Dispose();
             }
-
-            _exchanges.Clear();
 
             try
             {
@@ -305,18 +291,13 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
         }
 
-        private ExchangeHandle<TResp, TReq, ReceivedStreamingExtendedRequest<TReq>>? Find(Guid correlationId) =>
-            _exchanges.TryGetValue(correlationId, out ExchangeHandle<TResp, TReq, ReceivedStreamingExtendedRequest<TReq>>? exchange) ? exchange : null;
-
         private Task MessageReceivedCallbackAsync(MqttApplicationMessageReceivedEventArgs args)
         {
             MqttApplicationMessage message = args.ApplicationMessage;
-            ExchangeTable? table = _table;
             string? requestTopicFilter = _requestTopicFilter;
 
             // A message without __stream belongs to another protocol handler on the same client, such as a unary command executor.
-            if (table == null
-                || requestTopicFilter == null
+            if (requestTopicFilter == null
                 || !MqttTopicProcessor.DoesTopicMatchFilter(message.Topic, requestTopicFilter)
                 || message.UserProperties == null
                 || !message.UserProperties.Any(p => p.Name == AkriSystemProperties.Stream))
@@ -326,7 +307,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
             try
             {
-                HandleRequestMessage(table, args);
+                HandleRequestMessage(args);
             }
             catch (Exception ex)
             {
@@ -336,20 +317,42 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             return Task.CompletedTask;
         }
 
-        private void HandleRequestMessage(ExchangeTable table, MqttApplicationMessageReceivedEventArgs args)
+        private void HandleRequestMessage(MqttApplicationMessageReceivedEventArgs args)
         {
             MqttApplicationMessage message = args.ApplicationMessage;
             args.AutoAcknowledge = true;
 
-            bool isKnownCorrelation = message.CorrelationData != null
-                && GuidExtensions.TryParseBytes(message.CorrelationData, out Guid? parsedCorrelation)
-                && parsedCorrelation != null
-                && table.TryGet(parsedCorrelation.Value, out _);
+            Guid? correlationId = message.CorrelationData != null && GuidExtensions.TryParseBytes(message.CorrelationData, out Guid? parsed) ? parsed : null;
+            ExchangeHandle<TResp, TReq, ReceivedStreamingExtendedRequest<TReq>>? exchange = null;
+            bool isNew = false;
+            StreamPacketValidationResult validation;
+            lock (_lock)
+            {
+                if (correlationId != null)
+                {
+                    _exchanges.TryGetValue(correlationId.Value, out exchange);
+                }
 
-            StreamPacketValidationResult validation = StreamHeaderCodec.ValidateIncomingPacket(message, isRequestDirection: true, isKnownCorrelation);
+                validation = StreamHeaderCodec.ValidateIncomingPacket(message, isRequestDirection: true, isKnownCorrelation: exchange != null);
+
+                // A message for an unknown correlation that is not discarded either begins an exchange or is answered without
+                // invoking the handler; either way its state is kept, so the exchange's later messages do not begin it again.
+                if (exchange == null && validation.Disposition != StreamPacketDisposition.DiscardSilently && !_isDisposed)
+                {
+                    exchange = NewExchange(validation.CorrelationId!.Value, message.ResponseTopic!, validation.ParsedHeader);
+                    _exchanges.Add(exchange.CorrelationId, exchange);
+                    isNew = true;
+                }
+            }
+
+            if (exchange == null)
+            {
+                return;
+            }
+
             if (validation.IsProtocolViolation)
             {
-                HandleViolation(table, validation, message);
+                exchange.ReceiveViolation(validation.Violation);
                 return;
             }
 
@@ -359,82 +362,25 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
 
             StreamIncomingPacket packet = validation.Packet;
-            DispatchResult dispatch = table.Dispatch(packet);
-            switch (dispatch.Disposition)
+            if (isNew && packet.Header is { Kind: StreamPacketKind.Control, ControlWord: StreamControlWord.Last, Index: > 0 })
             {
-                case DispatchDisposition.Existing:
-                    ExchangeHandle<TResp, TReq, ReceivedStreamingExtendedRequest<TReq>>? exchange = Find(packet.CorrelationId);
-                    if (exchange != null)
-                    {
-                        exchange.HandleInbound(packet, dispatch.Decision!.Value, args);
-                    }
-                    else if (dispatch.Decision?.ReplyStatusCode is uint statusCode)
-                    {
-                        // A tombstone left by a rejection that never reached a handler, re-answering a re-issued Canceled.
-                        StreamingProtocol.PublishResponseStatus(_mqttClient, packet.ResponseTopic!, packet.CorrelationId, new OutboundStatus(statusCode, dispatch.Decision.Value.ReplyReferenceIndex), packet.Header.TimeoutSeconds);
-                    }
-
-                    break;
-                case DispatchDisposition.RejectedUnknownCorrelation:
-                    if (dispatch.Decision?.ReplyStatusCode is uint rejectionCode)
-                    {
-                        InboundDecision decision = dispatch.Decision.Value;
-                        StreamingProtocol.PublishResponseStatus(_mqttClient, packet.ResponseTopic!, packet.CorrelationId, new OutboundStatus(rejectionCode, decision.ReplyReferenceIndex, decision.ReplyStatusMessage), packet.Header.TimeoutSeconds);
-                    }
-
-                    break;
-                case DispatchDisposition.BeganExchange:
-                    BeginExchange(dispatch.Entry!, packet, message, args);
-                    break;
-            }
-        }
-
-        private void HandleViolation(ExchangeTable table, StreamPacketValidationResult validation, MqttApplicationMessage message)
-        {
-            StreamProtocolViolation violation = validation.Violation!;
-            Guid correlationId = validation.CorrelationId!.Value;
-
-            if (table.TryGet(correlationId, out _))
-            {
-                Find(correlationId)?.HandleViolation(violation);
+                // TLA+ Fix 2: every request entry went to an earlier executor, so none remains for this one; a last never begins an
+                // exchange, and the tombstone keeps repeated last heartbeats from triggering this again.
+                StreamIncompleteException incomplete = StreamingErrors.IncompleteSent(0, packet.Header.Index, producerChanged: false, packet.CorrelationId, _commandName);
+                exchange.Reject(new OutboundStatus(StreamStatusCode.Incomplete, packet.Header.Index, incomplete.Message), incomplete);
                 return;
             }
 
-            // The message would have begun an exchange: answer it, and keep a tombstone so its later messages do not begin it again.
-            uint? timeoutSeconds = validation.ParsedHeader?.TimeoutSeconds;
-            AkriMqttException error = StreamingProtocol.ViolationToError(violation, correlationId, _commandName);
-            InboundDecision decision = table.RejectUnknownCorrelation(correlationId, violation.StatusCode, violation.ReferenceIndex, error, timeoutSeconds);
-            if (decision.Action != InboundAction.Ignore && !string.IsNullOrEmpty(message.ResponseTopic))
+            exchange.Receive(packet, args);
+            if (isNew && packet.Header.Kind == StreamPacketKind.Data && !exchange.StateMachine.IsTerminal)
             {
-                StreamingProtocol.PublishResponseStatus(_mqttClient, message.ResponseTopic, correlationId, OutboundStatus.For(violation), timeoutSeconds);
+                StartHandler(exchange, packet, message.Topic);
             }
         }
 
-        private void BeginExchange(ExchangeEntry entry, StreamIncomingPacket packet, MqttApplicationMessage message, MqttApplicationMessageReceivedEventArgs args)
-        {
-            TReq firstPayload;
-            try
-            {
-                firstPayload = _serializer.FromBytes<TReq>(packet.Payload, packet.ContentType, packet.PayloadFormatIndicator);
-            }
-            catch (Exception ex)
-            {
-                // A first request that cannot be deserialized is a protocol violation: answered without invoking the handler.
-                StreamProtocolViolation violation = StreamingProtocol.ClassifyDeserializationFailure(ex, packet);
-                InboundDecision decision = entry.StateMachine.RejectBeforeHandler(
-                    violation.StatusCode,
-                    violation.ReferenceIndex,
-                    StreamingProtocol.ViolationToError(violation, packet.CorrelationId, _commandName));
-                if (decision.ReplyStatusCode != null)
-                {
-                    StreamingProtocol.PublishResponseStatus(_mqttClient, packet.ResponseTopic!, packet.CorrelationId, OutboundStatus.For(violation), packet.Header.TimeoutSeconds);
-                }
-
-                return;
-            }
-
-            ExchangeHandle<TResp, TReq, ReceivedStreamingExtendedRequest<TReq>> exchange = new(
-                entry,
+        private ExchangeHandle<TResp, TReq, ReceivedStreamingExtendedRequest<TReq>> NewExchange(Guid correlationId, string responseTopic, StreamHeader? firstHeader) =>
+            new(
+                correlationId,
                 new ExchangeHandleOptions
                 {
                     MqttClient = _mqttClient,
@@ -442,34 +388,32 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                     Serializer = _serializer,
                     CommandName = _commandName,
                     IsExecutor = true,
-                    ProducedTopic = packet.ResponseTopic!,
-                    ExchangeTimeout = entry.ExchangeTimeout,
-                    LivenessInterval = entry.StateMachine.LivenessInterval,
+                    RequireCompleteStream = RequireCompleteStream,
+                    ProducedTopic = responseTopic,
+                    ExchangeTimeout = firstHeader?.TimeoutSeconds is uint timeout ? TimeSpan.FromSeconds(timeout) : DefaultExchangeTimeout,
+                    LivenessInterval = firstHeader?.LivenessIntervalSeconds is uint liveness ? TimeSpan.FromSeconds(liveness) : null,
                     LivenessMode = DefaultLivenessMode,
                     StreamBufferLimit = StreamBufferLimit,
                     ManualAcknowledgement = !AutomaticallyAcknowledgeRequests,
-                    Clock = _clock!,
+                    TimeProvider = TimeProvider,
                 },
-                static (payload, metadata, acknowledge) => new ReceivedStreamingExtendedRequest<TReq>(payload, metadata, acknowledge));
+                static (payload, metadata, acknowledge) => new ReceivedStreamingExtendedRequest<TReq>(payload, metadata, acknowledge),
+                Forget);
 
-            Guid correlationId = packet.CorrelationId;
-            _exchanges[correlationId] = exchange;
-            exchange.OnRetired(() => _exchanges.TryRemove(new KeyValuePair<Guid, ExchangeHandle<TResp, TReq, ReceivedStreamingExtendedRequest<TReq>>>(correlationId, exchange)));
-
+        // Invokes the handler for an exchange its first data entry began; the handler and its response stream run off the MQTT
+        // client's receive path.
+        private void StartHandler(ExchangeHandle<TResp, TReq, ReceivedStreamingExtendedRequest<TReq>> exchange, StreamIncomingPacket first, string topic)
+        {
             RequestStreamMetadata metadata = new()
             {
-                CorrelationId = correlationId,
-                InvokerClientId = packet.SourceId ?? packet.Partition,
-                TopicTokens = GetTopicTokens(message.Topic),
-                Partition = packet.Partition,
-                ContentType = packet.ContentType,
-                PayloadFormatIndicator = packet.PayloadFormatIndicator,
+                CorrelationId = first.CorrelationId,
+                InvokerClientId = first.SourceId ?? first.Partition,
+                TopicTokens = GetTopicTokens(topic),
+                Partition = first.Partition,
+                ContentType = first.ContentType,
+                PayloadFormatIndicator = first.PayloadFormatIndicator,
             };
 
-            // The first entry is buffered (and, with manual acknowledgement, held) before this callback returns.
-            exchange.AcceptFirstEntry(packet, firstPayload, args);
-
-            // The handler and its response stream run off the MQTT client's receive path.
             _ = Task.Run(() =>
             {
                 IAsyncEnumerable<StreamingExtendedResponse<TResp>> responses;
@@ -481,11 +425,24 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 catch (Exception ex)
                 {
                     // A handler that throws before returning its stream is an execution failure, like one whose stream throws.
-                    responses = Throwing(ex);
+                    exchange.FailProducing(StreamingErrors.LocalStreamFailure(ex, exchange.CorrelationId, _commandName));
+                    return Task.CompletedTask;
                 }
 
-                return exchange.StartProducing(responses);
+                return exchange.ProduceAsync(responses, static response => (response.Payload, response.Metadata, response.MessageExpiry));
             });
+        }
+
+        // Forgets an exchange once its tombstone is evicted.
+        private void Forget(ExchangeHandle<TResp, TReq, ReceivedStreamingExtendedRequest<TReq>> exchange)
+        {
+            lock (_lock)
+            {
+                if (_exchanges.TryGetValue(exchange.CorrelationId, out ExchangeHandle<TResp, TReq, ReceivedStreamingExtendedRequest<TReq>>? current) && current == exchange)
+                {
+                    _exchanges.Remove(exchange.CorrelationId);
+                }
+            }
         }
 
         private Dictionary<string, string> GetTopicTokens(string topic)
@@ -503,13 +460,19 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
         private Task SessionLostCallbackAsync(MqttClientDisconnectedEventArgs args)
         {
+            List<ExchangeHandle<TResp, TReq, ReceivedStreamingExtendedRequest<TReq>>> exchanges;
             lock (_lock)
             {
                 // The broker no longer holds the subscription, so there is nothing to unsubscribe from on stop or dispose.
                 _subscriptionTopic = null;
+                exchanges = [.. _exchanges.Values];
             }
 
-            _table?.FailAllOnSessionLost(correlationId => StreamingErrors.SessionLost(args, correlationId, _commandName));
+            foreach (ExchangeHandle<TResp, TReq, ReceivedStreamingExtendedRequest<TReq>> exchange in exchanges)
+            {
+                exchange.StateMachine.TryFail(StreamingErrors.SessionLost(args, exchange.CorrelationId, _commandName));
+            }
+
             return Task.CompletedTask;
         }
 
@@ -547,13 +510,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                     _ => AkriMqttException.GetConfigurationInvalidException(nameof(RequestTopicPattern), RequestTopicPattern, errMsg, commandName: _commandName),
                 };
             }
-        }
-
-        private static async IAsyncEnumerable<StreamingExtendedResponse<TResp>> Throwing(Exception error)
-        {
-            await Task.CompletedTask.ConfigureAwait(false);
-            ExceptionDispatchInfo.Throw(error);
-            yield break;
         }
     }
 }

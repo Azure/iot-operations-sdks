@@ -352,63 +352,38 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         }
 
         [Fact]
-        public async Task RetireWaitsForTerminationRacingTheExchangeTimeout()
+        public async Task DisposeRacingTheExchangeTimeoutAlwaysEndsTheExchange()
         {
             await using Harness harness = await Harness.CreateAsync();
             ManualTimeProvider time = new();
-            StreamingClock clock = new(time);
             TimeSpan exchangeTimeout = TimeSpan.FromSeconds(10);
-            await using ExchangeTable table = new(false, false, "race", exchangeTimeout, clock);
 
-            // Deterministic: the state machine is terminal, but the handle's terminated callback has not run yet when RetireAsync starts.
-            using ManualResetEventSlim terminating = new();
-            using ManualResetEventSlim retireStarted = new();
-            ExchangeEntry entry = table.Add(Guid.NewGuid(), exchangeTimeout);
-            entry.StateMachine.RegisterTerminatedCallback(_ =>
-            {
-                terminating.Set();
-                retireStarted.Wait(Wait);
-            });
-            ExchangeHandle<string, string, StreamingExtendedResponse<string>> handle = NewInvokerHandle(harness, entry, exchangeTimeout, clock);
-
-            Task timedOut = Task.Run(() => time.Advance(exchangeTimeout));
-            Assert.True(terminating.Wait(Wait));
-            Assert.True(handle.StateMachine.IsTerminal);
-
-            Task retire = handle.RetireAsync().AsTask();
-            Assert.False(retire.IsCompleted);
-            retireStarted.Set();
-
-            await retire.WaitAsync(Wait);
-            await timedOut.WaitAsync(Wait);
-            AkriMqttException error = await Assert.ThrowsAsync<AkriMqttException>(() => handle.Completion.WaitAsync(Wait));
+            ExchangeHandle<string, string, StreamingExtendedResponse<string>> timedOut = NewInvokerHandle(harness, exchangeTimeout, time);
+            time.Advance(exchangeTimeout);
+            AkriMqttException error = await Assert.ThrowsAsync<AkriMqttException>(() => timedOut.Completion.WaitAsync(Wait));
             Assert.Equal(AkriMqttErrorKind.Timeout, error.Kind);
-            Assert.True(handle.HasTimedOut);
-            Assert.True(handle.CancellationToken.IsCancellationRequested);
+            Assert.True(timedOut.HasTimedOut);
+            Assert.True(timedOut.CancellationToken.IsCancellationRequested);
+            timedOut.Dispose();
 
-            // Free-running: whichever of the timeout and the retirement ends the exchange, Completion always resolves without throwing.
+            // Whichever of the timeout and the disposal ends the exchange, Completion resolves with an error and the token fires.
             for (int i = 0; i < 50; i++)
             {
-                ExchangeEntry racing = table.Add(Guid.NewGuid(), exchangeTimeout);
-                ExchangeHandle<string, string, StreamingExtendedResponse<string>> racingHandle = NewInvokerHandle(harness, racing, exchangeTimeout, clock);
+                ExchangeHandle<string, string, StreamingExtendedResponse<string>> racingHandle = NewInvokerHandle(harness, exchangeTimeout, time);
                 _ = racingHandle.CancellationToken.Register(() => Thread.SpinWait(1000));
 
                 Task advance = Task.Run(() => time.Advance(exchangeTimeout));
-                Task retireRacing = Task.Run(async () => await racingHandle.RetireAsync());
+                Task dispose = Task.Run(racingHandle.Dispose);
 
-                await Task.WhenAll(advance, retireRacing).WaitAsync(Wait);
+                await Task.WhenAll(advance, dispose).WaitAsync(Wait);
                 await Assert.ThrowsAsync<AkriMqttException>(() => racingHandle.Completion.WaitAsync(Wait));
                 Assert.True(racingHandle.CancellationToken.IsCancellationRequested);
             }
         }
 
-        private static ExchangeHandle<string, string, StreamingExtendedResponse<string>> NewInvokerHandle(
-            Harness harness,
-            ExchangeEntry entry,
-            TimeSpan exchangeTimeout,
-            StreamingClock clock) =>
+        private static ExchangeHandle<string, string, StreamingExtendedResponse<string>> NewInvokerHandle(Harness harness, TimeSpan exchangeTimeout, TimeProvider time) =>
             new(
-                entry,
+                Guid.NewGuid(),
                 new ExchangeHandleOptions
                 {
                     MqttClient = harness.InvokerClient,
@@ -422,9 +397,10 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
                     SourceId = "invoker",
                     ExchangeTimeout = exchangeTimeout,
                     StreamBufferLimit = 10,
-                    Clock = clock,
+                    TimeProvider = time,
                 },
-                static (payload, metadata, _) => new StreamingExtendedResponse<string>(payload, metadata));
+                static (payload, metadata, _) => new StreamingExtendedResponse<string>(payload, metadata),
+                static _ => { });
 
         private static async Task<List<T>> ReadAllAsync<T>(IAsyncEnumerable<T> entries)
         {

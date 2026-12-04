@@ -416,7 +416,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             await WaitUntilAsync(() => held.Count == 2);
             Assert.Equal(["d:0", "c:1:last"], held.Select(Describe));
             await (await executorExchange.Task.WaitAsync(Wait)).Completion.WaitAsync(Wait);
-            await WaitUntilAsync(() => invokerState.ProducedClosed);
+            await WaitUntilAsync(() => invokerState.GetHeartbeatKind() == HeartbeatKind.RepeatLast);
 
             Task cancel = exchange.CancelAsync();
             Assert.Equal(ExchangeState.Canceling, invokerState.State);
@@ -483,7 +483,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.False(invokerCancel.IsCompleted);
             Assert.Equal(ExchangeState.Canceling, invokerState.State);
 
-            world.Time.Advance(useLiveness ? StreamingClock.Scale(L, 3) : T);
+            world.Time.Advance(useLiveness ? L * 3 : T);
 
             await invokerCancel.WaitAsync(Wait);
             Assert.True(exchange.IsCanceled);
