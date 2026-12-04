@@ -248,7 +248,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 }
 
                 exchange = new ExchangeHandle<TReq, TResp, StreamingExtendedResponse<TResp>>(
-                    exchangeId,
                     new ExchangeHandleOptions
                     {
                         MqttClient = _mqttClient,
@@ -257,10 +256,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                         CommandName = _commandName,
                         IsExecutor = false,
                         RequireCompleteStream = RequireCompleteStream,
-                        ProducedTopic = requestTopic,
-                        ResponseTopic = responseTopic,
-                        Partition = clientId,
-                        SourceId = clientId,
+                        Route = new StreamRoute(requestTopic, exchangeId, responseTopic, Partition: clientId, SourceId: clientId),
                         ExchangeTimeout = reifiedTimeout,
                         LivenessInterval = reifiedLiveness,
                         StreamBufferLimit = StreamBufferLimit,

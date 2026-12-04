@@ -387,7 +387,6 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
 
         private static ExchangeHandle<string, string, StreamingExtendedResponse<string>> NewInvokerHandle(Harness harness, TimeSpan exchangeTimeout, TimeProvider time) =>
             new(
-                Guid.NewGuid(),
                 new ExchangeHandleOptions
                 {
                     MqttClient = harness.InvokerClient,
@@ -395,10 +394,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
                     Serializer = new StringSerializer(),
                     CommandName = "race",
                     IsExecutor = false,
-                    ProducedTopic = "smoke/race",
-                    ResponseTopic = "clients/invoker/smoke/race",
-                    Partition = "invoker",
-                    SourceId = "invoker",
+                    Route = new StreamRoute("smoke/race", Guid.NewGuid(), "clients/invoker/smoke/race", Partition: "invoker", SourceId: "invoker"),
                     ExchangeTimeout = exchangeTimeout,
                     StreamBufferLimit = 10,
                     TimeProvider = time,

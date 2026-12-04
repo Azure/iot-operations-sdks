@@ -8,6 +8,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
+using System.Linq;
 using System.Text;
 
 namespace Azure.Iot.Operations.Protocol.Streaming.Internal
@@ -578,13 +579,13 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
                 }
             }
 
+            // Only the first occurrence of each name is kept, in the order received.
             Dictionary<string, string> applicationProperties = new(StringComparer.Ordinal);
-            string? firstApplicationProperty = null;
             foreach (MqttUserProperty property in userProperties)
             {
-                if (IsApplicationUserPropertyName(property.Name) && applicationProperties.TryAdd(property.Name, property.Value))
+                if (IsApplicationUserPropertyName(property.Name))
                 {
-                    firstApplicationProperty ??= property.Name;
+                    applicationProperties.TryAdd(property.Name, property.Value);
                 }
             }
 
@@ -593,9 +594,10 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             string? applicationErrorCode = null;
             string? applicationErrorPayload = null;
 
-            if (header.Kind == StreamPacketKind.Control && firstApplicationProperty != null)
+            if (header.Kind == StreamPacketKind.Control && applicationProperties.Count > 0)
             {
-                return Violation(StreamStatusCode.BadRequest, index, $"A control streaming message must not carry application user properties, but it carries '{firstApplicationProperty}'.", firstApplicationProperty, applicationProperties[firstApplicationProperty]);
+                (string name, string value) = applicationProperties.First();
+                return Violation(StreamStatusCode.BadRequest, index, $"A control streaming message must not carry application user properties, but it carries '{name}'.", name, value);
             }
 
             if (header.Kind == StreamPacketKind.Status)
@@ -625,15 +627,10 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
                     }
                 }
 
-                if (parsedStatus != StreamStatusCode.Canceled)
+                if (parsedStatus != StreamStatusCode.Canceled && applicationProperties.Count > 0)
                 {
-                    foreach (MqttUserProperty property in userProperties)
-                    {
-                        if (applicationProperties.TryGetValue(property.Name, out string? illegalValue))
-                        {
-                            return Violation(StreamStatusCode.BadRequest, index, $"A status streaming message with {AkriSystemProperties.Status} {parsedStatus} must not carry application user properties, but it carries '{property.Name}'.", property.Name, illegalValue);
-                        }
-                    }
+                    (string name, string value) = applicationProperties.First();
+                    return Violation(StreamStatusCode.BadRequest, index, $"A status streaming message with {AkriSystemProperties.Status} {parsedStatus} must not carry application user properties, but it carries '{name}'.", name, value);
                 }
             }
 

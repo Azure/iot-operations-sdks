@@ -380,7 +380,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
         private ExchangeHandle<TResp, TReq, ReceivedStreamingExtendedRequest<TReq>> NewExchange(Guid correlationId, string responseTopic, StreamHeader? firstHeader) =>
             new(
-                correlationId,
                 new ExchangeHandleOptions
                 {
                     MqttClient = _mqttClient,
@@ -389,7 +388,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                     CommandName = _commandName,
                     IsExecutor = true,
                     RequireCompleteStream = RequireCompleteStream,
-                    ProducedTopic = responseTopic,
+                    Route = new StreamRoute(responseTopic, correlationId),
                     ExchangeTimeout = firstHeader?.TimeoutSeconds is uint timeout ? TimeSpan.FromSeconds(Math.Min(timeout, StreamingProtocol.MaxIntervalSeconds)) : DefaultExchangeTimeout,
                     LivenessInterval = firstHeader?.LivenessIntervalSeconds is uint liveness ? TimeSpan.FromSeconds(Math.Min(liveness, StreamingProtocol.MaxIntervalSeconds)) : null,
                     LivenessMode = DefaultLivenessMode,

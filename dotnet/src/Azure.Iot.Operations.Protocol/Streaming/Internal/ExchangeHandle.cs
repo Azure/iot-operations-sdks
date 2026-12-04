@@ -30,17 +30,11 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
 
         public bool RequireCompleteStream { get; init; }
 
-        /// <summary>The topic this side produces on: the command topic for the invoker, the response topic for the executor.</summary>
-        public required string ProducedTopic { get; init; }
-
-        /// <summary>Invoker only: its response topic, which every request-direction message carries.</summary>
-        public string? ResponseTopic { get; init; }
-
-        /// <summary>Invoker only: the <c>$partition</c> value.</summary>
-        public string? Partition { get; init; }
-
-        /// <summary>Invoker only: the <c>__srcId</c> value.</summary>
-        public string? SourceId { get; init; }
+        /// <summary>
+        /// Where this side's messages go: the command topic plus the invoker's response topic, <c>$partition</c> and <c>__srcId</c>
+        /// for the invoker, or the response topic for the executor.
+        /// </summary>
+        public required StreamRoute Route { get; init; }
 
         public required TimeSpan ExchangeTimeout { get; init; }
 
@@ -105,7 +99,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         private bool _disposed;
 
         public ExchangeHandle(
-            Guid correlationId,
             ExchangeHandleOptions options,
             Func<TConsumedPayload, StreamMessageMetadata, Func<CancellationToken, Task>, TConsumed> entryFactory,
             Action<ExchangeHandle<TProduced, TConsumedPayload, TConsumed>> onEvicted)
@@ -113,8 +106,8 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             _options = options;
             _entryFactory = entryFactory;
             _onEvicted = onEvicted;
-            StateMachine = new ExchangeStateMachine(options.IsExecutor, options.RequireCompleteStream, correlationId, options.CommandName, options.LivenessInterval, OnTerminated);
-            _route = new StreamRoute(options.ProducedTopic, correlationId, options.IsExecutor ? null : options.ResponseTopic, options.Partition, options.SourceId);
+            _route = options.Route;
+            StateMachine = new ExchangeStateMachine(options.IsExecutor, options.RequireCompleteStream, options.Route.CorrelationId, options.CommandName, options.LivenessInterval, OnTerminated);
             _buffer = Channel.CreateBounded<TConsumed>(options.StreamBufferLimit);
             _ackTracker = options.IsExecutor && options.ManualAcknowledgement ? new ManualAckTracker() : null;
             _livenessMode = options.IsExecutor ? options.LivenessMode : LivenessMode.Automatic;
@@ -142,7 +135,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         public Guid CorrelationId => StateMachine.CorrelationId;
 
         /// <summary>The topic the consumed stream arrives on: the invoker's response topic, or null on the executor.</summary>
-        public string? ConsumedTopic => _options.IsExecutor ? null : _options.ResponseTopic;
+        public string? ConsumedTopic => _options.Route.ResponseTopic;
 
         /// <summary>The consumed stream: the buffered entries, then its normal end or the exchange's error.</summary>
         public IAsyncEnumerable<TConsumed> Entries => _buffer.Reader.ReadAllAsync();
