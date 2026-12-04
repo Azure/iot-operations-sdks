@@ -640,7 +640,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 throw AkriMqttException.GetArgumentInvalidException(_commandName, argumentName, value, $"{argumentName} cannot be longer than {StreamingProtocol.MaxIntervalSeconds} seconds (about 49.7 days).");
             }
 
-            return TimeSpan.FromSeconds(Math.Max(1, seconds));
+            return TimeSpan.FromSeconds(seconds);
         }
 
         private void ThrowIfInvalidPattern(string pattern, string propertyName, Dictionary<string, string> topicTokenMap)

@@ -5,6 +5,7 @@ using Azure.Iot.Operations.Protocol.Models;
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text;
@@ -97,8 +98,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         public required Guid CorrelationId { get; init; }
 
         public required StreamHeader Header { get; init; }
-
-        public required string ProtocolVersion { get; init; }
 
         /// <summary>The producer's HLC timestamp; always set on data and control messages, null on status messages.</summary>
         public HybridLogicalClock? Timestamp { get; init; }
@@ -422,20 +421,14 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         }
 
         /// <summary>
-        /// Converts the exchange's remaining time to the <c>timeout_length</c> (and default expiry) in whole seconds, rounding up
-        /// and never yielding 0. Returns false when the exchange budget has elapsed, in which case nothing may be sent.
+        /// Converts the exchange's remaining time, at most <see cref="StreamingProtocol.MaxIntervalSeconds"/>, to the
+        /// <c>timeout_length</c> (and default expiry) in whole seconds, rounding up so it is never 0. Returns false when the
+        /// exchange budget has elapsed, in which case nothing may be sent.
         /// </summary>
         public static bool TryComputeRemainingTimeoutSeconds(TimeSpan remaining, out uint seconds)
         {
-            if (remaining <= TimeSpan.Zero)
-            {
-                seconds = 0;
-                return false;
-            }
-
-            double rounded = Math.Ceiling(remaining.TotalSeconds);
-            seconds = rounded >= uint.MaxValue ? uint.MaxValue : Math.Max(1u, (uint)rounded);
-            return true;
+            seconds = remaining > TimeSpan.Zero ? (uint)Math.Ceiling(remaining.TotalSeconds) : 0;
+            return seconds > 0;
         }
 
         /// <summary>
@@ -445,11 +438,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         /// </summary>
         public static uint ComputeDataMessageExpirySeconds(TimeSpan? manualExpiry, uint remainingTimeoutSeconds)
         {
-            if (remainingTimeoutSeconds == 0)
-            {
-                throw new ArgumentOutOfRangeException(nameof(remainingTimeoutSeconds), "The remaining exchange timeout must be at least 1 second.");
-            }
-
             if (manualExpiry is not TimeSpan expiry)
             {
                 return remainingTimeoutSeconds;
@@ -460,13 +448,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
                 throw AkriMqttException.GetConfigurationInvalidException("MessageExpiry", expiry, "The message expiry must have a positive value.");
             }
 
-            if (expiry.TotalSeconds > uint.MaxValue)
-            {
-                throw AkriMqttException.GetConfigurationInvalidException("MessageExpiry", expiry, $"The message expiry cannot be larger than {uint.MaxValue} seconds.");
-            }
-
-            uint rounded = Math.Max(1u, (uint)Math.Ceiling(expiry.TotalSeconds));
-            return Math.Min(rounded, remainingTimeoutSeconds);
+            return expiry.TotalSeconds < remainingTimeoutSeconds ? (uint)Math.Ceiling(expiry.TotalSeconds) : remainingTimeoutSeconds;
         }
 
         /// <summary>
@@ -660,7 +642,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             {
                 CorrelationId = correlationId,
                 Header = header,
-                ProtocolVersion = protocolVersion,
                 Timestamp = timestamp,
                 StatusCode = statusCode,
                 StatusMessage = statusMessage,
@@ -689,7 +670,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             message.PayloadFormatIndicator = payload.PayloadFormatIndicator;
 
             ValidateUserProperties(userProperties, null);
-            foreach (KeyValuePair<string, string> property in userProperties ?? new Dictionary<string, string>())
+            foreach (KeyValuePair<string, string> property in userProperties ?? ReadOnlyDictionary<string, string>.Empty)
             {
                 message.AddUserProperty(property.Key, property.Value ?? string.Empty);
             }
@@ -722,7 +703,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             AddIfSet(message, AkriSystemProperties.RequestedProtocolVersion, status.Violation?.RequestedProtocolVersion);
             AddIfSet(message, ApplicationErrorCodePropertyName, status.ApplicationErrorCode);
             AddIfSet(message, ApplicationErrorPayloadPropertyName, status.ApplicationErrorPayload);
-            foreach (KeyValuePair<string, string> property in status.UserProperties ?? new Dictionary<string, string>())
+            foreach (KeyValuePair<string, string> property in status.UserProperties ?? ReadOnlyDictionary<string, string>.Empty)
             {
                 message.AddUserProperty(property.Key, property.Value ?? string.Empty);
             }

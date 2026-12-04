@@ -18,7 +18,6 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             {
                 CorrelationId = correlationId,
                 Header = StreamHeader.ForData(index, timeoutSeconds, livenessSeconds),
-                ProtocolVersion = "1.0",
                 Timestamp = ts,
             };
 
@@ -27,7 +26,6 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             {
                 CorrelationId = correlationId,
                 Header = StreamHeader.ForControl(index, StreamControlWord.Last, timeoutSeconds),
-                ProtocolVersion = "1.0",
                 Timestamp = ts,
             };
 
@@ -36,7 +34,6 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             {
                 CorrelationId = correlationId,
                 Header = StreamHeader.ForControl(index, StreamControlWord.Alive, timeoutSeconds),
-                ProtocolVersion = "1.0",
                 Timestamp = ts,
             };
 
@@ -45,7 +42,6 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             {
                 CorrelationId = correlationId,
                 Header = StreamHeader.ForStatus(index, timeoutSeconds),
-                ProtocolVersion = "1.0",
                 StatusCode = statusCode,
                 ApplicationUserProperties = userProperties ?? new Dictionary<string, string>(),
             };

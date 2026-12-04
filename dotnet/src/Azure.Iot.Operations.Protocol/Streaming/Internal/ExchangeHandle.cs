@@ -66,8 +66,9 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         where TConsumedPayload : class
         where TConsumed : class
     {
-        // TimeProvider timers reject due times above about 49.7 days, so longer durations are clamped to it.
-        private static readonly TimeSpan MaxTimerDueTime = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+        // TimeProvider timers wait at most about 49.7 days, so 3x the liveness interval and the tombstone's 2x the exchange
+        // timeout are clamped to the longest exchange timeout.
+        private static readonly TimeSpan MaxTimerDueTime = TimeSpan.FromSeconds(StreamingProtocol.MaxIntervalSeconds);
 
         private readonly ExchangeHandleOptions _options;
         private readonly Func<TConsumedPayload, StreamMessageMetadata, Func<CancellationToken, Task>, TConsumed> _entryFactory;
@@ -360,9 +361,9 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             MarkReceived();
 
             // Every request-direction message carries the response topic, so the executor replies where the latest one says.
-            if (_options.IsExecutor && packet.ResponseTopic != null)
+            if (_options.IsExecutor && packet.ResponseTopic is string responseTopic && responseTopic != _route.Topic)
             {
-                _route = _route with { Topic = packet.ResponseTopic };
+                _route = _route with { Topic = responseTopic };
             }
 
             InboundDecision decision = StateMachine.OnPacket(packet);
@@ -797,6 +798,8 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
 
         private static (uint Index, HybridLogicalClock Timestamp) AckKey(StreamIncomingPacket packet) => (packet.Header.Index, packet.Timestamp!);
 
+        // The exchange's own outcome tasks fault whenever it fails, which the application is told about. This only keeps one nobody
+        // awaits from being reported as unobserved, without the warning StreamingProtocol.Observe traces for a background send.
         private static void MarkObservedOnFault(Task task) =>
             task.ContinueWith(static t => _ = t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
     }

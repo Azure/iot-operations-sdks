@@ -442,21 +442,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         /// Ends the exchange with <paramref name="error"/> because of a received message that breaks the protocol or cannot be taken,
         /// answering with <paramref name="reply"/>.
         /// </summary>
-        public InboundDecision Reject(OutboundStatus reply, Exception error)
-        {
-            lock (_lock)
-            {
-                if (IsTerminalState(_state))
-                {
-                    return default;
-                }
-
-                EnterTerminal_NoLock(ExchangeState.Failed, error);
-            }
-
-            SignalTerminated();
-            return new InboundDecision(InboundAction.Ignore, reply);
-        }
+        public InboundDecision Reject(OutboundStatus reply, Exception error) => TryFail(error) ? new InboundDecision(InboundAction.Ignore, reply) : default;
 
         /// <summary>Records that this side hands over its own <c>last</c>.</summary>
         /// <returns>True if <c>last</c> is to be sent; false if this side may no longer produce (canceling, terminal, or already closed).</returns>

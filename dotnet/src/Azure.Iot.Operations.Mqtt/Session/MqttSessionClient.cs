@@ -824,7 +824,7 @@ namespace Azure.Iot.Operations.Mqtt.Session
                 return;
             }
 
-            foreach (Func<MqttClientDisconnectedEventArgs, Task> subscriber in sessionLost.GetInvocationList().Cast<Func<MqttClientDisconnectedEventArgs, Task>>())
+            foreach (Func<MqttClientDisconnectedEventArgs, Task> subscriber in sessionLost.GetInvocationList())
             {
                 try
                 {

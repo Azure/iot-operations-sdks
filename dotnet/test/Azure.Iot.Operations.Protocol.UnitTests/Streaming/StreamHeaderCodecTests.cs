@@ -166,10 +166,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         [InlineData(TimeSpan.TicksPerSecond + 1, 2u)]
         [InlineData(TimeSpan.TicksPerSecond * 10, 10u)]
         [InlineData((TimeSpan.TicksPerSecond * 10) - 1, 10u)]
-        [InlineData(TimeSpan.TicksPerSecond * 4294967295L, uint.MaxValue)]
-        [InlineData(TimeSpan.TicksPerSecond * 4294967300L, uint.MaxValue)]
-        [InlineData(long.MaxValue, uint.MaxValue)]
-        public void TryComputeRemainingTimeoutSeconds_RoundsUpAndClamps(long ticks, uint expected)
+        public void TryComputeRemainingTimeoutSeconds_RoundsUp(long ticks, uint expected)
         {
             Assert.True(StreamHeaderCodec.TryComputeRemainingTimeoutSeconds(TimeSpan.FromTicks(ticks), out uint seconds));
             Assert.Equal(expected, seconds);
@@ -189,7 +186,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         [InlineData(TimeSpan.TicksPerSecond * 5, 10u, 5u)]
         [InlineData(TimeSpan.TicksPerSecond * 30, 10u, 10u)] // capped at the remaining timeout
         [InlineData(TimeSpan.TicksPerSecond * 9 + 1, 9u, 9u)] // rounding up never exceeds the cap
-        [InlineData(TimeSpan.TicksPerSecond * 4294967295L, uint.MaxValue, uint.MaxValue)]
+        [InlineData(TimeSpan.TicksPerSecond * 4294967296L, 10u, 10u)]
         public void ComputeDataMessageExpirySeconds_RoundsUpAndCaps(long manualTicks, uint remaining, uint expected)
         {
             Assert.Equal(expected, StreamHeaderCodec.ComputeDataMessageExpirySeconds(TimeSpan.FromTicks(manualTicks), remaining));
@@ -198,19 +195,12 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         [Theory]
         [InlineData(0L)]
         [InlineData(-1L)]
-        [InlineData(TimeSpan.TicksPerSecond * 4294967296L)]
         public void ComputeDataMessageExpirySeconds_InvalidManualExpiry_ThrowsConfigurationInvalid(long manualTicks)
         {
             AkriMqttException ex = Assert.Throws<AkriMqttException>(() => StreamHeaderCodec.ComputeDataMessageExpirySeconds(TimeSpan.FromTicks(manualTicks), 10));
             Assert.Equal(AkriMqttErrorKind.ConfigurationInvalid, ex.Kind);
             Assert.True(ex.IsShallow);
             Assert.False(ex.IsRemote);
-        }
-
-        [Fact]
-        public void ComputeDataMessageExpirySeconds_ZeroRemainingTimeout_Throws()
-        {
-            Assert.Throws<ArgumentOutOfRangeException>(() => StreamHeaderCodec.ComputeDataMessageExpirySeconds(null, 0));
         }
 
         #endregion
@@ -241,7 +231,6 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.Equal(2u, packet.Header.Index);
             Assert.Equal(10u, packet.Header.TimeoutSeconds);
             Assert.Equal(5u, packet.Header.LivenessIntervalSeconds);
-            Assert.Equal("1.0", packet.ProtocolVersion);
             Assert.Equal(hlc, packet.Timestamp);
             Assert.Equal(InvokerClientId, packet.Partition);
             Assert.Equal(ResponseTopic, packet.ResponseTopic);
@@ -364,7 +353,6 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             StreamPacketValidationResult result = StreamHeaderCodec.ValidateIncomingPacket(message, isRequestDirection: false, isKnownCorrelation: true);
 
             Assert.True(result.IsValid);
-            Assert.Equal("1.7", result.Packet.ProtocolVersion);
         }
 
         [Fact]
