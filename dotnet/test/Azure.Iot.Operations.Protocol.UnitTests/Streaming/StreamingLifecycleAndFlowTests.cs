@@ -864,6 +864,50 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         }
 
         [Fact]
+        public async Task RequestLastAtIndexZeroForAnUnknownCorrelationIsAnsweredWithBadRequestWithoutInvokingTheHandler()
+        {
+            await using Harness h = await Harness.CreateAsync();
+            int handlerCalls = 0;
+            await using LcExecutor executor = h.NewCountingExecutor(() => Interlocked.Increment(ref handlerCalls));
+            await executor.StartAsync();
+            await using InMemoryMqttClient raw = await h.ConnectRawClientAsync();
+
+            Guid correlationId = Guid.NewGuid();
+            await raw.PublishAsync(RawMessage(correlationId, "c:0:last:60"));
+
+            MqttApplicationMessage reply = await WaitForReplyAsync(raw, correlationId);
+            Assert.Equal("400", StatusOf(reply));
+            Assert.Equal("s:0", StreamOf(reply));
+            await h.SettleAsync();
+            Assert.Equal(0, Volatile.Read(ref handlerCalls));
+        }
+
+        [Fact]
+        public async Task TombstoneKeepsTheCorrelationFromBeginningAgainUntilEvictedAfterTwiceTheExchangeTimeout()
+        {
+            await using Harness h = await Harness.CreateAsync();
+            int handlerCalls = 0;
+            await using LcExecutor executor = h.NewCountingExecutor(() => Interlocked.Increment(ref handlerCalls));
+            await executor.StartAsync();
+            await using InMemoryMqttClient raw = await h.ConnectRawClientAsync();
+
+            Guid correlationId = Guid.NewGuid();
+            await raw.PublishAsync(RawMessage(correlationId, "d:0:10", payload: "x", hlcCounter: 0));
+            await WaitUntilAsync(() => Volatile.Read(ref handlerCalls) == 1, "the handler was invoked");
+
+            // The exchange times out at T, and its tombstone keeps a new first entry from beginning it again.
+            h.Time.Advance(TimeSpan.FromSeconds(10));
+            await raw.PublishAsync(RawMessage(correlationId, "d:0:10", payload: "x", hlcCounter: 1));
+            await h.SettleAsync();
+            Assert.Equal(1, Volatile.Read(ref handlerCalls));
+
+            // The tombstone is evicted twice the exchange timeout later, so the correlation is unknown again.
+            h.Time.Advance(TimeSpan.FromSeconds(20));
+            await raw.PublishAsync(RawMessage(correlationId, "d:0:10", payload: "x", hlcCounter: 2));
+            await WaitUntilAsync(() => Volatile.Read(ref handlerCalls) == 2, "the handler was invoked again");
+        }
+
+        [Fact]
         public async Task StreamingExecutorOnTheSameClientAndTopicLeavesUnaryRequestsToTheUnaryExecutor()
         {
             await using Harness h = await Harness.CreateAsync();
