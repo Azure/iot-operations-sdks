@@ -126,6 +126,34 @@ namespace Azure.Iot.Operations.Protocol.UnitTests
         }
 
         [Fact]
+        public async Task UpdatesWithinOneMillisecondKeepIncreasing()
+        {
+            HybridLogicalClock hlc = new();
+            HybridLogicalClock previous = new(hlc);
+
+            // A thousand updates take far less than a thousand milliseconds, so many of them share a millisecond.
+            for (int i = 0; i < 1000; i++)
+            {
+                await hlc.UpdateNowAsync();
+                Assert.True(hlc.CompareTo(previous) > 0, $"Update {i} did not move the clock forward: {previous} -> {hlc}");
+                previous = new HybridLogicalClock(hlc);
+            }
+        }
+
+        [Fact]
+        public async Task UpdateWithOtherWithinOneMillisecondMovesPastTheOther()
+        {
+            HybridLogicalClock hlc = new(nodeId: "local");
+
+            for (int i = 0; i < 100; i++)
+            {
+                HybridLogicalClock other = new(DateTime.UtcNow, 5, "remote");
+                await hlc.UpdateWithOtherAsync(other);
+                Assert.True(hlc.CompareTo(other) > 0, $"Update {i} did not move past {other}: {hlc}");
+            }
+        }
+
+        [Fact]
         public void EncodeFromStringSuccess()
         {
             int expectedCounter = 12;
