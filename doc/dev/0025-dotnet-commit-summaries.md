@@ -84,3 +84,14 @@
   1. Cleared `_subscriptionTopic = null` under `_lock` in `StreamingCommandExecutor.SessionLostCallbackAsync` (matching `StreamingCommandInvoker`), eliminating a 5-second `UNSUBSCRIBE` disposal stall after executor session loss.
   2. Scoped the `$share` subscription topic filter in `ConcurrencyStreamingExecutor` by `{testId}` so concurrent test runs against the same broker never collide on the shared group.
 - **Validation**: Full live-broker streaming integration suite passed **44/44** tests against Mosquitto 2.1.4, and `Protocol.UnitTests` passed **756/756** tests with 0 warnings/errors.
+
+## Commits 12–18 — Wave 7: Simplification Pass
+
+- **`d557e3735` Inbound parsing**: canonical `<uint>` via `uint.TryParse(NumberStyles.None)`; `__stream` split once in `ValidateIncomingPacket`; one `505` branch; dropped `StreamIncomingPacket` pass-through properties, `DiscardReason`, `GetDiagnosticIndex` and `FormatStreamHeader` self-checks.
+- **`e40ef1644` Outgoing messages**: `CreateDataMessage` / `CreateControlMessage` / `CreateStatusMessage` over a `StreamRoute` record replace `StreamOutgoingPacket` and the self-validating `BuildOutgoingMessage`; user property names are validated in one place.
+- **`89d117a43` Errors**: `StreamStatusCode` is the only status-code source; every `AkriMqttException` is built by one `Create` helper; `415` is classified by exact header names.
+- **`1708f76f4` BCL helpers**: `Channel<T>` replaces `InboundStreamBuffer`, `SemaphoreSlim` replaces `BatchPullSignal`, `HlcDeduplicator` compares `HybridLogicalClock` directly, `ManualAckTracker` keys by `(index, HLC)`.
+- **`4c2d0423a` One exchange object**: `ExchangeHandle` owns the state machine, buffer, produced stream and timers; `ExchangeTable`, `OutboundStreamPump` and `StreamingClock` (with their white-box tests) are removed; `ManualTimeProvider` moved to its own test file.
+- **`2d0073804` Tests**: end-to-end coverage for executor tombstone eviction after 2xT and an unknown-correlation `c:0:last` (`400`).
+- **`0303564c5` Review fixes**: deadline and eviction timers re-arm until due, so exchanges longer than ~49.7 days no longer time out early; an invocation racing `DisposeAsync` is rejected.
+- **Validation**: `Protocol.UnitTests` 683/683 passed (2 pre-existing skips), solution build 0 warnings/errors; live-broker suites left to CI.
