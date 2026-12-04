@@ -194,7 +194,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
 
         public async Task CancelAsync(Dictionary<string, string>? userProperties = null, CancellationToken cancellationToken = default)
         {
-            StreamingProtocol.ValidateCancellationUserProperties(userProperties, _options.CommandName);
+            StreamHeaderCodec.ValidateUserProperties(userProperties, _options.CommandName);
 
             if (StateMachine.TryInitiateCancel(userProperties) == CancelInitiation.Initiated)
             {
@@ -314,7 +314,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             InboundDecision decision = StateMachine.RejectBeforeHandler(violation.StatusCode, violation.ReferenceIndex, error);
             if (decision.ReplyStatusCode != null)
             {
-                StreamingProtocol.Observe(Pump.SendStatusAsync(new OutboundStatus(violation.StatusCode, violation.ReferenceIndex, Violation: violation)));
+                StreamingProtocol.Observe(Pump.SendStatusAsync(OutboundStatus.For(violation)));
             }
         }
 
@@ -400,7 +400,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
                     StreamingProtocol.ViolationToError(violation, CorrelationId, _options.CommandName));
                 if (decision.ReplyStatusCode != null)
                 {
-                    StreamingProtocol.Observe(Pump.SendStatusAsync(new OutboundStatus(violation.StatusCode, violation.ReferenceIndex, Violation: violation)));
+                    StreamingProtocol.Observe(Pump.SendStatusAsync(OutboundStatus.For(violation)));
                 }
 
                 return;
@@ -626,29 +626,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         private const string ContentTypeHeader = "Content Type";
 
         /// <summary>
-        /// Rejects cancellation reasons whose names are empty or reserved for the protocol (<c>__</c>) or the broker (<c>$</c>).
-        /// </summary>
-        public static void ValidateCancellationUserProperties(IReadOnlyDictionary<string, string>? userProperties, string? commandName)
-        {
-            if (userProperties == null)
-            {
-                return;
-            }
-
-            foreach (string name in userProperties.Keys)
-            {
-                if (string.IsNullOrEmpty(name) || !StreamHeaderCodec.IsApplicationUserPropertyName(name))
-                {
-                    throw AkriMqttException.GetArgumentInvalidException(
-                        commandName,
-                        "userProperties",
-                        name,
-                        $"User property '{name}' is invalid: names must not be empty or start with '__' or '$', which are reserved for the protocol and the broker.");
-                }
-            }
-        }
-
-        /// <summary>
         /// The error reported locally for a protocol violation this side detected on a received message.
         /// </summary>
         public static AkriMqttException ViolationToError(StreamProtocolViolation violation, Guid correlationId, string? commandName)
@@ -687,37 +664,13 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         /// <summary>
         /// Sends a response-direction status for an exchange the executor holds no running state for, without waiting for it.
         /// </summary>
-        public static void PublishResponseStatus(
-            IMqttPubSubClient mqttClient,
-            string responseTopic,
-            Guid correlationId,
-            uint statusCode,
-            uint referenceIndex,
-            string? statusMessage,
-            uint? timeoutSeconds,
-            StreamProtocolViolation? violation = null)
+        public static void PublishResponseStatus(IMqttPubSubClient mqttClient, string responseTopic, Guid correlationId, OutboundStatus status, uint? timeoutSeconds)
         {
-            MqttApplicationMessage message;
-            try
-            {
-                message = StreamHeaderCodec.BuildOutgoingMessage(new StreamOutgoingPacket
-                {
-                    Topic = responseTopic,
-                    CorrelationData = correlationId.ToByteArray(),
-                    Header = StreamHeader.ForStatus(referenceIndex),
-                    IsRequestDirection = false,
-                    MessageExpirySeconds = Math.Max(1u, timeoutSeconds ?? DefaultUnknownTimeoutSeconds),
-                    StatusCode = violation == null ? statusCode : null,
-                    StatusMessage = statusMessage,
-                    Violation = violation,
-                });
-            }
-            catch (Exception ex)
-            {
-                Trace.TraceWarning($"Could not build streaming status {statusCode} for correlation {correlationId}: {ex.Message}");
-                return;
-            }
-
+            MqttApplicationMessage message = StreamHeaderCodec.CreateStatusMessage(
+                new StreamRoute(responseTopic, correlationId),
+                StreamHeader.ForStatus(status.ReferenceIndex),
+                Math.Max(1u, timeoutSeconds ?? DefaultUnknownTimeoutSeconds),
+                status);
             Observe(PublishAsync(mqttClient, message));
         }
 

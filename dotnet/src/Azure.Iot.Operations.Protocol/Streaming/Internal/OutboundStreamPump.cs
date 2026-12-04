@@ -34,27 +34,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
     }
 
     /// <summary>
-    /// A status message to send on the produced topic.
-    /// </summary>
-    /// <param name="StatusCode">The <c>__stat</c> value; must agree with <paramref name="Violation"/> when both are set.</param>
-    /// <param name="ReferenceIndex">
-    /// For a status about a received message, that message's index; <c>0</c> for a status about the whole exchange.
-    /// </param>
-    /// <param name="StatusMessage">An optional human-readable <c>__stMsg</c>.</param>
-    /// <param name="UserProperties">Application user properties; allowed on a <c>499</c> status only.</param>
-    /// <param name="Violation">A protocol violation being reported.</param>
-    /// <param name="ApplicationErrorCode">ADR 21 <c>AppErrCode</c>; allowed on a <c>500</c> status only.</param>
-    /// <param name="ApplicationErrorPayload">ADR 21 <c>AppErrPayload</c>; allowed on a <c>500</c> status only.</param>
-    internal sealed record OutboundStatus(
-        uint StatusCode,
-        uint ReferenceIndex = 0,
-        string? StatusMessage = null,
-        IReadOnlyDictionary<string, string>? UserProperties = null,
-        StreamProtocolViolation? Violation = null,
-        string? ApplicationErrorCode = null,
-        string? ApplicationErrorPayload = null);
-
-    /// <summary>
     /// Configuration of an <see cref="OutboundStreamPump{TPayload}"/>.
     /// </summary>
     internal sealed class OutboundStreamPumpOptions
@@ -336,16 +315,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         public Task<OutboundPublishOutcome> SendStatusAsync(OutboundStatus status)
         {
             ArgumentNullException.ThrowIfNull(status);
-            if (status.UserProperties != null)
-            {
-                foreach (string name in status.UserProperties.Keys)
-                {
-                    if (string.IsNullOrEmpty(name) || !StreamHeaderCodec.IsApplicationUserPropertyName(name))
-                    {
-                        throw AkriMqttException.GetArgumentInvalidException(null, "userProperties", name, "User property names must not be empty or start with '__' or '$'.");
-                    }
-                }
-            }
 
             OutboundItem? item;
             lock (_lock)
@@ -737,7 +706,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
                     dataIndex = _handedOverDataCount;
                 }
 
-                message = StreamHeaderCodec.BuildOutgoingMessage(BuildPacket(item, dataIndex, remainingSeconds, timestamp));
+                message = BuildMessage(item, dataIndex, remainingSeconds, timestamp);
             }
             catch (OperationCanceledException) when (stopToken.IsCancellationRequested)
             {
@@ -829,40 +798,24 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             return timestamp ?? new HybridLogicalClock(DateTime.UtcNow, 0, applicationHlc.NodeId);
         }
 
-        private StreamOutgoingPacket BuildPacket(OutboundItem item, uint dataIndex, uint remainingSeconds, HybridLogicalClock? timestamp)
+        private MqttApplicationMessage BuildMessage(OutboundItem item, uint dataIndex, uint remainingSeconds, HybridLogicalClock? timestamp)
         {
             uint? timeout = _options.IsRequestDirection ? remainingSeconds : null;
             uint? liveness = _options.IsRequestDirection ? _livenessSeconds : null;
+            StreamRoute route = new(_options.Topic, _options.CorrelationId, _options.ResponseTopic, _options.Partition, _options.SourceId);
 
-            (StreamHeader header, uint expiry) = item.Kind switch
+            return item.Kind switch
             {
-                OutboundItemKind.Data => (StreamHeader.ForData(dataIndex, timeout, liveness), StreamHeaderCodec.ComputeDataMessageExpirySeconds(item.MessageExpiry, remainingSeconds)),
-                OutboundItemKind.Last => (StreamHeader.ForControl(dataIndex, StreamControlWord.Last, timeout, liveness), remainingSeconds),
-                OutboundItemKind.Alive => (StreamHeader.ForControl(dataIndex, StreamControlWord.Alive, timeout, liveness), _livenessSeconds ?? remainingSeconds),
-                _ => (StreamHeader.ForStatus(item.Status!.ReferenceIndex, timeout, liveness), remainingSeconds),
-            };
-
-            OutboundStatus? status = item.Status;
-            return new StreamOutgoingPacket
-            {
-                Topic = _options.Topic,
-                CorrelationData = _options.CorrelationId.ToByteArray(),
-                Header = header,
-                IsRequestDirection = _options.IsRequestDirection,
-                MessageExpirySeconds = expiry,
-                ResponseTopic = _options.ResponseTopic,
-                Partition = _options.Partition,
-                SourceId = _options.SourceId,
-                Timestamp = timestamp,
-                Payload = item.Payload?.SerializedPayload ?? default,
-                ContentType = item.Payload?.ContentType,
-                PayloadFormatIndicator = item.Payload?.PayloadFormatIndicator ?? MqttPayloadFormatIndicator.Unspecified,
-                UserProperties = item.Kind == OutboundItemKind.Data ? item.Metadata!.UserData : status?.UserProperties,
-                StatusCode = status?.Violation == null ? status?.StatusCode : null,
-                StatusMessage = status?.StatusMessage,
-                Violation = status?.Violation,
-                ApplicationErrorCode = status?.ApplicationErrorCode,
-                ApplicationErrorPayload = status?.ApplicationErrorPayload,
+                OutboundItemKind.Data => StreamHeaderCodec.CreateDataMessage(
+                    route,
+                    StreamHeader.ForData(dataIndex, timeout, liveness),
+                    StreamHeaderCodec.ComputeDataMessageExpirySeconds(item.MessageExpiry, remainingSeconds),
+                    timestamp!,
+                    item.Payload!,
+                    item.Metadata!.UserData),
+                OutboundItemKind.Last => StreamHeaderCodec.CreateControlMessage(route, StreamHeader.ForControl(dataIndex, StreamControlWord.Last, timeout, liveness), remainingSeconds, timestamp!),
+                OutboundItemKind.Alive => StreamHeaderCodec.CreateControlMessage(route, StreamHeader.ForControl(dataIndex, StreamControlWord.Alive, timeout, liveness), _livenessSeconds ?? remainingSeconds, timestamp!),
+                _ => StreamHeaderCodec.CreateStatusMessage(route, StreamHeader.ForStatus(item.Status!.ReferenceIndex, timeout, liveness), remainingSeconds, item.Status),
             };
         }
 

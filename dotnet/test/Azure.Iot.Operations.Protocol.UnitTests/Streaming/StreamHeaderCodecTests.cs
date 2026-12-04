@@ -869,28 +869,23 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
 
         #endregion
 
-        #region Outgoing builder
+        #region Outgoing builders
+
+        private static readonly StreamRoute RequestRoute = new(CommandTopic, CorrelationId, ResponseTopic, InvokerClientId, InvokerClientId);
+
+        private static readonly StreamRoute ResponseRoute = new(ResponseTopic, CorrelationId);
 
         [Fact]
-        public void Build_RequestData_CarriesAllRequiredProperties()
+        public void CreateDataMessage_Request_CarriesAllRequiredProperties()
         {
             HybridLogicalClock hlc = new(DateTime.UtcNow, 1, "node-a");
-            MqttApplicationMessage message = StreamHeaderCodec.BuildOutgoingMessage(new StreamOutgoingPacket
-            {
-                Topic = CommandTopic,
-                CorrelationData = CorrelationId.ToByteArray(),
-                Header = StreamHeader.ForData(0, 7200, 10),
-                IsRequestDirection = true,
-                MessageExpirySeconds = 30,
-                ResponseTopic = ResponseTopic,
-                Partition = InvokerClientId,
-                SourceId = InvokerClientId,
-                Timestamp = hlc,
-                Payload = new ReadOnlySequence<byte>(Encoding.UTF8.GetBytes("payload")),
-                ContentType = "text/plain",
-                PayloadFormatIndicator = MqttPayloadFormatIndicator.CharacterData,
-                UserProperties = new Dictionary<string, string> { ["color"] = "blue" },
-            });
+            MqttApplicationMessage message = StreamHeaderCodec.CreateDataMessage(
+                RequestRoute,
+                StreamHeader.ForData(0, 7200, 10),
+                30,
+                hlc,
+                new SerializedPayloadContext(new ReadOnlySequence<byte>(Encoding.UTF8.GetBytes("payload")), "text/plain", MqttPayloadFormatIndicator.CharacterData),
+                new Dictionary<string, string> { ["color"] = "blue" });
 
             Assert.Equal(CommandTopic, message.Topic);
             Assert.Equal(MqttQualityOfServiceLevel.AtLeastOnce, message.QualityOfServiceLevel);
@@ -900,7 +895,6 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.Equal("text/plain", message.ContentType);
             Assert.Equal(MqttPayloadFormatIndicator.CharacterData, message.PayloadFormatIndicator);
             Assert.Equal("payload", message.ConvertPayloadToString());
-            Assert.Equal("1.0", GetUserProperty(message, AkriSystemProperties.ProtocolVersion));
             Assert.Equal(StreamingVersion.VersionString, GetUserProperty(message, AkriSystemProperties.ProtocolVersion));
             Assert.Equal("d:0:7200:10", GetUserProperty(message, StreamHeaderCodec.StreamPropertyName));
             Assert.Equal(InvokerClientId, GetUserProperty(message, StreamHeaderCodec.PartitionPropertyName));
@@ -915,17 +909,9 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         }
 
         [Fact]
-        public void Build_ResponseControl_OmitsRequestOnlyProperties()
+        public void CreateControlMessage_Response_OmitsRequestOnlyProperties()
         {
-            MqttApplicationMessage message = StreamHeaderCodec.BuildOutgoingMessage(new StreamOutgoingPacket
-            {
-                Topic = ResponseTopic,
-                CorrelationData = CorrelationId.ToByteArray(),
-                Header = StreamHeader.ForControl(7, StreamControlWord.Last),
-                IsRequestDirection = false,
-                MessageExpirySeconds = 12,
-                Timestamp = new HybridLogicalClock(nodeId: "node-b"),
-            });
+            MqttApplicationMessage message = StreamHeaderCodec.CreateControlMessage(ResponseRoute, StreamHeader.ForControl(7, StreamControlWord.Last), 12, new HybridLogicalClock(nodeId: "node-b"));
 
             Assert.Equal("c:7:last", GetUserProperty(message, StreamHeaderCodec.StreamPropertyName));
             Assert.Null(message.ResponseTopic);
@@ -938,19 +924,9 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         }
 
         [Fact]
-        public void Build_RequestAlive_RoundTrips()
+        public void CreateControlMessage_RequestAlive_RoundTrips()
         {
-            MqttApplicationMessage message = StreamHeaderCodec.BuildOutgoingMessage(new StreamOutgoingPacket
-            {
-                Topic = CommandTopic,
-                CorrelationData = CorrelationId.ToByteArray(),
-                Header = StreamHeader.ForControl(1, StreamControlWord.Alive, 7189, 10),
-                IsRequestDirection = true,
-                MessageExpirySeconds = 10,
-                ResponseTopic = ResponseTopic,
-                Partition = InvokerClientId,
-                Timestamp = new HybridLogicalClock(nodeId: "node-a"),
-            });
+            MqttApplicationMessage message = StreamHeaderCodec.CreateControlMessage(RequestRoute, StreamHeader.ForControl(1, StreamControlWord.Alive, 7189, 10), 10, new HybridLogicalClock(nodeId: "node-a"));
 
             Assert.Equal("c:1:alive:7189:10", GetUserProperty(message, StreamHeaderCodec.StreamPropertyName));
             StreamPacketValidationResult result = StreamHeaderCodec.ValidateIncomingPacket(message, isRequestDirection: true, isKnownCorrelation: true);
@@ -959,21 +935,13 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         }
 
         [Fact]
-        public void Build_FailedStatus_CarriesApplicationErrorAndRoundTrips()
+        public void CreateStatusMessage_Failed_CarriesApplicationErrorAndRoundTrips()
         {
-            MqttApplicationMessage message = StreamHeaderCodec.BuildOutgoingMessage(new StreamOutgoingPacket
-            {
-                Topic = ResponseTopic,
-                CorrelationData = CorrelationId.ToByteArray(),
-                Header = StreamHeader.ForStatus(0),
-                IsRequestDirection = false,
-                MessageExpirySeconds = 5,
-                StatusCode = StreamStatusCode.Failed,
-                StatusMessage = "boom",
-                ApplicationErrorCode = "Code",
-                ApplicationErrorPayload = "{}",
-                Timestamp = new HybridLogicalClock(),
-            });
+            MqttApplicationMessage message = StreamHeaderCodec.CreateStatusMessage(
+                ResponseRoute,
+                StreamHeader.ForStatus(0),
+                5,
+                new OutboundStatus(StreamStatusCode.Failed, 0, "boom", ApplicationErrorCode: "Code", ApplicationErrorPayload: "{}"));
 
             Assert.Equal("s:0", GetUserProperty(message, StreamHeaderCodec.StreamPropertyName));
             Assert.Equal("500", GetUserProperty(message, AkriSystemProperties.Status));
@@ -990,20 +958,13 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         }
 
         [Fact]
-        public void Build_CancelStatus_CarriesReasonUserPropertiesAndRoundTrips()
+        public void CreateStatusMessage_Canceled_CarriesReasonUserPropertiesAndRoundTrips()
         {
-            MqttApplicationMessage message = StreamHeaderCodec.BuildOutgoingMessage(new StreamOutgoingPacket
-            {
-                Topic = CommandTopic,
-                CorrelationData = CorrelationId.ToByteArray(),
-                Header = StreamHeader.ForStatus(0, 42),
-                IsRequestDirection = true,
-                MessageExpirySeconds = 42,
-                ResponseTopic = ResponseTopic,
-                Partition = InvokerClientId,
-                StatusCode = StreamStatusCode.Canceled,
-                UserProperties = new Dictionary<string, string> { ["reason"] = "shutdown" },
-            });
+            MqttApplicationMessage message = StreamHeaderCodec.CreateStatusMessage(
+                RequestRoute,
+                StreamHeader.ForStatus(0, 42),
+                42,
+                new OutboundStatus(StreamStatusCode.Canceled, UserProperties: new Dictionary<string, string> { ["reason"] = "shutdown" }));
 
             Assert.Equal("s:0:42", GetUserProperty(message, StreamHeaderCodec.StreamPropertyName));
             Assert.Equal("499", GetUserProperty(message, AkriSystemProperties.Status));
@@ -1015,7 +976,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         }
 
         [Fact]
-        public void Build_VersionViolationStatus_CarriesVersionDiagnostics()
+        public void CreateStatusMessage_VersionViolation_CarriesVersionDiagnostics()
         {
             MqttApplicationMessage incoming = ResponseMessage("d:3", new HybridLogicalClock());
             RemoveUserProperty(incoming, AkriSystemProperties.ProtocolVersion);
@@ -1023,17 +984,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             StreamPacketValidationResult validation = StreamHeaderCodec.ValidateIncomingPacket(incoming, isRequestDirection: false, isKnownCorrelation: true);
             Assert.True(validation.IsProtocolViolation);
 
-            MqttApplicationMessage message = StreamHeaderCodec.BuildOutgoingMessage(new StreamOutgoingPacket
-            {
-                Topic = CommandTopic,
-                CorrelationData = CorrelationId.ToByteArray(),
-                Header = StreamHeader.ForStatus(validation.Violation.ReferenceIndex, 9),
-                IsRequestDirection = true,
-                MessageExpirySeconds = 9,
-                ResponseTopic = ResponseTopic,
-                Partition = InvokerClientId,
-                Violation = validation.Violation,
-            });
+            MqttApplicationMessage message = StreamHeaderCodec.CreateStatusMessage(RequestRoute, StreamHeader.ForStatus(validation.Violation.ReferenceIndex, 9), 9, OutboundStatus.For(validation.Violation));
 
             Assert.Equal("s:3:9", GetUserProperty(message, StreamHeaderCodec.StreamPropertyName));
             Assert.Equal("505", GetUserProperty(message, AkriSystemProperties.Status));
@@ -1050,52 +1001,16 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         [InlineData("__stream")]
         [InlineData("$partition")]
         [InlineData("$high_priority")]
-        public void Build_ReservedUserPropertyName_Throws(string name)
+        public void CreateDataMessage_ReservedUserPropertyName_Throws(string name)
         {
-            AkriMqttException ex = Assert.Throws<AkriMqttException>(() => StreamHeaderCodec.BuildOutgoingMessage(new StreamOutgoingPacket
-            {
-                Topic = ResponseTopic,
-                CorrelationData = CorrelationId.ToByteArray(),
-                Header = StreamHeader.ForData(0),
-                IsRequestDirection = false,
-                MessageExpirySeconds = 5,
-                Timestamp = new HybridLogicalClock(),
-                UserProperties = new Dictionary<string, string> { [name] = "x" },
-            }));
+            AkriMqttException ex = Assert.Throws<AkriMqttException>(() => StreamHeaderCodec.CreateDataMessage(
+                ResponseRoute,
+                StreamHeader.ForData(0),
+                5,
+                new HybridLogicalClock(),
+                new SerializedPayloadContext(ReadOnlySequence<byte>.Empty, null, MqttPayloadFormatIndicator.Unspecified),
+                new Dictionary<string, string> { [name] = "x" }));
             Assert.Equal(AkriMqttErrorKind.ConfigurationInvalid, ex.Kind);
-        }
-
-        [Fact]
-        public void Build_InvalidCombinations_Throw()
-        {
-            byte[] correlation = CorrelationId.ToByteArray();
-            HybridLogicalClock hlc = new();
-
-            // Request direction without a timeout, and response direction with one.
-            Assert.Throws<ArgumentException>(() => StreamHeaderCodec.BuildOutgoingMessage(new StreamOutgoingPacket { Topic = CommandTopic, CorrelationData = correlation, Header = StreamHeader.ForData(0), IsRequestDirection = true, MessageExpirySeconds = 5, ResponseTopic = ResponseTopic, Partition = InvokerClientId, Timestamp = hlc }));
-            Assert.Throws<ArgumentException>(() => StreamHeaderCodec.BuildOutgoingMessage(new StreamOutgoingPacket { Topic = ResponseTopic, CorrelationData = correlation, Header = StreamHeader.ForData(0, 5), IsRequestDirection = false, MessageExpirySeconds = 5, Timestamp = hlc }));
-
-            // Request direction without routing properties.
-            Assert.Throws<ArgumentException>(() => StreamHeaderCodec.BuildOutgoingMessage(new StreamOutgoingPacket { Topic = CommandTopic, CorrelationData = correlation, Header = StreamHeader.ForData(0, 5), IsRequestDirection = true, MessageExpirySeconds = 5, ResponseTopic = ResponseTopic, Timestamp = hlc }));
-            Assert.Throws<ArgumentException>(() => StreamHeaderCodec.BuildOutgoingMessage(new StreamOutgoingPacket { Topic = CommandTopic, CorrelationData = correlation, Header = StreamHeader.ForData(0, 5), IsRequestDirection = true, MessageExpirySeconds = 5, Partition = InvokerClientId, Timestamp = hlc }));
-
-            // Zero expiry, missing timestamp on data/control.
-            Assert.Throws<ArgumentException>(() => StreamHeaderCodec.BuildOutgoingMessage(new StreamOutgoingPacket { Topic = ResponseTopic, CorrelationData = correlation, Header = StreamHeader.ForData(0), IsRequestDirection = false, MessageExpirySeconds = 0, Timestamp = hlc }));
-            Assert.Throws<ArgumentException>(() => StreamHeaderCodec.BuildOutgoingMessage(new StreamOutgoingPacket { Topic = ResponseTopic, CorrelationData = correlation, Header = StreamHeader.ForControl(0, StreamControlWord.Last), IsRequestDirection = false, MessageExpirySeconds = 5 }));
-
-            // Control with payload or user properties.
-            Assert.Throws<ArgumentException>(() => StreamHeaderCodec.BuildOutgoingMessage(new StreamOutgoingPacket { Topic = ResponseTopic, CorrelationData = correlation, Header = StreamHeader.ForControl(0, StreamControlWord.Last), IsRequestDirection = false, MessageExpirySeconds = 5, Timestamp = hlc, Payload = new ReadOnlySequence<byte>([1]) }));
-            Assert.Throws<ArgumentException>(() => StreamHeaderCodec.BuildOutgoingMessage(new StreamOutgoingPacket { Topic = ResponseTopic, CorrelationData = correlation, Header = StreamHeader.ForControl(0, StreamControlWord.Alive), IsRequestDirection = false, MessageExpirySeconds = 5, Timestamp = hlc, UserProperties = new Dictionary<string, string> { ["a"] = "b" } }));
-
-            // Status without a code, with a content type, with user properties on a non-cancel, or with AppErr on a non-failure.
-            Assert.Throws<ArgumentException>(() => StreamHeaderCodec.BuildOutgoingMessage(new StreamOutgoingPacket { Topic = ResponseTopic, CorrelationData = correlation, Header = StreamHeader.ForStatus(0), IsRequestDirection = false, MessageExpirySeconds = 5 }));
-            Assert.Throws<ArgumentException>(() => StreamHeaderCodec.BuildOutgoingMessage(new StreamOutgoingPacket { Topic = ResponseTopic, CorrelationData = correlation, Header = StreamHeader.ForStatus(0), IsRequestDirection = false, MessageExpirySeconds = 5, StatusCode = 499, ContentType = "text/plain" }));
-            Assert.Throws<ArgumentException>(() => StreamHeaderCodec.BuildOutgoingMessage(new StreamOutgoingPacket { Topic = ResponseTopic, CorrelationData = correlation, Header = StreamHeader.ForStatus(0), IsRequestDirection = false, MessageExpirySeconds = 5, StatusCode = 500, UserProperties = new Dictionary<string, string> { ["a"] = "b" } }));
-            Assert.Throws<ArgumentException>(() => StreamHeaderCodec.BuildOutgoingMessage(new StreamOutgoingPacket { Topic = ResponseTopic, CorrelationData = correlation, Header = StreamHeader.ForStatus(0), IsRequestDirection = false, MessageExpirySeconds = 5, StatusCode = 408, ApplicationErrorCode = "Code" }));
-            Assert.Throws<ArgumentException>(() => StreamHeaderCodec.BuildOutgoingMessage(new StreamOutgoingPacket { Topic = ResponseTopic, CorrelationData = correlation, Header = StreamHeader.ForStatus(0), IsRequestDirection = false, MessageExpirySeconds = 5, StatusCode = 500, ApplicationErrorPayload = "{}" }));
-
-            // Status properties on a data message.
-            Assert.Throws<ArgumentException>(() => StreamHeaderCodec.BuildOutgoingMessage(new StreamOutgoingPacket { Topic = ResponseTopic, CorrelationData = correlation, Header = StreamHeader.ForData(0), IsRequestDirection = false, MessageExpirySeconds = 5, Timestamp = hlc, StatusCode = 500 }));
         }
 
         #endregion

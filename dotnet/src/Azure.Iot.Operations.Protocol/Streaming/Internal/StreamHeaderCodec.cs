@@ -194,56 +194,31 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
     }
 
     /// <summary>
-    /// Everything needed to build one outgoing streaming PUBLISH with <see cref="StreamHeaderCodec.BuildOutgoingMessage"/>.
+    /// Where one side's messages for an exchange go: the topic it produces on and the correlation, plus, on the request
+    /// direction, the response topic, <c>$partition</c>, and optional <c>__srcId</c>.
     /// </summary>
-    internal sealed class StreamOutgoingPacket
+    internal sealed record StreamRoute(string Topic, Guid CorrelationId, string? ResponseTopic = null, string? Partition = null, string? SourceId = null);
+
+    /// <summary>
+    /// A status message to send.
+    /// </summary>
+    /// <param name="StatusCode">The <c>__stat</c> value.</param>
+    /// <param name="ReferenceIndex">For a status about a received message, that message's index; <c>0</c> for the whole exchange.</param>
+    /// <param name="StatusMessage">An optional <c>__stMsg</c>; defaults to the violation's message.</param>
+    /// <param name="UserProperties">The reason for a cancellation; on a <c>499</c> status only.</param>
+    /// <param name="Violation">The diagnostics of a protocol violation being reported.</param>
+    /// <param name="ApplicationErrorCode">ADR 21 <c>AppErrCode</c>; on a <c>500</c> status only.</param>
+    /// <param name="ApplicationErrorPayload">ADR 21 <c>AppErrPayload</c>; on a <c>500</c> status only.</param>
+    internal sealed record OutboundStatus(
+        uint StatusCode,
+        uint ReferenceIndex = 0,
+        string? StatusMessage = null,
+        IReadOnlyDictionary<string, string>? UserProperties = null,
+        StreamProtocolViolation? Violation = null,
+        string? ApplicationErrorCode = null,
+        string? ApplicationErrorPayload = null)
     {
-        public required string Topic { get; init; }
-
-        public required byte[] CorrelationData { get; init; }
-
-        public required StreamHeader Header { get; init; }
-
-        /// <summary>True for invoker → executor (command topic); false for executor → invoker (response topic).</summary>
-        public required bool IsRequestDirection { get; init; }
-
-        /// <summary>The MQTT message expiry interval; must be at least 1 (see <see cref="StreamHeaderCodec.ComputeDataMessageExpirySeconds"/>).</summary>
-        public required uint MessageExpirySeconds { get; init; }
-
-        /// <summary>Required on the request direction.</summary>
-        public string? ResponseTopic { get; init; }
-
-        /// <summary>The <c>$partition</c> value (the invoker's client id); required on the request direction.</summary>
-        public string? Partition { get; init; }
-
-        /// <summary>The optional <c>__srcId</c>; emitted on the request direction only.</summary>
-        public string? SourceId { get; init; }
-
-        /// <summary>The producer's HLC timestamp; required on data and control messages, not emitted on status messages.</summary>
-        public HybridLogicalClock? Timestamp { get; init; }
-
-        public ReadOnlySequence<byte> Payload { get; init; } = ReadOnlySequence<byte>.Empty;
-
-        public string? ContentType { get; init; }
-
-        public MqttPayloadFormatIndicator PayloadFormatIndicator { get; init; }
-
-        /// <summary>Application user properties; allowed on data messages and on <c>499</c> status messages only.</summary>
-        public IReadOnlyDictionary<string, string>? UserProperties { get; init; }
-
-        /// <summary>The <c>__stat</c> value; required on status messages unless <see cref="Violation"/> supplies it.</summary>
-        public uint? StatusCode { get; init; }
-
-        public string? StatusMessage { get; init; }
-
-        /// <summary>ADR 21 <c>AppErrCode</c>; allowed on a <c>500</c> status only.</summary>
-        public string? ApplicationErrorCode { get; init; }
-
-        /// <summary>ADR 21 <c>AppErrPayload</c>; allowed on a <c>500</c> status only, and only with <see cref="ApplicationErrorCode"/>.</summary>
-        public string? ApplicationErrorPayload { get; init; }
-
-        /// <summary>A protocol violation to report; supplies the status code and diagnostic properties of a status message.</summary>
-        public StreamProtocolViolation? Violation { get; init; }
+        public static OutboundStatus For(StreamProtocolViolation violation) => new(violation.StatusCode, violation.ReferenceIndex, Violation: violation);
     }
 
     /// <summary>
@@ -702,99 +677,75 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         }
 
         /// <summary>
-        /// Builds an outgoing streaming PUBLISH at QoS 1 carrying <c>__protVer</c>, <c>__stream</c>, the correlation data, and the
-        /// message expiry; the response topic, <c>$partition</c>, and <c>__srcId</c> on the request direction; and <c>__ts</c> on
-        /// data and control messages. It never sets <c>$high_priority</c> or <c>__apErr</c>.
+        /// Builds a data message: <c>__ts</c>, the payload with its content type and payload format indicator, and the entry's
+        /// application user properties.
         /// </summary>
-        public static MqttApplicationMessage BuildOutgoingMessage(StreamOutgoingPacket packet)
+        public static MqttApplicationMessage CreateDataMessage(StreamRoute route, StreamHeader header, uint expirySeconds, HybridLogicalClock timestamp, SerializedPayloadContext payload, IReadOnlyDictionary<string, string>? userProperties)
         {
-            ArgumentNullException.ThrowIfNull(packet);
+            MqttApplicationMessage message = CreateMessage(route, header, expirySeconds);
+            message.AddUserProperty(AkriSystemProperties.Timestamp, timestamp.EncodeToString());
+            message.Payload = payload.SerializedPayload;
+            message.ContentType = payload.ContentType;
+            message.PayloadFormatIndicator = payload.PayloadFormatIndicator;
 
-            if (string.IsNullOrEmpty(packet.Topic))
+            ValidateUserProperties(userProperties, null);
+            foreach (KeyValuePair<string, string> property in userProperties ?? new Dictionary<string, string>())
             {
-                throw new ArgumentException("A streaming message requires a topic.", nameof(packet));
-            }
-
-            if (packet.CorrelationData == null || packet.CorrelationData.Length == 0)
-            {
-                throw new ArgumentException("A streaming message requires correlation data.", nameof(packet));
-            }
-
-            if (packet.MessageExpirySeconds == 0)
-            {
-                throw new ArgumentException("A streaming message requires a positive message expiry.", nameof(packet));
-            }
-
-            string streamValue = FormatStreamHeader(packet.Header);
-            if (!TryParseStreamHeader(streamValue, packet.IsRequestDirection, out _, out string? streamError))
-            {
-                throw new ArgumentException(streamError, nameof(packet));
-            }
-
-            MqttApplicationMessage message = new(packet.Topic, MqttQualityOfServiceLevel.AtLeastOnce)
-            {
-                CorrelationData = packet.CorrelationData,
-                MessageExpiryInterval = packet.MessageExpirySeconds,
-            };
-
-            message.AddUserProperty(AkriSystemProperties.ProtocolVersion, StreamingVersion.VersionString);
-            message.AddUserProperty(StreamPropertyName, streamValue);
-
-            if (packet.IsRequestDirection)
-            {
-                if (string.IsNullOrEmpty(packet.ResponseTopic))
-                {
-                    throw new ArgumentException("A request-direction streaming message requires a response topic.", nameof(packet));
-                }
-
-                if (string.IsNullOrEmpty(packet.Partition))
-                {
-                    throw new ArgumentException($"A request-direction streaming message requires a {PartitionPropertyName} value.", nameof(packet));
-                }
-
-                message.ResponseTopic = packet.ResponseTopic;
-                message.AddUserProperty(PartitionPropertyName, packet.Partition);
-                if (packet.SourceId != null)
-                {
-                    message.AddUserProperty(AkriSystemProperties.SourceId, packet.SourceId);
-                }
-            }
-
-            if (packet.Header.Kind == StreamPacketKind.Status)
-            {
-                AddStatusProperties(message, packet);
-                return message;
-            }
-
-            if (packet.StatusCode != null || packet.StatusMessage != null || packet.Violation != null || packet.ApplicationErrorCode != null || packet.ApplicationErrorPayload != null)
-            {
-                throw new ArgumentException("Status properties are allowed on status messages only.", nameof(packet));
-            }
-
-            if (packet.Timestamp == null)
-            {
-                throw new ArgumentException("Data and control streaming messages require an HLC timestamp.", nameof(packet));
-            }
-
-            message.AddUserProperty(AkriSystemProperties.Timestamp, packet.Timestamp.EncodeToString());
-
-            if (packet.Header.Kind == StreamPacketKind.Data)
-            {
-                message.Payload = packet.Payload;
-                message.ContentType = packet.ContentType;
-                message.PayloadFormatIndicator = packet.PayloadFormatIndicator;
-                AddApplicationUserProperties(message, packet.UserProperties);
-            }
-            else
-            {
-                EnsureNoPayload(packet);
-                if (packet.UserProperties is { Count: > 0 })
-                {
-                    throw new ArgumentException("Control streaming messages must not carry application user properties.", nameof(packet));
-                }
+                message.AddUserProperty(property.Key, property.Value ?? string.Empty);
             }
 
             return message;
+        }
+
+        /// <summary>
+        /// Builds a <c>last</c> or <c>alive</c> control message, which carries <c>__ts</c> and nothing else of its own.
+        /// </summary>
+        public static MqttApplicationMessage CreateControlMessage(StreamRoute route, StreamHeader header, uint expirySeconds, HybridLogicalClock timestamp)
+        {
+            MqttApplicationMessage message = CreateMessage(route, header, expirySeconds);
+            message.AddUserProperty(AkriSystemProperties.Timestamp, timestamp.EncodeToString());
+            return message;
+        }
+
+        /// <summary>
+        /// Builds a status message: <c>__stat</c>, an optional <c>__stMsg</c>, a violation's diagnostics, the ADR 21 headers of a
+        /// <c>Failed</c>, and the reason of a <c>Canceled</c>.
+        /// </summary>
+        public static MqttApplicationMessage CreateStatusMessage(StreamRoute route, StreamHeader header, uint expirySeconds, OutboundStatus status)
+        {
+            MqttApplicationMessage message = CreateMessage(route, header, expirySeconds);
+            message.AddUserProperty(AkriSystemProperties.Status, status.StatusCode.ToString(CultureInfo.InvariantCulture));
+            AddIfSet(message, AkriSystemProperties.StatusMessage, status.StatusMessage ?? status.Violation?.StatusMessage);
+            AddIfSet(message, AkriSystemProperties.InvalidPropertyName, status.Violation?.InvalidPropertyName);
+            AddIfSet(message, AkriSystemProperties.InvalidPropertyValue, status.Violation?.InvalidPropertyValue);
+            AddIfSet(message, AkriSystemProperties.SupportedMajorProtocolVersions, status.Violation?.SupportedMajorProtocolVersions);
+            AddIfSet(message, AkriSystemProperties.RequestedProtocolVersion, status.Violation?.RequestedProtocolVersion);
+            AddIfSet(message, ApplicationErrorCodePropertyName, status.ApplicationErrorCode);
+            AddIfSet(message, ApplicationErrorPayloadPropertyName, status.ApplicationErrorPayload);
+            foreach (KeyValuePair<string, string> property in status.UserProperties ?? new Dictionary<string, string>())
+            {
+                message.AddUserProperty(property.Key, property.Value ?? string.Empty);
+            }
+
+            return message;
+        }
+
+        /// <summary>
+        /// Rejects application user property names that are empty or reserved for the protocol (<c>__</c>) or the broker (<c>$</c>).
+        /// </summary>
+        public static void ValidateUserProperties(IReadOnlyDictionary<string, string>? userProperties, string? commandName)
+        {
+            foreach (string name in userProperties?.Keys ?? [])
+            {
+                if (string.IsNullOrEmpty(name) || !IsApplicationUserPropertyName(name))
+                {
+                    throw AkriMqttException.GetArgumentInvalidException(
+                        commandName,
+                        "userProperties",
+                        name,
+                        $"User property '{name}' is invalid: names must not be empty or start with '{ProtocolReservedPrefix}' or '{BrokerReservedPrefix}', which are reserved for the protocol and the broker.");
+                }
+            }
         }
 
         /// <summary>
@@ -804,118 +755,29 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             !name.StartsWith(ProtocolReservedPrefix, StringComparison.Ordinal)
             && !name.StartsWith(BrokerReservedPrefix, StringComparison.Ordinal);
 
-        private static void AddStatusProperties(MqttApplicationMessage message, StreamOutgoingPacket packet)
+        // Every streaming message is QoS 1 with __protVer, __stream, the correlation data and a positive expiry; a request-direction
+        // one also carries the response topic, $partition and __srcId. None carries $high_priority or __apErr.
+        private static MqttApplicationMessage CreateMessage(StreamRoute route, StreamHeader header, uint expirySeconds)
         {
-            EnsureNoPayload(packet);
-
-            uint statusCode;
-            if (packet.Violation != null)
+            MqttApplicationMessage message = new(route.Topic, MqttQualityOfServiceLevel.AtLeastOnce)
             {
-                if (packet.StatusCode != null && packet.StatusCode != packet.Violation.StatusCode)
-                {
-                    throw new ArgumentException("The status code disagrees with the reported violation.", nameof(packet));
-                }
+                CorrelationData = route.CorrelationId.ToByteArray(),
+                MessageExpiryInterval = expirySeconds,
+                ResponseTopic = route.ResponseTopic,
+            };
 
-                statusCode = packet.Violation.StatusCode;
-            }
-            else
-            {
-                statusCode = packet.StatusCode ?? throw new ArgumentException("A status streaming message requires a status code.", nameof(packet));
-            }
-
-            message.AddUserProperty(AkriSystemProperties.Status, statusCode.ToString(CultureInfo.InvariantCulture));
-
-            string? statusMessage = packet.StatusMessage ?? packet.Violation?.StatusMessage;
-            if (statusMessage != null)
-            {
-                message.AddUserProperty(AkriSystemProperties.StatusMessage, statusMessage);
-            }
-
-            if (packet.Violation is StreamProtocolViolation violation)
-            {
-                if (violation.InvalidPropertyName != null)
-                {
-                    message.AddUserProperty(AkriSystemProperties.InvalidPropertyName, violation.InvalidPropertyName);
-                }
-
-                if (violation.InvalidPropertyValue != null)
-                {
-                    message.AddUserProperty(AkriSystemProperties.InvalidPropertyValue, violation.InvalidPropertyValue);
-                }
-
-                if (violation.SupportedMajorProtocolVersions != null)
-                {
-                    message.AddUserProperty(AkriSystemProperties.SupportedMajorProtocolVersions, violation.SupportedMajorProtocolVersions);
-                }
-
-                if (violation.RequestedProtocolVersion != null)
-                {
-                    message.AddUserProperty(AkriSystemProperties.RequestedProtocolVersion, violation.RequestedProtocolVersion);
-                }
-            }
-
-            if (packet.ApplicationErrorCode != null || packet.ApplicationErrorPayload != null)
-            {
-                if (statusCode != StreamStatusCode.Failed)
-                {
-                    throw new ArgumentException($"Application error properties are allowed on a {StreamStatusCode.Failed} status only.", nameof(packet));
-                }
-
-                if (packet.ApplicationErrorCode == null)
-                {
-                    throw new ArgumentException($"{ApplicationErrorPayloadPropertyName} requires {ApplicationErrorCodePropertyName}.", nameof(packet));
-                }
-
-                message.AddUserProperty(ApplicationErrorCodePropertyName, packet.ApplicationErrorCode);
-                if (packet.ApplicationErrorPayload != null)
-                {
-                    message.AddUserProperty(ApplicationErrorPayloadPropertyName, packet.ApplicationErrorPayload);
-                }
-            }
-
-            if (packet.UserProperties is { Count: > 0 })
-            {
-                if (statusCode != StreamStatusCode.Canceled)
-                {
-                    throw new ArgumentException($"Application user properties are allowed on a {StreamStatusCode.Canceled} status only.", nameof(packet));
-                }
-
-                AddApplicationUserProperties(message, packet.UserProperties);
-            }
+            message.AddUserProperty(AkriSystemProperties.ProtocolVersion, StreamingVersion.VersionString);
+            message.AddUserProperty(StreamPropertyName, FormatStreamHeader(header));
+            AddIfSet(message, PartitionPropertyName, route.Partition);
+            AddIfSet(message, AkriSystemProperties.SourceId, route.SourceId);
+            return message;
         }
 
-        private static void AddApplicationUserProperties(MqttApplicationMessage message, IReadOnlyDictionary<string, string>? userProperties)
+        private static void AddIfSet(MqttApplicationMessage message, string name, string? value)
         {
-            if (userProperties == null)
+            if (value != null)
             {
-                return;
-            }
-
-            foreach (KeyValuePair<string, string> property in userProperties)
-            {
-                if (string.IsNullOrEmpty(property.Key))
-                {
-                    throw AkriMqttException.GetArgumentInvalidException(null, "userProperties", property.Key, "User property names must not be empty.");
-                }
-
-                if (!IsApplicationUserPropertyName(property.Key))
-                {
-                    throw AkriMqttException.GetArgumentInvalidException(
-                        null,
-                        "userProperties",
-                        property.Key,
-                        $"User property '{property.Key}' uses a reserved prefix; names starting with '{ProtocolReservedPrefix}' or '{BrokerReservedPrefix}' are reserved for the protocol and the broker.");
-                }
-
-                message.AddUserProperty(property.Key, property.Value ?? string.Empty);
-            }
-        }
-
-        private static void EnsureNoPayload(StreamOutgoingPacket packet)
-        {
-            if (!packet.Payload.IsEmpty || !string.IsNullOrEmpty(packet.ContentType) || packet.PayloadFormatIndicator != MqttPayloadFormatIndicator.Unspecified)
-            {
-                throw new ArgumentException("Only data streaming messages may carry a payload, content type, or payload format indicator.", nameof(packet));
+                message.AddUserProperty(name, value);
             }
         }
 
