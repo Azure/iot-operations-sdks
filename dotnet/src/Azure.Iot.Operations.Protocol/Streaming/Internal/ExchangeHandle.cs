@@ -623,8 +623,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
     {
         public const uint DefaultUnknownTimeoutSeconds = 10;
 
-        private const string ContentTypeHeader = "Content Type";
-
         /// <summary>
         /// The error reported locally for a protocol violation this side detected on a received message.
         /// </summary>
@@ -645,10 +643,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         /// </summary>
         public static StreamProtocolViolation ClassifyDeserializationFailure(Exception error, StreamIncomingPacket packet)
         {
-            if (error is AkriMqttException { Kind: AkriMqttErrorKind.HeaderInvalid } akriError
-                && akriError.HeaderName != null
-                && (akriError.HeaderName.Equals(ContentTypeHeader, StringComparison.Ordinal)
-                    || akriError.HeaderName.Contains("Format", StringComparison.OrdinalIgnoreCase)))
+            if (error is AkriMqttException { Kind: AkriMqttErrorKind.HeaderInvalid, HeaderName: StreamingErrors.ContentTypeHeaderName or StreamingErrors.PayloadFormatIndicatorHeaderName } akriError)
             {
                 return new StreamProtocolViolation(
                     StreamStatusCode.UnsupportedMediaType,

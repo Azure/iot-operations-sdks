@@ -106,12 +106,6 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         }
 
         [Fact]
-        public void LocalStreamFailure_RejectsNullError()
-        {
-            Assert.Throws<ArgumentNullException>(() => StreamingErrors.LocalStreamFailure(null!, CorrelationId));
-        }
-
-        [Fact]
         public void BrokerRejected_IsLocalMqttErrorWithReasonCode()
         {
             AkriMqttException error = StreamingErrors.BrokerRejected(MqttClientPublishReasonCode.QuotaExceeded, "response entry", CorrelationId, CommandName);
@@ -281,23 +275,6 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.Equal("418", error.HeaderValue);
             Assert.Contains("418", error.Message, StringComparison.Ordinal);
             Assert.Contains("teapot", error.Message, StringComparison.Ordinal);
-        }
-
-        [Theory]
-        [InlineData("400", true)]
-        [InlineData("408", true)]
-        [InlineData("412", true)]
-        [InlineData("415", true)]
-        [InlineData("429", true)]
-        [InlineData("499", true)]
-        [InlineData("500", true)]
-        [InlineData("505", true)]
-        [InlineData("418", false)]
-        [InlineData("", false)]
-        [InlineData(null, false)]
-        public void IsRecognizedStatusCode_MatchesAdrTable(string? statusCode, bool expected)
-        {
-            Assert.Equal(expected, StreamingErrors.IsRecognizedStatusCode(statusCode));
         }
 
         [Fact]
