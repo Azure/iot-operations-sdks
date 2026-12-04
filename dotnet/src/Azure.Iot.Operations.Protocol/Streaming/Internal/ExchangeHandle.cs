@@ -140,7 +140,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         /// <summary>The consumed stream: the buffered entries, then its normal end or the exchange's error.</summary>
         public IAsyncEnumerable<TConsumed> Entries => _buffer.Reader.ReadAllAsync();
 
-        /// <summary>The invoker's response stream metadata.</summary>
         public Task<ResponseStreamMetadata> ResponseMetadata => _responseMetadata!.Task;
 
         /// <summary>True once the broker accepted the first data entry; false if production ended before that.</summary>
@@ -221,9 +220,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             }
         }
 
-        /// <summary>
-        /// Makes a best-effort cancellation of the exchange when <paramref name="cancellationToken"/> is signaled.
-        /// </summary>
         public void CancelWhenSignaled(CancellationToken cancellationToken)
         {
             if (!cancellationToken.CanBeCanceled)
@@ -247,9 +243,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             registration.Unregister();
         }
 
-        /// <summary>
-        /// Requests a cancellation without waiting for it, if the exchange is still running.
-        /// </summary>
         public void CancelInBackground()
         {
             if (!StateMachine.IsTerminal)
@@ -385,9 +378,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             Reject(OutboundStatus.For(violation), StreamingProtocol.ViolationToError(violation, CorrelationId, _options.CommandName));
         }
 
-        /// <summary>
-        /// Ends the exchange with <paramref name="error"/> because of a received message, answering with <paramref name="reply"/>.
-        /// </summary>
         public void Reject(OutboundStatus reply, Exception error) => Reply(StateMachine.Reject(reply, error));
 
         /// <summary>
@@ -735,8 +725,10 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             {
                 callerRegistration = _callerRegistration;
 
-                // Only the tombstone is left: the state machine with its de-duplication watermarks, kept for twice the exchange
-                // timeout, or the longest a timer can wait, which still outlasts every message of the exchange.
+                // What is left is the tombstone: the state machine with its de-duplication watermarks, kept for twice the exchange
+                // timeout, or the longest a timer can wait, which still outlasts every message of the exchange. Entries the
+                // application never read stay in the buffer until then. The deadline timer stays too: once the exchange timeout
+                // passes, it cancels the publishes still in flight, such as the final status.
                 _livenessTimer?.Dispose();
                 _livenessTimer = null;
                 _heartbeatTimer?.Dispose();
@@ -808,9 +800,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         /// </summary>
         public const uint MaxIntervalSeconds = (uint.MaxValue - 1) / 1000;
 
-        /// <summary>
-        /// The error reported locally for a protocol violation this side detected on a received message.
-        /// </summary>
         public static AkriMqttException ViolationToError(StreamProtocolViolation violation, Guid correlationId, string? commandName)
         {
             string message = $"Protocol violation: {violation.StatusMessage}";
@@ -841,9 +830,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             return new StreamProtocolViolation(StreamStatusCode.BadRequest, packet.Header.Index, $"The payload could not be deserialized: {error.Message}");
         }
 
-        /// <summary>
-        /// Observes a background task so that its failure is traced rather than left unobserved.
-        /// </summary>
+        // Traces the failure of a background send instead of leaving it unobserved.
         public static void Observe(Task task)
         {
             if (task.IsCompletedSuccessfully)

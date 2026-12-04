@@ -232,6 +232,8 @@ Each side runs its own countdown from the start of the exchange and does **not**
 
 Every **request-direction** message (invoker → executor) carries the **current invoker timeout counter value** in the `timeout_length` field of `__stream` (in seconds), repeated on each so the timeout survives loss of earlier messages and lets a different executor recover the exchange mid-stream; response-direction messages (executor → invoker) omit it. Seconds align with the MQTT message expiry interval used for other timeouts, keep the header small for long-running streams, and avoid implying a sub-second precision that isn't meaningful.
 
+An SDK may limit the exchange timeout and the liveness interval to the longest its timers can wait. The .NET SDK limits both to 4,294,967 s (about 49.7 days): it rejects a longer value from its caller, and its executor uses the limit in place of a longer received `timeout_length` or `liveness_interval`.
+
 A local timeout terminates only that side's exchange state; neither side sends a timeout status to the other. The peer reaches its own timeout independently if no further progress occurs. (A [liveness](#liveness) timeout differs: it is announced.)
 
 ##### Message level timeout

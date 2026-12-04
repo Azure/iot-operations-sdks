@@ -96,3 +96,11 @@
 - **`0303564c5` Review fixes**: deadline and eviction timers re-arm until due, so exchanges longer than ~49.7 days no longer time out early; an invocation racing `DisposeAsync` is rejected.
 - **Timeout limit**: the exchange timeout and liveness interval are limited to ~49.7 days instead, so the deadline and eviction timers are plain one-shot timers again; the invoker rejects longer values and the executor limits a longer `timeout_length` or `liveness_interval` from another SDK.
 - **Validation**: `Protocol.UnitTests` 683/683 passed (2 pre-existing skips), solution build 0 warnings/errors; live-broker streaming suites 44/44 in 3 consecutive runs against native Mosquitto 2.1.4, and the full `Protocol.IntegrationTests` project 72/72 (2 pre-existing skips) with the faultable broker.
+
+## Commits 19–22 — Wave 7: Second Simplification Pass
+
+- **`1b49c3f0a` Redundant guards**: the timer clamp derives from `StreamingProtocol.MaxIntervalSeconds`; remaining-timeout, expiry and `ReifyInterval` math drops clamps and checks the ~49.7-day limit made unreachable (a manual expiry above the remaining timeout is now capped rather than rejected); `StreamIncomingPacket.ProtocolVersion` is gone; the executor's route is replaced only when the response topic changes; no empty dictionary is allocated per message; `Reject` reuses `TryFail`.
+- **`aa68281ab` State machine**: one optional terminated callback passed to the constructor replaces the callback list; no matching subscribers, exchange timeout and liveness timeout share one `End` helper.
+- **`ee7a6ec85` Route and codec**: `ExchangeHandleOptions.Route` replaces four topic/partition/source properties; `ValidateIncomingPacket` names an illegal application property from the dictionary it already built.
+- **Docs**: internal XML comments that only restated a member's name or signature are removed (internal `///` lines 315 → 258); the kept deadline timer and unread-entry retention are documented, and ADR 25 notes the .NET ~49.7-day limit.
+- **Validation**: `Protocol.UnitTests` 677 passed (2 pre-existing skips), `Mqtt.UnitTests` 170 passed (1 pre-existing skip), solution build 0 warnings/errors; live-broker streaming suites 44/44 in 3 consecutive runs against Mosquitto 2.1.4.

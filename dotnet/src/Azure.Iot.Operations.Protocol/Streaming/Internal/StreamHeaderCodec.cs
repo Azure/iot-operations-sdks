@@ -23,9 +23,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         Status,
     }
 
-    /// <summary>
-    /// The only control command words defined by ADR 25.
-    /// </summary>
     internal enum StreamControlWord
     {
         Last,
@@ -33,13 +30,9 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
     }
 
     /// <summary>
-    /// A parsed (or to-be-encoded) <c>__stream</c> value.
+    /// A parsed or to-be-encoded <c>__stream</c> value. Only request-direction values carry the invoker's remaining exchange
+    /// timeout and, after it, its liveness interval.
     /// </summary>
-    /// <param name="Kind">The tagged form.</param>
-    /// <param name="Index">The message index (its meaning depends on <paramref name="Kind"/>).</param>
-    /// <param name="ControlWord">The control command word; set only for <see cref="StreamPacketKind.Control"/>.</param>
-    /// <param name="TimeoutSeconds">The invoker's remaining exchange timeout; request direction only.</param>
-    /// <param name="LivenessIntervalSeconds">The invoker's liveness interval; request direction only, and only after a timeout.</param>
     internal readonly record struct StreamHeader(
         StreamPacketKind Kind,
         uint Index,
@@ -148,9 +141,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         ProtocolViolation,
     }
 
-    /// <summary>
-    /// The outcome of <see cref="StreamHeaderCodec.ValidateIncomingPacket"/>.
-    /// </summary>
     internal sealed class StreamPacketValidationResult
     {
         private StreamPacketValidationResult(StreamPacketDisposition disposition, Guid? correlationId, StreamHeader? parsedHeader, StreamIncomingPacket? packet, StreamProtocolViolation? violation)

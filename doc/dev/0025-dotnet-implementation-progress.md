@@ -28,6 +28,7 @@
 | **11** | Wave 6 | Live-broker integration tests: 8-way concurrency, `NoMatchingSubscribers`, `SessionLost` (plus executor `_subscriptionTopic` reset fix), `400`/`415`/`505` wire violations & unary coexistence (`79474e110`) | Opus 5.5 (`it-concurrency-protocol`) | Passed (2 comments fixed) | **Done** |
 | **12** | Wave 7 | Simplification: inbound `__stream` parsing (`d557e3735`), direct outgoing message builders (`e40ef1644`), single status-code/error-factory source (`89d117a43`), BCL helpers (`1708f76f4`) | — | Passed | **Done** |
 | **13** | Wave 7 | Simplification: one `ExchangeHandle` per correlation with a gated publisher and plain `TimeProvider` timers, replacing `ExchangeTable`, `OutboundStreamPump` and `StreamingClock` (`4c2d0423a`), new end-to-end tombstone tests (`2d0073804`), review fixes (`0303564c5`) | — | Passed (2 comments fixed) | **Done** |
+| **14** | Wave 7 | Second simplification pass: guards made redundant by the ~49.7-day limit (`1b49c3f0a`), one terminated callback and a shared canceling-transition helper (`aa68281ab`), one `StreamRoute` per exchange and no second property scan (`ee7a6ec85`), internal doc trim and documented trade-offs | — | Passed | **Done** |
 
 ## Simplification Pass (Wave 7)
 
@@ -35,12 +36,14 @@ A review for unnecessary complexity found the same exchange state tracked in sev
 
 - **Structure**: each exchange is one `ExchangeHandle` (state machine, bounded `Channel<T>`, produced stream, timers) in one dictionary per invoker/executor. Messages are handed to the MQTT client under a `SemaphoreSlim` gate; every decision comes from `ExchangeStateMachine`, whose decisions are just `(Action, Reply)`.
 - **Timers**: plain `TimeProvider` timers instead of `ChainedTimer`. The exchange timeout and liveness interval are limited to about 49.7 days (the longest a `TimeProvider` timer waits): the invoker rejects longer values and the executor limits a longer `timeout_length` from another SDK. A terminal exchange keeps only its tombstone (no background task, no liveness/heartbeat timers) until one eviction timer forgets it after 2xT, or after ~49.7 days when that is shorter.
-- **Behavior notes**: the executor replies to the response topic of the latest request-direction message; HLC timestamps are taken from the wall clock in whole milliseconds and kept strictly increasing per stream.
-- **Size**: production code under `Streaming/` went from 7,688 to 4,722 lines (`Streaming/Internal/` from 5,708 to 2,871).
+- **Behavior notes**: the executor replies to the response topic of the latest request-direction message; HLC timestamps are taken from the wall clock in whole milliseconds and kept strictly increasing per stream; a manual message expiry is capped at the remaining exchange timeout however large it is.
+- **Kept on purpose**: a terminal exchange keeps its deadline timer, which still cancels publishes in flight (such as the final status) once the exchange timeout passes, and keeps entries the application never read until the tombstone is evicted, because entries received before a failure are still delivered. Every unknown correlation that is answered rather than discarded gets a full tombstone, so a later `d:1` cannot begin a takeover exchange.
+- **Size**: production code under `Streaming/` went from 7,688 to 4,543 lines (`Streaming/Internal/` from 5,708 to 2,696).
 
 ## Final Validation Summary
 
 - **After the Wave 7 simplification pass**: solution build 0 warnings, 0 errors; `Azure.Iot.Operations.Protocol.UnitTests` **683 passed, 0 failed** (2 pre-existing skipped); the 394 streaming tests passed in repeated runs. Live-broker streaming suites (`StreamingIntegrationTests`, `StreamingPocTests`) passed **44/44 in 3 consecutive runs** against native Windows Mosquitto 2.1.4 (`winget install EclipseFoundation.Mosquitto`, local-only listener on `127.0.0.1:1883`), and the whole `Azure.Iot.Operations.Protocol.IntegrationTests` project passed **72/72** (2 pre-existing skips) with the faultable broker on port 1884. The Wave 6 numbers below predate Wave 7.
+- **After the second simplification pass**: solution build 0 warnings, 0 errors; `Azure.Iot.Operations.Protocol.UnitTests` **677 passed** (2 pre-existing skips; 6 cases for removed guards dropped, 1 added), `Azure.Iot.Operations.Mqtt.UnitTests` **170 passed** (1 pre-existing skip); live-broker streaming suites **44/44 in 3 consecutive runs** against Mosquitto 2.1.4.
 - **Solution build (`dotnet build dotnet/Azure.Iot.Operations.sln`)**: **0 warnings, 0 errors** (`TreatWarningsAsErrors=true`, `net8.0` & `net9.0`).
 - **Streaming unit & multi-client broker simulation tests**: **467 passed, 0 failed** (including deterministic regression tests for all 6 TLA+ counterexample traces).
 - **`Azure.Iot.Operations.Protocol.UnitTests`**: **756 passed, 0 failed** (2 pre-existing skipped unary cache tests).

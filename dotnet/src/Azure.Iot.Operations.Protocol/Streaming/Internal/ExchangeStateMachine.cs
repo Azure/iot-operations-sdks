@@ -55,9 +55,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         ConsumedStreamClosed,
     }
 
-    /// <summary>
-    /// The result of processing one received message: what to do with it, and the status to send in reply, if any.
-    /// </summary>
     internal readonly record struct InboundDecision(InboundAction Action, OutboundStatus? Reply = null);
 
     /// <summary>
@@ -101,12 +98,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         private Dictionary<string, string>? _peerCancellationUserProperties;
         private Dictionary<string, string>? _ownCancellationUserProperties;
 
-        /// <param name="isExecutor">True on the executor (consuming requests), false on the invoker (consuming responses).</param>
-        /// <param name="requireCompleteStream">True to apply strict completeness to the consumed stream.</param>
-        /// <param name="correlationId">The exchange's correlation ID.</param>
-        /// <param name="commandName">The command name, for error reporting.</param>
-        /// <param name="livenessInterval">The exchange's liveness interval, if liveness is enabled, for error reporting.</param>
-        /// <param name="onTerminated">Runs once, outside the lock, when the exchange becomes terminal, before <see cref="Completion"/> resolves.</param>
         public ExchangeStateMachine(bool isExecutor, bool requireCompleteStream, Guid correlationId, string commandName, TimeSpan? livenessInterval = null, Action? onTerminated = null)
         {
             IsExecutor = isExecutor;
@@ -210,7 +201,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             }
         }
 
-        /// <summary>The heartbeat this side sends after the liveness interval without sending anything.</summary>
         public HeartbeatKind GetHeartbeatKind()
         {
             lock (_lock)
@@ -224,7 +214,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             }
         }
 
-        /// <summary>Processes a received, wire-valid message for this exchange.</summary>
         public InboundDecision OnPacket(StreamIncomingPacket packet) => packet.Header.Kind switch
         {
             StreamPacketKind.Data => OnData(packet.Header.Index, packet.Timestamp!),
@@ -239,7 +228,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
                 packet.ApplicationErrorPayload),
         };
 
-        /// <summary>Processes a received data entry <c>d:&lt;index&gt;</c>.</summary>
         public InboundDecision OnData(uint index, HybridLogicalClock timestamp)
         {
             InboundDecision decision;
@@ -284,7 +272,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             return decision;
         }
 
-        /// <summary>Processes a received <c>c:&lt;index&gt;:alive</c> heartbeat.</summary>
         public InboundDecision OnAlive(uint index, HybridLogicalClock timestamp)
         {
             InboundDecision decision;
@@ -310,7 +297,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             return decision;
         }
 
-        /// <summary>Processes a received <c>c:&lt;index&gt;:last</c>.</summary>
         public InboundDecision OnLast(uint index, HybridLogicalClock timestamp)
         {
             InboundDecision decision;
@@ -355,13 +341,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             return decision;
         }
 
-        /// <summary>Processes a received status message.</summary>
-        /// <param name="statusCode">The received <c>__stat</c>.</param>
-        /// <param name="referenceIndex">The received <c>s:&lt;index&gt;</c>: this side's message the status is about, where it applies.</param>
-        /// <param name="statusMessage">The received <c>__stMsg</c>.</param>
-        /// <param name="userProperties">The application user properties of a <c>Canceled</c>: the reason for the cancellation.</param>
-        /// <param name="applicationErrorCode">The <c>AppErrCode</c> of a <c>Failed</c>.</param>
-        /// <param name="applicationErrorPayload">The <c>AppErrPayload</c> of a <c>Failed</c>.</param>
         public InboundDecision OnStatus(
             uint statusCode,
             uint referenceIndex = 0,
@@ -422,10 +401,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             return Reject(new OutboundStatus(StreamStatusCode.Overflow, index, error.Message), error);
         }
 
-        /// <summary>
-        /// Ends the exchange with <paramref name="error"/> because of a received message that breaks the protocol or cannot be taken,
-        /// answering with <paramref name="reply"/>.
-        /// </summary>
         public InboundDecision Reject(OutboundStatus reply, Exception error) => TryFail(error) ? new InboundDecision(InboundAction.Ignore, reply) : default;
 
         /// <summary>Records that this side hands over its own <c>last</c>.</summary>
@@ -453,7 +428,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         }
 
         /// <summary>Begins this side's cancellation.</summary>
-        /// <param name="userProperties">The reason for the cancellation, sent on the initiating <c>Canceled</c> and its re-issues.</param>
         /// <returns>True if the exchange entered <see cref="ExchangeState.Canceling"/> and the initiating <c>Canceled</c> is to be sent.</returns>
         public bool TryInitiateCancel(IReadOnlyDictionary<string, string>? userProperties = null)
         {
