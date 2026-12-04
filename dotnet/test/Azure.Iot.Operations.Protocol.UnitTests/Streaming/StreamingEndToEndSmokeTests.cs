@@ -65,6 +65,9 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.Equal(["echo a", "echo b", "echo c"], received.Select(r => r.Payload));
             Assert.Equal([0u, 1u, 2u], received.Select(r => r.Metadata.Index));
             Assert.All(received, r => Assert.NotNull(r.Metadata.Timestamp));
+
+            // The stamps come from the application clock, which sending them advanced.
+            Assert.All(received, r => Assert.True(harness.Context.ApplicationHlc.CompareTo(r.Metadata.Timestamp!) >= 0));
             Assert.Equal([0u, 1u, 2u], requestIndexes);
 
             ResponseStreamMetadata responseMetadata = await responses.StreamMetadata.WaitAsync(Wait);

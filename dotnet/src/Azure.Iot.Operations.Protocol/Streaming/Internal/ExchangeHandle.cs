@@ -90,7 +90,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         private ITimer? _evictionTimer;
         private Task<bool> _lastPublish = Task.FromResult(true);
         private uint _sentDataCount;
-        private HybridLogicalClock? _lastTimestamp;
         private DateTimeOffset _lastSentAt;
         private DateTimeOffset _lastReceivedAt;
         private bool _progressReported;
@@ -447,7 +446,8 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
 
             uint index = _sentDataCount;
             bool accepted = await HandOverAsync(
-                remainingSeconds =>
+                stamped: true,
+                (remainingSeconds, timestamp) =>
                 {
                     if (!StateMachine.CanProduce)
                     {
@@ -459,12 +459,11 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
                         throw new InvalidOperationException($"The stream cannot carry more than {uint.MaxValue} entries.");
                     }
 
-                    HybridLogicalClock timestamp = NextTimestamp();
                     MqttApplicationMessage message = StreamHeaderCodec.CreateDataMessage(
                         _route,
                         StreamHeader.ForData(index, RequestTimeout(remainingSeconds), RequestLiveness),
                         StreamHeaderCodec.ComputeDataMessageExpirySeconds(messageExpiry, remainingSeconds),
-                        timestamp,
+                        timestamp!,
                         serialized,
                         metadata.UserData);
                     _sentDataCount++;
@@ -489,7 +488,8 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
 
         private Task<bool> SendControlAsync(StreamControlWord word, bool closesStream = false) =>
             HandOverAsync(
-                remainingSeconds =>
+                stamped: true,
+                (remainingSeconds, timestamp) =>
                 {
                     // This side's own last is decided under the gate, so neither an entry nor a last can follow its cancellation.
                     if (closesStream && !StateMachine.MarkProducedLast())
@@ -510,13 +510,14 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
                         _route,
                         StreamHeader.ForControl(_sentDataCount, word, RequestTimeout(remainingSeconds), RequestLiveness),
                         isAlive ? _livenessSeconds ?? remainingSeconds : remainingSeconds,
-                        NextTimestamp());
+                        timestamp!);
                 },
                 word == StreamControlWord.Alive ? "'alive' control message" : "'last' control message");
 
         private Task<bool> SendStatusAsync(OutboundStatus status) =>
             HandOverAsync(
-                remainingSeconds => StreamHeaderCodec.CreateStatusMessage(
+                stamped: false,
+                (remainingSeconds, _) => StreamHeaderCodec.CreateStatusMessage(
                     _route,
                     StreamHeader.ForStatus(status.ReferenceIndex, RequestTimeout(remainingSeconds), RequestLiveness),
                     remainingSeconds,
@@ -524,16 +525,28 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
                 $"status message ({status.StatusCode})");
 
         // Hands one message to the MQTT client under the gate, so messages go out in the order they are decided and c:N counts
-        // exactly the data entries handed over before it. Nothing is sent once the exchange timeout has passed, or when build
-        // decides against it. Returns whether the broker accepted the message.
-        private async Task<bool> HandOverAsync(Func<uint, MqttApplicationMessage?> build, string what)
+        // exactly the data entries handed over before it. A stamped message (data, alive or last) takes its __ts from the
+        // application clock under the gate too, so a stream's stamps increase in send order. Nothing is sent once the exchange
+        // timeout has passed, or when build decides against it. Returns whether the broker accepted the message.
+        private async Task<bool> HandOverAsync(bool stamped, Func<uint, HybridLogicalClock?, MqttApplicationMessage?> build, string what)
         {
             Task<bool> accepted;
             await _gate.WaitAsync().ConfigureAwait(false);
             try
             {
-                if (!StreamHeaderCodec.TryComputeRemainingTimeoutSeconds(_deadline - _options.TimeProvider.GetUtcNow(), out uint remainingSeconds)
-                    || build(remainingSeconds) is not MqttApplicationMessage message)
+                if (!StreamHeaderCodec.TryComputeRemainingTimeoutSeconds(_deadline - _options.TimeProvider.GetUtcNow(), out uint remainingSeconds))
+                {
+                    return false;
+                }
+
+                // Drift is never an error here: a stream only needs its stamps to keep increasing.
+                HybridLogicalClock? timestamp = stamped
+                    ? HybridLogicalClock.DecodeFromString(
+                        AkriSystemProperties.Timestamp,
+                        await _options.ApplicationContext.ApplicationHlc.UpdateNowAsync(maxClockDrift: TimeSpan.MaxValue).ConfigureAwait(false))
+                    : null;
+
+                if (build(remainingSeconds, timestamp) is not MqttApplicationMessage message)
                 {
                     return false;
                 }
@@ -595,19 +608,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             }
 
             return true;
-        }
-
-        // The HLC timestamp of a data entry, alive or last: the wall clock in whole milliseconds, but always later than this
-        // stream's previous one, so a consumer never takes a new message for a redelivery even if the wall clock steps back.
-        private HybridLogicalClock NextTimestamp()
-        {
-            DateTime now = DateTime.UtcNow;
-            now = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMillisecond));
-            string nodeId = _options.ApplicationContext.ApplicationHlc.NodeId;
-            _lastTimestamp = _lastTimestamp == null || now > _lastTimestamp.Timestamp
-                ? new HybridLogicalClock(now, 0, nodeId)
-                : new HybridLogicalClock(_lastTimestamp.Timestamp, _lastTimestamp.Counter + 1, nodeId);
-            return _lastTimestamp;
         }
 
         // Only request-direction messages carry the remaining exchange timeout and the liveness interval.
