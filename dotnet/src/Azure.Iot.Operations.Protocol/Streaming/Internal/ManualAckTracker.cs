@@ -75,7 +75,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         /// <summary>
         /// Acknowledges every message the handler has not, because the exchange has ended.
         /// </summary>
-        public Task AcknowledgeAllRemainingAsync(CancellationToken ct = default)
+        public Task AcknowledgeAllRemainingAsync()
         {
             List<MqttApplicationMessageReceivedEventArgs> remaining;
             lock (_lock)
@@ -85,7 +85,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
                 _pending.Clear();
             }
 
-            return AcknowledgeAllAsync(remaining, ct);
+            return AcknowledgeAllAsync(remaining, CancellationToken.None);
         }
 
         private Task AcknowledgeAsync((uint Index, HybridLogicalClock Timestamp) key, CancellationToken ct)

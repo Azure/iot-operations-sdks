@@ -264,18 +264,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
                 enumerator = entries.GetAsyncEnumerator(produceToken);
                 while (true)
                 {
-                    bool hasNext;
-                    try
-                    {
-                        hasNext = await enumerator.MoveNextAsync().ConfigureAwait(false);
-                    }
-                    catch (Exception) when (produceToken.IsCancellationRequested)
-                    {
-                        // Production was already stopped: whatever the application's stream raised while abandoning its work changes nothing.
-                        return;
-                    }
-
-                    if (!hasNext)
+                    if (!await enumerator.MoveNextAsync().ConfigureAwait(false))
                     {
                         if (!_options.IsExecutor && _sentDataCount == 0)
                         {
@@ -297,8 +286,9 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
                     }
                 }
             }
-            catch (OperationCanceledException) when (produceToken.IsCancellationRequested)
+            catch (Exception) when (produceToken.IsCancellationRequested)
             {
+                // Production was already stopped: whatever the application's stream raised while abandoning its work changes nothing.
             }
             catch (Exception ex)
             {
@@ -422,7 +412,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             {
                 Index = packet.Header.Index,
                 Timestamp = packet.Timestamp,
-                UserData = new Dictionary<string, string>(packet.ApplicationUserProperties),
+                UserData = packet.ApplicationUserProperties,
             };
 
             Func<CancellationToken, Task> acknowledge = _ackTracker != null ? _ackTracker.TrackIncomingData(AckKey(packet), args) : static _ => Task.CompletedTask;

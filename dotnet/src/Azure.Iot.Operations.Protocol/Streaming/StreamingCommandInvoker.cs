@@ -720,18 +720,11 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 yield return new StreamingExtendedRequest<TReq>(batchRequestFactory(batchIndex, batchSize));
 
                 // A cancellation already requested wins over a pending release, so no batch is asked for after the stop.
-                bool more;
                 try
                 {
                     await nextBatch.WaitAsync(stop).ConfigureAwait(false);
-                    more = true;
                 }
                 catch (OperationCanceledException)
-                {
-                    more = false;
-                }
-
-                if (!more)
                 {
                     yield break;
                 }

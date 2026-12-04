@@ -37,13 +37,13 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
                 Timestamp = ts,
             };
 
-        public static StreamIncomingPacket Status(Guid correlationId, uint statusCode, uint index = 0, uint? timeoutSeconds = 10, IReadOnlyDictionary<string, string>? userProperties = null) =>
+        public static StreamIncomingPacket Status(Guid correlationId, uint statusCode, uint index = 0, uint? timeoutSeconds = 10, Dictionary<string, string>? userProperties = null) =>
             new()
             {
                 CorrelationId = correlationId,
                 Header = StreamHeader.ForStatus(index, timeoutSeconds),
                 StatusCode = statusCode,
-                ApplicationUserProperties = userProperties ?? new Dictionary<string, string>(),
+                ApplicationUserProperties = userProperties ?? [],
             };
     }
 

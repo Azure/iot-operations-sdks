@@ -115,9 +115,9 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
 
         /// <summary>
         /// Application user properties: the entry's message metadata on a data message, or the cancellation reason on a <c>499</c> status.
-        /// Empty on every other message.
+        /// Empty on every other message. Built for this message alone, so a data entry's metadata takes it over.
         /// </summary>
-        public IReadOnlyDictionary<string, string> ApplicationUserProperties { get; init; } = new Dictionary<string, string>();
+        public Dictionary<string, string> ApplicationUserProperties { get; init; } = [];
 
         /// <summary>The ADR 21 <c>AppErrCode</c>; extracted only from a <c>500</c> status.</summary>
         public string? ApplicationErrorCode { get; init; }
