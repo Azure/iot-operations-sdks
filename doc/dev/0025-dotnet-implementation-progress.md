@@ -40,7 +40,7 @@ A review for unnecessary complexity found the same exchange state tracked in sev
 
 ## Final Validation Summary
 
-- **After the Wave 7 simplification pass**: solution build 0 warnings, 0 errors; `Azure.Iot.Operations.Protocol.UnitTests` **683 passed, 0 failed** (2 pre-existing skipped); the 394 streaming tests passed in repeated runs. The live-broker integration suites were not rerun locally (no Podman/WSL VM available on the development host) and are covered by CI. The Wave 6 numbers below predate Wave 7.
+- **After the Wave 7 simplification pass**: solution build 0 warnings, 0 errors; `Azure.Iot.Operations.Protocol.UnitTests` **683 passed, 0 failed** (2 pre-existing skipped); the 394 streaming tests passed in repeated runs. Live-broker streaming suites (`StreamingIntegrationTests`, `StreamingPocTests`) passed **44/44 in 3 consecutive runs** against native Windows Mosquitto 2.1.4 (`winget install EclipseFoundation.Mosquitto`, local-only listener on `127.0.0.1:1883`), and the whole `Azure.Iot.Operations.Protocol.IntegrationTests` project passed **72/72** (2 pre-existing skips) with the faultable broker on port 1884. The Wave 6 numbers below predate Wave 7.
 - **Solution build (`dotnet build dotnet/Azure.Iot.Operations.sln`)**: **0 warnings, 0 errors** (`TreatWarningsAsErrors=true`, `net8.0` & `net9.0`).
 - **Streaming unit & multi-client broker simulation tests**: **467 passed, 0 failed** (including deterministic regression tests for all 6 TLA+ counterexample traces).
 - **`Azure.Iot.Operations.Protocol.UnitTests`**: **756 passed, 0 failed** (2 pre-existing skipped unary cache tests).
