@@ -240,6 +240,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             ExchangeHandle<TReq, TResp, StreamingExtendedResponse<TResp>> exchange;
             lock (_lock)
             {
+                ObjectDisposedException.ThrowIf(_isDisposed, this);
                 if (_exchanges.ContainsKey(exchangeId))
                 {
                     throw DuplicateCorrelation(exchangeId);

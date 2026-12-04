@@ -98,6 +98,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         private HybridLogicalClock? _lastTimestamp;
         private DateTimeOffset _lastSentAt;
         private DateTimeOffset _lastReceivedAt;
+        private DateTimeOffset _evictAt;
         private bool _progressReported;
         private LivenessMode _livenessMode;
         private CancellationTokenRegistration _callerRegistration;
@@ -652,6 +653,14 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
 
         private void OnDeadline()
         {
+            lock (_lock)
+            {
+                if (!IsDue(_deadlineTimer, _deadline))
+                {
+                    return;
+                }
+            }
+
             // The state machine ends first, so whoever wakes up on the deadline token sees why.
             StateMachine.OnExchangeTimeout(_options.ExchangeTimeout);
             Cancel(_deadlineCts);
@@ -664,10 +673,8 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             TimeSpan interval = _options.LivenessInterval!.Value;
             lock (_lock)
             {
-                TimeSpan remaining = _lastReceivedAt + (interval * 3) - _options.TimeProvider.GetUtcNow();
-                if (_livenessTimer == null || remaining > TimeSpan.Zero)
+                if (_livenessTimer == null || !IsDue(_livenessTimer, _lastReceivedAt + (interval * 3)))
                 {
-                    _livenessTimer?.Change(Clamp(remaining), Timeout.InfiniteTimeSpan);
                     return;
                 }
             }
@@ -687,18 +694,12 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             bool hasProgress;
             lock (_lock)
             {
-                if (_heartbeatTimer == null)
+                if (_heartbeatTimer == null || !IsDue(_heartbeatTimer, _lastSentAt + interval))
                 {
                     return;
                 }
 
-                TimeSpan idle = _options.TimeProvider.GetUtcNow() - _lastSentAt;
-                _heartbeatTimer.Change(Clamp(idle < interval ? interval - idle : interval), Timeout.InfiniteTimeSpan);
-                if (idle < interval)
-                {
-                    return;
-                }
-
+                _heartbeatTimer.Change(Clamp(interval), Timeout.InfiniteTimeSpan);
                 hasProgress = _livenessMode == LivenessMode.Automatic || _progressReported;
             }
 
@@ -757,6 +758,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
                 _heartbeatTimer = null;
                 if (!_disposed)
                 {
+                    _evictAt = _options.TimeProvider.GetUtcNow() + (_options.ExchangeTimeout * 2);
                     _evictionTimer = CreateTimer(_options.ExchangeTimeout * 2, Evict);
                 }
             }
@@ -766,12 +768,33 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
 
         private void Evict()
         {
+            lock (_lock)
+            {
+                if (!IsDue(_evictionTimer, _evictAt))
+                {
+                    return;
+                }
+            }
+
             _onEvicted(this);
             Dispose();
         }
 
         private ITimer CreateTimer(TimeSpan dueTime, Action callback) =>
             _options.TimeProvider.CreateTimer(static state => ((Action)state!)(), callback, Clamp(dueTime), Timeout.InfiniteTimeSpan);
+
+        // Timers are armed for at most MaxTimerDueTime, so one that fires early re-arms for the rest. Called under the lock.
+        private bool IsDue(ITimer? timer, DateTimeOffset dueAt)
+        {
+            TimeSpan remaining = dueAt - _options.TimeProvider.GetUtcNow();
+            if (remaining <= TimeSpan.Zero)
+            {
+                return true;
+            }
+
+            timer?.Change(Clamp(remaining), Timeout.InfiniteTimeSpan);
+            return false;
+        }
 
         private static TimeSpan Clamp(TimeSpan duration) => duration < MaxTimerDueTime ? duration : MaxTimerDueTime;
 

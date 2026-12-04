@@ -381,7 +381,33 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             }
         }
 
-        private static ExchangeHandle<string, string, StreamingExtendedResponse<string>> NewInvokerHandle(Harness harness, TimeSpan exchangeTimeout, TimeProvider time) =>
+        [Fact]
+        public async Task ExchangeTimeoutAndTombstoneEvictionBeyondTheTimerRangeFireOnTime()
+        {
+            await using Harness harness = await Harness.CreateAsync();
+            ManualTimeProvider time = new();
+            int evictions = 0;
+            ExchangeHandle<string, string, StreamingExtendedResponse<string>> handle =
+                NewInvokerHandle(harness, TimeSpan.FromDays(60), time, _ => Interlocked.Increment(ref evictions));
+
+            // Timers are armed for at most about 49.7 days, so these fire across several slices.
+            time.Advance(TimeSpan.FromDays(59));
+            Assert.False(handle.StateMachine.IsTerminal);
+            time.Advance(TimeSpan.FromDays(1));
+            Assert.True(handle.HasTimedOut);
+
+            time.Advance(TimeSpan.FromDays(119));
+            Assert.Equal(0, evictions);
+            time.Advance(TimeSpan.FromDays(1));
+            Assert.Equal(1, evictions);
+            Assert.Equal(0, time.LiveTimerCount);
+        }
+
+        private static ExchangeHandle<string, string, StreamingExtendedResponse<string>> NewInvokerHandle(
+            Harness harness,
+            TimeSpan exchangeTimeout,
+            TimeProvider time,
+            Action<ExchangeHandle<string, string, StreamingExtendedResponse<string>>>? onEvicted = null) =>
             new(
                 Guid.NewGuid(),
                 new ExchangeHandleOptions
@@ -400,7 +426,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
                     TimeProvider = time,
                 },
                 static (payload, metadata, _) => new StreamingExtendedResponse<string>(payload, metadata),
-                static _ => { });
+                onEvicted ?? (static _ => { }));
 
         private static async Task<List<T>> ReadAllAsync<T>(IAsyncEnumerable<T> entries)
         {
