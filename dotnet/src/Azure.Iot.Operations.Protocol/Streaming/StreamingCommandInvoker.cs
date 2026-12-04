@@ -306,7 +306,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
 
             exchange.CancelWhenSignaled(cancellationToken);
-            return (new ResponseStream<StreamingExtendedResponse<TResp>>(exchange.Buffer.ReadAllAsync(CancellationToken.None), exchange.ResponseMetadata), exchange);
+            return (new ResponseStream<StreamingExtendedResponse<TResp>>(exchange.Entries, exchange.ResponseMetadata), exchange);
         }
 
         /// <summary>
@@ -395,11 +395,13 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                     $"The batch size must be at least 1 and at most the stream buffer limit ({StreamBufferLimit}), so a batch never overflows the response buffer.");
             }
 
-            // Not disposable on purpose: the request stream may still be waiting on it after this enumeration has ended.
-            BatchPullSignal nextBatch = new();
+            // One release per consumed batch asks for the next; stopping closes the request stream. Neither is disposed: the request
+            // stream may still be waiting on them after this enumeration has ended.
+            SemaphoreSlim nextBatch = new(0);
+            CancellationTokenSource stop = new();
 
             (IResponseStream<StreamingExtendedResponse<TResp>> responses, IExchangeHandle exchange) = await InvokeStreamingCommandAsync(
-                BatchRequests(batchRequestFactory, batchSize, nextBatch, CancellationToken.None),
+                BatchRequests(batchRequestFactory, batchSize, nextBatch, stop.Token),
                 additionalTopicTokenMap,
                 exchangeTimeout,
                 livenessInterval,
@@ -426,7 +428,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             finally
             {
                 // The response stream ended or the caller stopped: close the request stream with `last`.
-                nextBatch.Stop();
+                stop.Cancel();
                 if (!completed)
                 {
                     ((ExchangeHandle<TReq, TResp, StreamingExtendedResponse<TResp>>)exchange).CancelInBackground();
@@ -734,17 +736,19 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         private static async IAsyncEnumerable<StreamingExtendedRequest<TReq>> BatchRequests(
             Func<int, int, TReq> batchRequestFactory,
             int batchSize,
-            BatchPullSignal nextBatch,
-            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+            SemaphoreSlim nextBatch,
+            [EnumeratorCancellation] CancellationToken stop)
         {
             for (int batchIndex = 0; ; batchIndex++)
             {
                 yield return new StreamingExtendedRequest<TReq>(batchRequestFactory(batchIndex, batchSize));
 
+                // A cancellation already requested wins over a pending release, so no batch is asked for after the stop.
                 bool more;
                 try
                 {
-                    more = await nextBatch.WaitAsync(cancellationToken).ConfigureAwait(false);
+                    await nextBatch.WaitAsync(stop).ConfigureAwait(false);
+                    more = true;
                 }
                 catch (OperationCanceledException)
                 {
@@ -754,71 +758,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 if (!more)
                 {
                     yield break;
-                }
-            }
-        }
-
-        // Signals the batch-pull request stream: Release asks for the next batch, Stop ends the request stream. A stop takes
-        // precedence over any batch asked for and not yet requested.
-        private sealed class BatchPullSignal
-        {
-            private readonly object _lock = new();
-            private int _pending;
-            private bool _stopped;
-            private TaskCompletionSource<bool>? _waiter;
-
-            public void Release()
-            {
-                TaskCompletionSource<bool>? waiter;
-                lock (_lock)
-                {
-                    if (_stopped)
-                    {
-                        return;
-                    }
-
-                    waiter = _waiter;
-                    _waiter = null;
-                    if (waiter == null)
-                    {
-                        _pending++;
-                        return;
-                    }
-                }
-
-                waiter.TrySetResult(true);
-            }
-
-            public void Stop()
-            {
-                TaskCompletionSource<bool>? waiter;
-                lock (_lock)
-                {
-                    _stopped = true;
-                    waiter = _waiter;
-                    _waiter = null;
-                }
-
-                waiter?.TrySetResult(false);
-            }
-
-            public Task<bool> WaitAsync(CancellationToken cancellationToken)
-            {
-                lock (_lock)
-                {
-                    if (_stopped)
-                    {
-                        return Task.FromResult(false);
-                    }
-
-                    if (_pending > 0)
-                    {
-                        _pending--;
-                        return Task.FromResult(true);
-                    }
-
-                    _waiter = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                    return _waiter.Task.WaitAsync(cancellationToken);
                 }
             }
         }

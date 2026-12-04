@@ -29,7 +29,6 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
 
             // A redelivery after the stream closed is still a duplicate, never new data after last.
             Assert.Equal(DataClassification.Duplicate, dedup.ClassifyAndRecordData(Ts("p", 2), false, true));
-            Assert.Equal(1, dedup.NodeCount);
         }
 
         [Fact]
@@ -47,7 +46,6 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
 
             // Node IDs are compared ordinally.
             Assert.Equal(DataClassification.NewEntry, dedup.ClassifyAndRecordData(Ts("NEW", 5), false, false));
-            Assert.Equal(3, dedup.NodeCount);
         }
 
         [Fact]

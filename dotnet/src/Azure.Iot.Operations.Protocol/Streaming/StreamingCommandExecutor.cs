@@ -6,6 +6,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Runtime.ExceptionServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -474,7 +475,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 IAsyncEnumerable<StreamingExtendedResponse<TResp>> responses;
                 try
                 {
-                    responses = OnStreamingCommandReceived(exchange.Buffer.ReadAllAsync(CancellationToken.None), metadata, exchange)
+                    responses = OnStreamingCommandReceived(exchange.Entries, metadata, exchange)
                         ?? throw new InvalidOperationException("The streaming command handler returned no response stream.");
                 }
                 catch (Exception ex)
@@ -551,11 +552,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         private static async IAsyncEnumerable<StreamingExtendedResponse<TResp>> Throwing(Exception error)
         {
             await Task.CompletedTask.ConfigureAwait(false);
-            if (error != null)
-            {
-                throw error;
-            }
-
+            ExceptionDispatchInfo.Throw(error);
             yield break;
         }
     }

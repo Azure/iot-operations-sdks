@@ -9,8 +9,8 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
 {
     public class ManualAckTrackerTests
     {
-        private static readonly (string NodeId, uint Index, DateTime Timestamp, int Counter) Key0 = ("inv", 0, new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc), 0);
-        private static readonly (string NodeId, uint Index, DateTime Timestamp, int Counter) Key1 = ("inv", 1, new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc), 1);
+        private static readonly (uint Index, HybridLogicalClock Timestamp) Key0 = (0, new HybridLogicalClock(new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc), 0, "inv"));
+        private static readonly (uint Index, HybridLogicalClock Timestamp) Key1 = (1, new HybridLogicalClock(new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc), 1, "inv"));
 
         private readonly List<MqttApplicationMessageReceivedEventArgs> _acked = [];
 
@@ -41,12 +41,10 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
 
             Assert.False(args.AutoAcknowledge);
             Assert.Empty(_acked);
-            Assert.Equal(1, tracker.PendingCount);
 
             await ack(CancellationToken.None);
 
             Assert.Equal([args], _acked);
-            Assert.Equal(0, tracker.PendingCount);
             await Assert.ThrowsAsync<InvalidOperationException>(() => ack(CancellationToken.None));
             Assert.Single(_acked);
         }
@@ -107,7 +105,6 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             await tracker.AcknowledgeAllRemainingAsync();
 
             Assert.Equal([entry0, entry1, entry1Redelivery], _acked);
-            Assert.Equal(0, tracker.PendingCount);
 
             // A late handler acknowledgement after the exchange ended does nothing more, but is still once-only.
             await ack1(CancellationToken.None);
@@ -120,7 +117,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.True(late.AutoAcknowledge);
 
             MqttApplicationMessageReceivedEventArgs lateNew = NewArgs(5);
-            Func<CancellationToken, Task> lateAck = tracker.TrackIncomingData(("inv", 2, DateTime.UtcNow, 0), lateNew);
+            Func<CancellationToken, Task> lateAck = tracker.TrackIncomingData((2, new HybridLogicalClock(DateTime.UtcNow, 0, "inv")), lateNew);
             Assert.True(lateNew.AutoAcknowledge);
             await lateAck(CancellationToken.None);
             Assert.Equal(3, _acked.Count);

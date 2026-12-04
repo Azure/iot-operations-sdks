@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
+using System.Threading.Channels;
 using System.Threading.Tasks;
 using Azure.Iot.Operations.Protocol.Events;
 using Azure.Iot.Operations.Protocol.Models;
@@ -76,6 +77,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         private readonly CancellationTokenSource _abortCts = new();
         private readonly CancellationTokenSource _deadlineCts = new();
         private readonly ITimer _deadlineTimer;
+        private readonly Channel<TConsumed> _buffer;
         private readonly object _lock = new();
 
         // Serializes canceling the abort and deadline sources with disposing them, so neither is canceled once disposed.
@@ -98,7 +100,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             Entry = entry;
             _options = options;
             _entryFactory = entryFactory;
-            Buffer = new InboundStreamBuffer<TConsumed>(options.StreamBufferLimit);
+            _buffer = Channel.CreateBounded<TConsumed>(options.StreamBufferLimit);
             AckTracker = options.IsExecutor && options.ManualAcknowledgement ? new ManualAckTracker() : null;
             ExchangeDeadline = StreamingClock.AddClamped(options.Clock.UtcNow, options.ExchangeTimeout);
 
@@ -147,7 +149,8 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
 
         public OutboundStreamPump<TProduced> Pump { get; }
 
-        public InboundStreamBuffer<TConsumed> Buffer { get; }
+        /// <summary>The consumed stream: the buffered entries, then its normal end or the exchange's error.</summary>
+        public IAsyncEnumerable<TConsumed> Entries => _buffer.Reader.ReadAllAsync();
 
         public ManualAckTracker? AckTracker { get; }
 
@@ -285,7 +288,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
                     AckTracker?.HandleDuplicateRedelivery(AckKey(packet), args);
                     break;
                 case InboundAction.ConsumedStreamClosed:
-                    Buffer.CompleteGracefully();
+                    _buffer.Writer.TryComplete();
                     _responseMetadata?.TrySetResult(new ResponseStreamMetadata());
                     break;
                 case InboundAction.SendBadRequest:
@@ -426,7 +429,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
                 PayloadFormatIndicator = packet.PayloadFormatIndicator,
             });
 
-            if (!Buffer.TryEnqueue(_entryFactory(payload, metadata, acknowledge)))
+            if (!_buffer.Writer.TryWrite(_entryFactory(payload, metadata, acknowledge)))
             {
                 // An entry held for manual acknowledgement is released when the exchange ends, which the overflow does.
                 SendReply(StateMachine.OnBufferOverflow(packet.Header.Index));
@@ -528,11 +531,11 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
 
             if (consumedError == null)
             {
-                Buffer.CompleteGracefully();
+                _buffer.Writer.TryComplete();
             }
             else
             {
-                Buffer.FaultAfterBufferedEntries(consumedError);
+                _buffer.Writer.TryComplete(consumedError);
             }
 
             if (_responseMetadata != null)
@@ -606,11 +609,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             }
         }
 
-        private static (string NodeId, uint Index, DateTime Timestamp, int Counter) AckKey(StreamIncomingPacket packet)
-        {
-            HybridLogicalClock timestamp = packet.Timestamp!;
-            return (timestamp.NodeId, packet.Header.Index, timestamp.Timestamp, timestamp.Counter);
-        }
+        private static (uint Index, HybridLogicalClock Timestamp) AckKey(StreamIncomingPacket packet) => (packet.Header.Index, packet.Timestamp!);
 
         private static void MarkObservedOnFault(Task task) =>
             task.ContinueWith(static t => _ = t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
