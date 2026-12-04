@@ -88,7 +88,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         private readonly object _lock = new();
         private readonly HlcDeduplicator _deduplicator = new();
         private readonly TaskCompletionSource _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private List<Action<ExchangeStateMachine>>? _terminatedCallbacks = [];
+        private readonly Action? _onTerminated;
 
         private ExchangeState _state = ExchangeState.Active;
         private bool _producedClosed;
@@ -106,13 +106,15 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         /// <param name="correlationId">The exchange's correlation ID.</param>
         /// <param name="commandName">The command name, for error reporting.</param>
         /// <param name="livenessInterval">The exchange's liveness interval, if liveness is enabled, for error reporting.</param>
-        public ExchangeStateMachine(bool isExecutor, bool requireCompleteStream, Guid correlationId, string commandName, TimeSpan? livenessInterval = null)
+        /// <param name="onTerminated">Runs once, outside the lock, when the exchange becomes terminal, before <see cref="Completion"/> resolves.</param>
+        public ExchangeStateMachine(bool isExecutor, bool requireCompleteStream, Guid correlationId, string commandName, TimeSpan? livenessInterval = null, Action? onTerminated = null)
         {
             IsExecutor = isExecutor;
             RequireCompleteStream = requireCompleteStream;
             CorrelationId = correlationId;
             CommandName = commandName;
             LivenessInterval = livenessInterval;
+            _onTerminated = onTerminated;
         }
 
         public bool IsExecutor { get; }
@@ -127,7 +129,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
 
         /// <summary>
         /// Completes on graceful completion, is canceled on a cancellation, and faults with <see cref="TerminalError"/> otherwise.
-        /// It resolves only after every terminated callback has run.
+        /// It resolves only after the terminated callback has run.
         /// </summary>
         public Task Completion => _completion.Task;
 
@@ -206,24 +208,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             {
                 return _peerCancellationUserProperties == null ? null : new Dictionary<string, string>(_peerCancellationUserProperties);
             }
-        }
-
-        /// <summary>
-        /// Registers a callback invoked once when the exchange becomes terminal, or at once if it already is. Callbacks run outside
-        /// the machine's lock.
-        /// </summary>
-        public void RegisterTerminatedCallback(Action<ExchangeStateMachine> callback)
-        {
-            lock (_lock)
-            {
-                if (_terminatedCallbacks != null)
-                {
-                    _terminatedCallbacks.Add(callback);
-                    return;
-                }
-            }
-
-            InvokeTerminatedCallback(callback);
         }
 
         /// <summary>The heartbeat this side sends after the liveness interval without sending anything.</summary>
@@ -534,90 +518,51 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
 
         /// <summary>Ends the exchange because the broker answered one of this side's messages with <c>no matching subscribers</c>.</summary>
         /// <returns>True if this ended the exchange.</returns>
-        public bool OnNoMatchingSubscribers()
-        {
-            lock (_lock)
-            {
-                if (IsTerminalState(_state))
-                {
-                    return false;
-                }
+        public bool OnNoMatchingSubscribers() =>
+            End(
+                ExchangeState.Failed,
+                IsExecutor
+                    ? StreamingErrors.NoAvailableStreamingInvoker(CorrelationId, CommandName)
+                    : StreamingErrors.NoAvailableStreamingExecutor(CorrelationId, CommandName)) != null;
 
-                if (_state == ExchangeState.Canceling)
-                {
-                    // No peer is left to answer the cancellation.
-                    EnterTerminal_NoLock(ExchangeState.CanceledOwn, StreamingErrors.CanceledLocally(CorrelationId, CommandName));
-                }
-                else
-                {
-                    EnterTerminal_NoLock(
-                        ExchangeState.Failed,
-                        IsExecutor
-                            ? StreamingErrors.NoAvailableStreamingInvoker(CorrelationId, CommandName)
-                            : StreamingErrors.NoAvailableStreamingExecutor(CorrelationId, CommandName));
-                }
-            }
-
-            SignalTerminated();
-            return true;
-        }
-
-        /// <summary>Ends the exchange because its exchange timeout fired: a canceling side becomes canceled, an active one times out.</summary>
+        /// <summary>Ends the exchange because its exchange timeout fired.</summary>
         /// <returns>True if this ended the exchange.</returns>
-        public bool OnExchangeTimeout(TimeSpan timeout)
-        {
-            lock (_lock)
-            {
-                if (IsTerminalState(_state))
-                {
-                    return false;
-                }
-
-                if (_state == ExchangeState.Canceling)
-                {
-                    EnterTerminal_NoLock(ExchangeState.CanceledOwn, StreamingErrors.CanceledLocally(CorrelationId, CommandName));
-                }
-                else
-                {
-                    EnterTerminal_NoLock(ExchangeState.TimedOut, StreamingErrors.ExchangeTimeout(timeout, CorrelationId, CommandName));
-                }
-            }
-
-            SignalTerminated();
-            return true;
-        }
+        public bool OnExchangeTimeout(TimeSpan timeout) =>
+            End(ExchangeState.TimedOut, StreamingErrors.ExchangeTimeout(timeout, CorrelationId, CommandName)) != null;
 
         /// <summary>Ends the exchange because nothing was heard from the peer for 3x the liveness interval.</summary>
-        /// <returns>
-        /// True if an active exchange timed out and announces it with <c>Unresponsive</c>; false if it was already terminal, or was
-        /// canceling and became canceled without one, since it already announced its cancellation.
-        /// </returns>
-        public bool OnLivenessTimeout(TimeSpan livenessInterval)
+        /// <returns>True if an active exchange timed out and announces it with <c>Unresponsive</c>.</returns>
+        public bool OnLivenessTimeout(TimeSpan livenessInterval) =>
+            End(ExchangeState.TimedOut, StreamingErrors.LivenessTimeout(livenessInterval, CorrelationId, CommandName)) == ExchangeState.Active;
+
+        internal static bool IsTerminalState(ExchangeState state) => state is not (ExchangeState.Active or ExchangeState.Canceling);
+
+        // Ends a running exchange in target, except that a canceling side becomes canceled: its cancellation already announced
+        // the end, and no answer to it is coming. Returns the state the exchange ended from, or null if it had already ended.
+        private ExchangeState? End(ExchangeState target, Exception error)
         {
-            bool sendUnresponsive;
+            ExchangeState from;
             lock (_lock)
             {
-                if (IsTerminalState(_state))
+                from = _state;
+                if (IsTerminalState(from))
                 {
-                    return false;
+                    return null;
                 }
 
-                sendUnresponsive = _state == ExchangeState.Active;
-                if (sendUnresponsive)
+                if (from == ExchangeState.Canceling)
                 {
-                    EnterTerminal_NoLock(ExchangeState.TimedOut, StreamingErrors.LivenessTimeout(livenessInterval, CorrelationId, CommandName));
+                    EnterTerminal_NoLock(ExchangeState.CanceledOwn, StreamingErrors.CanceledLocally(CorrelationId, CommandName));
                 }
                 else
                 {
-                    EnterTerminal_NoLock(ExchangeState.CanceledOwn, StreamingErrors.CanceledLocally(CorrelationId, CommandName));
+                    EnterTerminal_NoLock(target, error);
                 }
             }
 
             SignalTerminated();
-            return sendUnresponsive;
+            return from;
         }
-
-        internal static bool IsTerminalState(ExchangeState state) => state is not (ExchangeState.Active or ExchangeState.Canceling);
 
         // Strict completeness: the first message on the consumed stream locks its producer; every later message must come from it,
         // and (when checkIndex) carry the expected index.
@@ -680,25 +625,17 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             _terminalError = error;
         }
 
-        // Runs the terminated callbacks of an exchange that just became terminal, then resolves Completion; called outside the
-        // lock by the transitioning thread only. Completion comes last so whoever awaits it sees the exchange fully released.
+        // Runs the terminated callback, then resolves Completion; called outside the lock, only by the one call that made the
+        // exchange terminal. Completion comes last so whoever awaits it sees the exchange fully released.
         private void SignalTerminated()
         {
-            List<Action<ExchangeStateMachine>>? callbacks;
-            lock (_lock)
+            try
             {
-                callbacks = _terminatedCallbacks;
-                _terminatedCallbacks = null;
+                _onTerminated?.Invoke();
             }
-
-            if (callbacks == null)
+            catch (Exception ex)
             {
-                return;
-            }
-
-            foreach (Action<ExchangeStateMachine> callback in callbacks)
-            {
-                InvokeTerminatedCallback(callback);
+                Trace.TraceError($"The terminated callback of streaming exchange {CorrelationId} threw: {ex}");
             }
 
             switch (State)
@@ -713,19 +650,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
                 default:
                     _completion.TrySetException(TerminalError!);
                     break;
-            }
-        }
-
-        // Each callback is isolated, so one that throws never keeps the others from releasing the exchange's resources.
-        private void InvokeTerminatedCallback(Action<ExchangeStateMachine> callback)
-        {
-            try
-            {
-                callback(this);
-            }
-            catch (Exception ex)
-            {
-                Trace.TraceError($"A terminated callback of streaming exchange {CorrelationId} threw: {ex}");
             }
         }
     }

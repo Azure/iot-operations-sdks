@@ -552,18 +552,14 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         }
 
         [Fact]
-        public void TerminatedCallbackRunsOnceAndImmediatelyWhenAlreadyTerminal()
+        public void TerminatedCallbackRunsOnce()
         {
-            ExchangeStateMachine sm = Invoker();
             int calls = 0;
-            sm.RegisterTerminatedCallback(_ => calls++);
+            ExchangeStateMachine sm = new(isExecutor: false, requireCompleteStream: false, CorrelationId, "cmd", onTerminated: () => calls++);
 
             sm.OnExchangeTimeout(TimeSpan.FromSeconds(1));
             sm.OnExchangeTimeout(TimeSpan.FromSeconds(1));
             Assert.Equal(1, calls);
-
-            sm.RegisterTerminatedCallback(_ => calls++);
-            Assert.Equal(2, calls);
         }
 
         [Fact]
@@ -586,9 +582,8 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         {
             for (int i = 0; i < 50; i++)
             {
-                ExchangeStateMachine sm = Invoker();
                 int terminations = 0;
-                sm.RegisterTerminatedCallback(_ => Interlocked.Increment(ref terminations));
+                ExchangeStateMachine sm = new(isExecutor: false, requireCompleteStream: false, CorrelationId, "cmd", onTerminated: () => Interlocked.Increment(ref terminations));
 
                 await Task.WhenAll(
                     Task.Run(() => sm.OnStatus(StreamStatusCode.Canceled)),

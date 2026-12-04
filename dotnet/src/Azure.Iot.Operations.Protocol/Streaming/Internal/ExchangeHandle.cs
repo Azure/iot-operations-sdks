@@ -113,7 +113,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             _options = options;
             _entryFactory = entryFactory;
             _onEvicted = onEvicted;
-            StateMachine = new ExchangeStateMachine(options.IsExecutor, options.RequireCompleteStream, correlationId, options.CommandName, options.LivenessInterval);
+            StateMachine = new ExchangeStateMachine(options.IsExecutor, options.RequireCompleteStream, correlationId, options.CommandName, options.LivenessInterval, OnTerminated);
             _route = new StreamRoute(options.ProducedTopic, correlationId, options.IsExecutor ? null : options.ResponseTopic, options.Partition, options.SourceId);
             _buffer = Channel.CreateBounded<TConsumed>(options.StreamBufferLimit);
             _ackTracker = options.IsExecutor && options.ManualAcknowledgement ? new ManualAckTracker() : null;
@@ -125,7 +125,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             }
 
             MarkObservedOnFault(StateMachine.Completion);
-            StateMachine.RegisterTerminatedCallback(_ => OnTerminated());
 
             _lastSentAt = _lastReceivedAt = options.TimeProvider.GetUtcNow();
             _deadline = _lastSentAt + options.ExchangeTimeout;
