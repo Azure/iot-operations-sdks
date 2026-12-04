@@ -364,26 +364,26 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
                 return new DispatchResult(DispatchDisposition.Discarded);
             }
 
-            bool isLast = packet.Kind == StreamPacketKind.Control && packet.ControlWord == StreamControlWord.Last;
-            bool isCanceled = packet.Kind == StreamPacketKind.Status && packet.StatusCode == StreamStatusCode.Canceled;
-            if (packet.Kind != StreamPacketKind.Data && !isLast && !isCanceled)
+            bool isLast = packet.Header.Kind == StreamPacketKind.Control && packet.Header.ControlWord == StreamControlWord.Last;
+            bool isCanceled = packet.Header.Kind == StreamPacketKind.Status && packet.StatusCode == StreamStatusCode.Canceled;
+            if (packet.Header.Kind != StreamPacketKind.Data && !isLast && !isCanceled)
             {
                 return new DispatchResult(DispatchDisposition.Discarded);
             }
 
-            TimeSpan exchangeTimeout = TimeoutFrom(packet.TimeoutSeconds);
-            TimeSpan? livenessInterval = packet.LivenessIntervalSeconds is uint seconds && seconds > 0 ? TimeSpan.FromSeconds(seconds) : null;
+            TimeSpan exchangeTimeout = TimeoutFrom(packet.Header.TimeoutSeconds);
+            TimeSpan? livenessInterval = packet.Header.LivenessIntervalSeconds is uint seconds && seconds > 0 ? TimeSpan.FromSeconds(seconds) : null;
             ExchangeEntry entry = CreateEntry_NoLock(packet.CorrelationId, exchangeTimeout, livenessInterval);
 
             InboundDecision decision;
-            if (isLast && packet.Index > 0)
+            if (isLast && packet.Header.Index > 0)
             {
                 // TLA+ Fix 2: every request entry went to an earlier executor, so none remains for this one; a last never begins an
                 // exchange, and the tombstone keeps repeated last heartbeats from triggering this again.
                 decision = entry.StateMachine.RejectBeforeHandler(
                     StreamStatusCode.Incomplete,
-                    packet.Index,
-                    StreamingErrors.IncompleteSent(0, packet.Index, producerChanged: false, packet.CorrelationId, CommandName));
+                    packet.Header.Index,
+                    StreamingErrors.IncompleteSent(0, packet.Header.Index, producerChanged: false, packet.CorrelationId, CommandName));
             }
             else
             {
@@ -392,7 +392,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
                 decision = entry.StateMachine.OnPacket(packet);
             }
 
-            bool began = packet.Kind == StreamPacketKind.Data && !entry.StateMachine.IsTerminal;
+            bool began = packet.Header.Kind == StreamPacketKind.Data && !entry.StateMachine.IsTerminal;
             if (began)
             {
                 StartActivityTimers(entry, livenessInterval);

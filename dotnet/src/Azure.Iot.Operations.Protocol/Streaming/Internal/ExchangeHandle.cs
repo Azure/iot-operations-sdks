@@ -413,7 +413,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         {
             StreamMessageMetadata metadata = new()
             {
-                Index = packet.Index,
+                Index = packet.Header.Index,
                 Timestamp = packet.Timestamp,
                 UserData = new Dictionary<string, string>(packet.ApplicationUserProperties),
             };
@@ -429,7 +429,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             if (!Buffer.TryEnqueue(_entryFactory(payload, metadata, acknowledge)))
             {
                 // An entry held for manual acknowledgement is released when the exchange ends, which the overflow does.
-                SendReply(StateMachine.OnBufferOverflow(packet.Index));
+                SendReply(StateMachine.OnBufferOverflow(packet.Header.Index));
             }
         }
 
@@ -609,7 +609,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         private static (string NodeId, uint Index, DateTime Timestamp, int Counter) AckKey(StreamIncomingPacket packet)
         {
             HybridLogicalClock timestamp = packet.Timestamp!;
-            return (timestamp.NodeId, packet.Index, timestamp.Timestamp, timestamp.Counter);
+            return (timestamp.NodeId, packet.Header.Index, timestamp.Timestamp, timestamp.Counter);
         }
 
         private static void MarkObservedOnFault(Task task) =>
@@ -675,13 +675,13 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             {
                 return new StreamProtocolViolation(
                     StreamStatusCode.UnsupportedMediaType,
-                    packet.Index,
+                    packet.Header.Index,
                     error.Message,
                     akriError.HeaderName,
                     akriError.HeaderValue ?? packet.ContentType);
             }
 
-            return new StreamProtocolViolation(StreamStatusCode.BadRequest, packet.Index, $"The payload could not be deserialized: {error.Message}");
+            return new StreamProtocolViolation(StreamStatusCode.BadRequest, packet.Header.Index, $"The payload could not be deserialized: {error.Message}");
         }
 
         /// <summary>

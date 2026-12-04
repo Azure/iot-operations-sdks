@@ -413,14 +413,14 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         {
             ArgumentNullException.ThrowIfNull(packet);
 
-            return packet.Kind switch
+            return packet.Header.Kind switch
             {
-                StreamPacketKind.Data => OnData(packet.Index, RequireTimestamp(packet)),
-                StreamPacketKind.Control when packet.ControlWord == StreamControlWord.Last => OnLast(packet.Index, RequireTimestamp(packet)),
-                StreamPacketKind.Control => OnAlive(packet.Index, RequireTimestamp(packet)),
+                StreamPacketKind.Data => OnData(packet.Header.Index, RequireTimestamp(packet)),
+                StreamPacketKind.Control when packet.Header.ControlWord == StreamControlWord.Last => OnLast(packet.Header.Index, RequireTimestamp(packet)),
+                StreamPacketKind.Control => OnAlive(packet.Header.Index, RequireTimestamp(packet)),
                 _ => OnStatus(
                     packet.StatusCode ?? throw new ArgumentException("A status message must carry a status code.", nameof(packet)),
-                    packet.Index,
+                    packet.Header.Index,
                     packet.StatusMessage,
                     packet.ApplicationUserProperties,
                     packet.ApplicationErrorCode,

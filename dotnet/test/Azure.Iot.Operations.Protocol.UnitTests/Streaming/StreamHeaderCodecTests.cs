@@ -29,7 +29,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         {
             Assert.True(StreamHeaderCodec.TryParseCanonicalUInt32(text, out uint value));
             Assert.Equal(expected, value);
-            Assert.Equal(text, StreamHeaderCodec.FormatCanonicalUInt32(value));
+            Assert.Equal(text, value.ToString(System.Globalization.CultureInfo.InvariantCulture));
         }
 
         [Theory]
@@ -146,31 +146,6 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.False(string.IsNullOrEmpty(error));
         }
 
-        [Fact]
-        public void FormatStreamHeader_RejectsInconsistentHeaders()
-        {
-            Assert.Throws<ArgumentException>(() => StreamHeaderCodec.FormatStreamHeader(new StreamHeader(StreamPacketKind.Control, 1)));
-            Assert.Throws<ArgumentException>(() => StreamHeaderCodec.FormatStreamHeader(new StreamHeader(StreamPacketKind.Data, 1, StreamControlWord.Last)));
-            Assert.Throws<ArgumentException>(() => StreamHeaderCodec.FormatStreamHeader(new StreamHeader(StreamPacketKind.Status, 1, StreamControlWord.Alive)));
-            Assert.Throws<ArgumentException>(() => StreamHeaderCodec.FormatStreamHeader(StreamHeader.ForData(1, null, 5)));
-        }
-
-        [Theory]
-        [InlineData(null, 0u)]
-        [InlineData("", 0u)]
-        [InlineData("garbage", 0u)]
-        [InlineData("d:7:10", 7u)]
-        [InlineData("d:7", 7u)]
-        [InlineData("c:9:bogus:3", 9u)]
-        [InlineData("x:12:abc", 12u)]
-        [InlineData("d:01:10", 0u)]
-        [InlineData("d:4294967296", 0u)]
-        [InlineData("d::10", 0u)]
-        public void GetDiagnosticIndex_IsBestEffort(string? value, uint expected)
-        {
-            Assert.Equal(expected, StreamHeaderCodec.GetDiagnosticIndex(value));
-        }
-
         #endregion
 
         #region Timeout and expiry math
@@ -262,10 +237,10 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.True(result.IsValid);
             StreamIncomingPacket packet = result.Packet;
             Assert.Equal(CorrelationId, packet.CorrelationId);
-            Assert.Equal(StreamPacketKind.Data, packet.Kind);
-            Assert.Equal(2u, packet.Index);
-            Assert.Equal(10u, packet.TimeoutSeconds);
-            Assert.Equal(5u, packet.LivenessIntervalSeconds);
+            Assert.Equal(StreamPacketKind.Data, packet.Header.Kind);
+            Assert.Equal(2u, packet.Header.Index);
+            Assert.Equal(10u, packet.Header.TimeoutSeconds);
+            Assert.Equal(5u, packet.Header.LivenessIntervalSeconds);
             Assert.Equal("1.0", packet.ProtocolVersion);
             Assert.Equal(hlc, packet.Timestamp);
             Assert.Equal(InvokerClientId, packet.Partition);
@@ -288,7 +263,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             StreamPacketValidationResult result = StreamHeaderCodec.ValidateIncomingPacket(message, isRequestDirection: false, isKnownCorrelation: true);
 
             Assert.True(result.IsValid);
-            Assert.Null(result.Packet.TimeoutSeconds);
+            Assert.Null(result.Packet.Header.TimeoutSeconds);
             Assert.Null(result.Packet.Partition);
             Assert.Null(result.Packet.ResponseTopic);
         }
@@ -303,7 +278,6 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
 
             Assert.Equal(StreamPacketDisposition.DiscardSilently, result.Disposition);
             Assert.Null(result.CorrelationId);
-            Assert.NotNull(result.DiscardReason);
         }
 
         [Fact]
@@ -489,8 +463,8 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             StreamPacketValidationResult result = StreamHeaderCodec.ValidateIncomingPacket(message, isRequestDirection: false, isKnownCorrelation: true);
 
             Assert.True(result.IsValid);
-            Assert.Equal(StreamPacketKind.Control, result.Packet.Kind);
-            Assert.Equal(word == "last" ? StreamControlWord.Last : StreamControlWord.Alive, result.Packet.ControlWord);
+            Assert.Equal(StreamPacketKind.Control, result.Packet.Header.Kind);
+            Assert.Equal(word == "last" ? StreamControlWord.Last : StreamControlWord.Alive, result.Packet.Header.ControlWord);
             Assert.Equal(hlc, result.Packet.Timestamp);
             Assert.Empty(result.Packet.ApplicationUserProperties);
         }
@@ -581,7 +555,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             StreamPacketValidationResult result = StreamHeaderCodec.ValidateIncomingPacket(message, isRequestDirection: true, isKnownCorrelation: true);
 
             Assert.True(result.IsValid);
-            Assert.Equal(StreamPacketKind.Status, result.Packet.Kind);
+            Assert.Equal(StreamPacketKind.Status, result.Packet.Header.Kind);
             Assert.Equal(stat, result.Packet.StatusCode);
             Assert.Equal("details", result.Packet.StatusMessage);
             Assert.Null(result.Packet.Timestamp);
@@ -855,17 +829,17 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         }
 
         [Theory]
-        [InlineData("c:1:alive:10", null, "qos0", 400u)]
-        [InlineData("c:1:alive:10", null, "noTs", 400u)]
-        [InlineData("s:0:10", "500", "badProtVer", 505u)]
-        [InlineData("s:0:10", null, "none", 400u)]
-        public void Validate_KnownCorrelationRequestMalformedAliveOrStatus_IsProtocolViolation(string stream, string? stat, string mutation, uint expectedStatus)
+        [InlineData("c:1:alive:10", null, "qos0", 400u, 1u)]
+        [InlineData("c:1:alive:10", null, "noTs", 400u, 1u)]
+        [InlineData("s:0:10", "500", "badProtVer", 505u, 0u)]
+        [InlineData("s:0:10", null, "none", 400u, 0u)]
+        public void Validate_KnownCorrelationRequestMalformedAliveOrStatus_IsProtocolViolation(string stream, string? stat, string mutation, uint expectedStatus, uint expectedIndex)
         {
             MqttApplicationMessage message = BuildMessage(isRequestDirection: true, stream, stat, mutation);
 
             StreamPacketValidationResult result = StreamHeaderCodec.ValidateIncomingPacket(message, isRequestDirection: true, isKnownCorrelation: true);
 
-            AssertViolation(result, expectedStatus, StreamHeaderCodec.GetDiagnosticIndex(stream));
+            AssertViolation(result, expectedStatus, expectedIndex);
             AssertParsedHeader(result, stream, isRequestDirection: true);
         }
 
@@ -981,7 +955,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.Equal("c:1:alive:7189:10", GetUserProperty(message, StreamHeaderCodec.StreamPropertyName));
             StreamPacketValidationResult result = StreamHeaderCodec.ValidateIncomingPacket(message, isRequestDirection: true, isKnownCorrelation: true);
             Assert.True(result.IsValid);
-            Assert.Equal(StreamControlWord.Alive, result.Packet.ControlWord);
+            Assert.Equal(StreamControlWord.Alive, result.Packet.Header.ControlWord);
         }
 
         [Fact]
@@ -1175,12 +1149,11 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.Null(result.Packet);
             Assert.Null(result.Violation);
             Assert.Equal(CorrelationId, result.CorrelationId);
-            Assert.False(string.IsNullOrEmpty(result.DiscardReason));
         }
 
         private static void AssertParsedHeader(StreamPacketValidationResult result, string? stream, bool isRequestDirection)
         {
-            if (StreamHeaderCodec.TryParseStreamHeader(stream, isRequestDirection, out StreamHeader expected))
+            if (StreamHeaderCodec.TryParseStreamHeader(stream, isRequestDirection, out StreamHeader expected, out _))
             {
                 Assert.Equal(expected, result.ParsedHeader);
             }

@@ -370,7 +370,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                     else if (dispatch.Decision?.ReplyStatusCode is uint statusCode)
                     {
                         // A tombstone left by a rejection that never reached a handler, re-answering a re-issued Canceled.
-                        StreamingProtocol.PublishResponseStatus(_mqttClient, packet.ResponseTopic!, packet.CorrelationId, statusCode, dispatch.Decision.Value.ReplyReferenceIndex, null, packet.TimeoutSeconds);
+                        StreamingProtocol.PublishResponseStatus(_mqttClient, packet.ResponseTopic!, packet.CorrelationId, statusCode, dispatch.Decision.Value.ReplyReferenceIndex, null, packet.Header.TimeoutSeconds);
                     }
 
                     break;
@@ -378,7 +378,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                     if (dispatch.Decision?.ReplyStatusCode is uint rejectionCode)
                     {
                         InboundDecision decision = dispatch.Decision.Value;
-                        StreamingProtocol.PublishResponseStatus(_mqttClient, packet.ResponseTopic!, packet.CorrelationId, rejectionCode, decision.ReplyReferenceIndex, decision.ReplyStatusMessage, packet.TimeoutSeconds);
+                        StreamingProtocol.PublishResponseStatus(_mqttClient, packet.ResponseTopic!, packet.CorrelationId, rejectionCode, decision.ReplyReferenceIndex, decision.ReplyStatusMessage, packet.Header.TimeoutSeconds);
                     }
 
                     break;
@@ -426,7 +426,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                     StreamingProtocol.ViolationToError(violation, packet.CorrelationId, _commandName));
                 if (decision.ReplyStatusCode != null)
                 {
-                    StreamingProtocol.PublishResponseStatus(_mqttClient, packet.ResponseTopic!, packet.CorrelationId, violation.StatusCode, violation.ReferenceIndex, null, packet.TimeoutSeconds, violation);
+                    StreamingProtocol.PublishResponseStatus(_mqttClient, packet.ResponseTopic!, packet.CorrelationId, violation.StatusCode, violation.ReferenceIndex, null, packet.Header.TimeoutSeconds, violation);
                 }
 
                 return;

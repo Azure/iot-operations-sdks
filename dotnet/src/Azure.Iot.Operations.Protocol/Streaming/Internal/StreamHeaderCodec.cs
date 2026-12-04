@@ -98,16 +98,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
 
         public required StreamHeader Header { get; init; }
 
-        public StreamPacketKind Kind => Header.Kind;
-
-        public uint Index => Header.Index;
-
-        public StreamControlWord? ControlWord => Header.ControlWord;
-
-        public uint? TimeoutSeconds => Header.TimeoutSeconds;
-
-        public uint? LivenessIntervalSeconds => Header.LivenessIntervalSeconds;
-
         public required string ProtocolVersion { get; init; }
 
         /// <summary>The producer's HLC timestamp; always set on data and control messages, null on status messages.</summary>
@@ -163,14 +153,13 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
     /// </summary>
     internal sealed class StreamPacketValidationResult
     {
-        private StreamPacketValidationResult(StreamPacketDisposition disposition, Guid? correlationId, StreamHeader? parsedHeader, StreamIncomingPacket? packet, StreamProtocolViolation? violation, string? discardReason)
+        private StreamPacketValidationResult(StreamPacketDisposition disposition, Guid? correlationId, StreamHeader? parsedHeader, StreamIncomingPacket? packet, StreamProtocolViolation? violation)
         {
             Disposition = disposition;
             CorrelationId = correlationId;
             ParsedHeader = parsedHeader;
             Packet = packet;
             Violation = violation;
-            DiscardReason = discardReason;
         }
 
         public StreamPacketDisposition Disposition { get; }
@@ -188,8 +177,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
 
         public StreamProtocolViolation? Violation { get; }
 
-        public string? DiscardReason { get; }
-
         [MemberNotNullWhen(true, nameof(Packet))]
         public bool IsValid => Disposition == StreamPacketDisposition.Valid;
 
@@ -197,13 +184,13 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         public bool IsProtocolViolation => Disposition == StreamPacketDisposition.ProtocolViolation;
 
         internal static StreamPacketValidationResult Valid(StreamIncomingPacket packet) =>
-            new(StreamPacketDisposition.Valid, packet.CorrelationId, packet.Header, packet, null, null);
+            new(StreamPacketDisposition.Valid, packet.CorrelationId, packet.Header, packet, null);
 
-        internal static StreamPacketValidationResult Discard(Guid? correlationId, StreamHeader? parsedHeader, string reason) =>
-            new(StreamPacketDisposition.DiscardSilently, correlationId, parsedHeader, null, null, reason);
+        internal static StreamPacketValidationResult Discard(Guid? correlationId, StreamHeader? parsedHeader) =>
+            new(StreamPacketDisposition.DiscardSilently, correlationId, parsedHeader, null, null);
 
         internal static StreamPacketValidationResult Violated(Guid correlationId, StreamHeader? parsedHeader, StreamProtocolViolation violation) =>
-            new(StreamPacketDisposition.ProtocolViolation, correlationId, parsedHeader, null, violation, null);
+            new(StreamPacketDisposition.ProtocolViolation, correlationId, parsedHeader, null, violation);
     }
 
     /// <summary>
@@ -285,87 +272,43 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
 
         private const string CanceledStatusText = "499";
 
-        private const int MaxUInt32Digits = 10;
-
         /// <summary>
         /// Parses an ADR 25 <c>&lt;uint&gt;</c>: decimal digits only, no sign or whitespace, no leading zeros (except <c>"0"</c>),
         /// and at most <see cref="uint.MaxValue"/>.
         /// </summary>
         public static bool TryParseCanonicalUInt32(string? text, out uint value)
         {
+            if (uint.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out value) && (text!.Length == 1 || text[0] != '0'))
+            {
+                return true;
+            }
+
             value = 0;
-            if (string.IsNullOrEmpty(text) || text.Length > MaxUInt32Digits)
-            {
-                return false;
-            }
-
-            if (text[0] == '0' && text.Length > 1)
-            {
-                return false;
-            }
-
-            ulong accumulator = 0;
-            foreach (char ch in text)
-            {
-                if (ch is < '0' or > '9')
-                {
-                    return false;
-                }
-
-                accumulator = (accumulator * 10) + (uint)(ch - '0');
-            }
-
-            if (accumulator > uint.MaxValue)
-            {
-                return false;
-            }
-
-            value = (uint)accumulator;
-            return true;
+            return false;
         }
 
-        public static string FormatCanonicalUInt32(uint value) => value.ToString(CultureInfo.InvariantCulture);
-
-        /// <summary>
-        /// Encodes a <c>__stream</c> value. Direction rules are not checked here; <see cref="BuildOutgoingMessage"/> checks them.
-        /// </summary>
         public static string FormatStreamHeader(StreamHeader header)
         {
             StringBuilder builder = new();
-            switch (header.Kind)
+            builder.Append(header.Kind switch
             {
-                case StreamPacketKind.Data:
-                    EnsureNoControlWord(header);
-                    builder.Append("d:").Append(FormatCanonicalUInt32(header.Index));
-                    break;
-                case StreamPacketKind.Control:
-                    string word = header.ControlWord switch
-                    {
-                        StreamControlWord.Last => LastWord,
-                        StreamControlWord.Alive => AliveWord,
-                        _ => throw new ArgumentException("A control __stream value requires a known control word.", nameof(header)),
-                    };
-                    builder.Append("c:").Append(FormatCanonicalUInt32(header.Index)).Append(':').Append(word);
-                    break;
-                case StreamPacketKind.Status:
-                    EnsureNoControlWord(header);
-                    builder.Append("s:").Append(FormatCanonicalUInt32(header.Index));
-                    break;
-                default:
-                    throw new ArgumentException($"Unknown __stream kind '{header.Kind}'.", nameof(header));
+                StreamPacketKind.Data => "d:",
+                StreamPacketKind.Control => "c:",
+                _ => "s:",
+            });
+            builder.Append(header.Index.ToString(CultureInfo.InvariantCulture));
+            if (header.ControlWord is StreamControlWord word)
+            {
+                builder.Append(':').Append(word == StreamControlWord.Last ? LastWord : AliveWord);
             }
 
             if (header.TimeoutSeconds is uint timeout)
             {
-                builder.Append(':').Append(FormatCanonicalUInt32(timeout));
+                builder.Append(':').Append(timeout.ToString(CultureInfo.InvariantCulture));
                 if (header.LivenessIntervalSeconds is uint liveness)
                 {
-                    builder.Append(':').Append(FormatCanonicalUInt32(liveness));
+                    builder.Append(':').Append(liveness.ToString(CultureInfo.InvariantCulture));
                 }
-            }
-            else if (header.LivenessIntervalSeconds != null)
-            {
-                throw new ArgumentException("A __stream liveness interval requires a timeout length.", nameof(header));
             }
 
             return builder.ToString();
@@ -376,10 +319,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         /// <c>timeout_length</c> of at least 1 and, when present, a <c>liveness_interval</c> of at least 1; response-direction
         /// values must carry neither.
         /// </summary>
-        public static bool TryParseStreamHeader(string? value, bool isRequestDirection, out StreamHeader header) =>
-            TryParseStreamHeader(value, isRequestDirection, out header, out _);
-
-        /// <inheritdoc cref="TryParseStreamHeader(string?, bool, out StreamHeader)"/>
         public static bool TryParseStreamHeader(string? value, bool isRequestDirection, out StreamHeader header, [NotNullWhen(false)] out string? error)
         {
             header = default;
@@ -508,21 +447,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         }
 
         /// <summary>
-        /// Best-effort index of a (possibly malformed) <c>__stream</c> value, for the <c>s:&lt;index&gt;</c> of a status reply;
-        /// <c>0</c> when no index can be read.
-        /// </summary>
-        public static uint GetDiagnosticIndex(string? value)
-        {
-            if (string.IsNullOrEmpty(value))
-            {
-                return 0;
-            }
-
-            string[] parts = value.Split(':');
-            return parts.Length >= 2 && TryParseCanonicalUInt32(parts[1], out uint index) ? index : 0;
-        }
-
-        /// <summary>
         /// Converts the exchange's remaining time to the <c>timeout_length</c> (and default expiry) in whole seconds, rounding up
         /// and never yielding 0. Returns false when the exchange budget has elapsed, in which case nothing may be sent.
         /// </summary>
@@ -590,40 +514,30 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
 
             if (message.CorrelationData == null || !GuidExtensions.TryParseBytes(message.CorrelationData, out Guid? parsedCorrelation) || parsedCorrelation == null)
             {
-                return StreamPacketValidationResult.Discard(null, null, "The message has missing or invalid correlation data.");
+                return StreamPacketValidationResult.Discard(null, null);
             }
 
             Guid correlationId = parsedCorrelation.Value;
 
             List<MqttUserProperty> userProperties = message.UserProperties ?? [];
             string? streamValue = GetFirst(userProperties, StreamPropertyName);
+            string[] streamParts = streamValue?.Split(':') ?? [];
             bool isHeaderParsed = TryParseStreamHeader(streamValue, isRequestDirection, out StreamHeader header, out string? streamError);
             StreamHeader? parsedHeader = isHeaderParsed ? header : null;
 
-            if (!isKnownCorrelation)
+            // An unknown correlation can begin an exchange only at the executor, and never from an alive or a status other than
+            // Canceled. The form is read lexically, so this holds even when the rest of the message is malformed.
+            if (!isKnownCorrelation
+                && (!isRequestDirection
+                    || streamParts is ["c", _, AliveWord, ..]
+                    || (streamParts is ["s", _, ..] && GetFirst(userProperties, AkriSystemProperties.Status) != CanceledStatusText)
+                    || string.IsNullOrEmpty(message.ResponseTopic)))
             {
-                if (!isRequestDirection)
-                {
-                    return StreamPacketValidationResult.Discard(correlationId, parsedHeader, "The invoker never takes over an exchange, so a response-direction message for an unknown correlation is discarded.");
-                }
-
-                if (IsAliveStreamValue(streamValue))
-                {
-                    return StreamPacketValidationResult.Discard(correlationId, parsedHeader, "An alive for an unknown correlation never begins an exchange.");
-                }
-
-                if (IsStatusStreamValue(streamValue) && GetFirst(userProperties, AkriSystemProperties.Status) != CanceledStatusText)
-                {
-                    return StreamPacketValidationResult.Discard(correlationId, parsedHeader, $"A status other than {StreamStatusCode.Canceled} for an unknown correlation never begins an exchange.");
-                }
-
-                if (string.IsNullOrEmpty(message.ResponseTopic))
-                {
-                    return StreamPacketValidationResult.Discard(correlationId, parsedHeader, "A request-direction message for an unknown correlation has no response topic.");
-                }
+                return StreamPacketValidationResult.Discard(correlationId, parsedHeader);
             }
 
-            uint diagnosticIndex = GetDiagnosticIndex(streamValue);
+            // The s:<index> of a status reply references the offending message; 0 when its index is unreadable.
+            uint diagnosticIndex = streamParts.Length >= 2 && TryParseCanonicalUInt32(streamParts[1], out uint readIndex) ? readIndex : 0;
 
             StreamPacketValidationResult Violation(uint statusCode, uint referenceIndex, string statusMessage, string? propertyName = null, string? propertyValue = null) =>
                 StreamPacketValidationResult.Violated(correlationId, parsedHeader, new StreamProtocolViolation(statusCode, referenceIndex, statusMessage, propertyName, propertyValue));
@@ -633,42 +547,24 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
                 return Violation(StreamStatusCode.BadRequest, diagnosticIndex, $"Streaming messages must be published at QoS 1, but this one was published at {message.QualityOfServiceLevel}.");
             }
 
+            // Unlike vanilla RPC, a missing version is not taken as 1.0.
             string? protocolVersion = GetFirst(userProperties, AkriSystemProperties.ProtocolVersion);
-            string supportedMajorVersions = ProtocolVersion.ToString(StreamingVersion.SupportedMajorVersions);
-            if (string.IsNullOrEmpty(protocolVersion))
+            if (string.IsNullOrEmpty(protocolVersion)
+                || !ProtocolVersion.TryParseProtocolVersion(protocolVersion, out ProtocolVersion? parsedVersion)
+                || parsedVersion == null
+                || Array.IndexOf(StreamingVersion.SupportedMajorVersions, parsedVersion.MajorVersion) < 0)
             {
+                bool isVersionMissing = string.IsNullOrEmpty(protocolVersion);
                 return StreamPacketValidationResult.Violated(correlationId, parsedHeader, new StreamProtocolViolation(
                     StreamStatusCode.VersionNotSupported,
                     diagnosticIndex,
-                    $"The streaming protocol version ({AkriSystemProperties.ProtocolVersion}) is missing.",
+                    isVersionMissing
+                        ? $"The streaming protocol version ({AkriSystemProperties.ProtocolVersion}) is missing."
+                        : $"Unsupported streaming protocol version ({AkriSystemProperties.ProtocolVersion}) value provided: {protocolVersion}.",
                     AkriSystemProperties.ProtocolVersion,
-                    null,
-                    supportedMajorVersions,
-                    string.Empty));
-            }
-
-            if (!ProtocolVersion.TryParseProtocolVersion(protocolVersion, out ProtocolVersion? parsedVersion) || parsedVersion == null)
-            {
-                return StreamPacketValidationResult.Violated(correlationId, parsedHeader, new StreamProtocolViolation(
-                    StreamStatusCode.VersionNotSupported,
-                    diagnosticIndex,
-                    $"Unparsable streaming protocol version ({AkriSystemProperties.ProtocolVersion}) value provided: {protocolVersion}.",
-                    AkriSystemProperties.ProtocolVersion,
-                    protocolVersion,
-                    supportedMajorVersions,
-                    protocolVersion));
-            }
-
-            if (Array.IndexOf(StreamingVersion.SupportedMajorVersions, parsedVersion.MajorVersion) < 0)
-            {
-                return StreamPacketValidationResult.Violated(correlationId, parsedHeader, new StreamProtocolViolation(
-                    StreamStatusCode.VersionNotSupported,
-                    diagnosticIndex,
-                    $"Unsupported streaming protocol version ({AkriSystemProperties.ProtocolVersion}) value provided: {protocolVersion}.",
-                    AkriSystemProperties.ProtocolVersion,
-                    protocolVersion,
-                    supportedMajorVersions,
-                    protocolVersion));
+                    isVersionMissing ? null : protocolVersion,
+                    ProtocolVersion.ToString(StreamingVersion.SupportedMajorVersions),
+                    protocolVersion ?? string.Empty));
             }
 
             if (!isHeaderParsed)
@@ -927,7 +823,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
                 statusCode = packet.StatusCode ?? throw new ArgumentException("A status streaming message requires a status code.", nameof(packet));
             }
 
-            message.AddUserProperty(AkriSystemProperties.Status, FormatCanonicalUInt32(statusCode));
+            message.AddUserProperty(AkriSystemProperties.Status, statusCode.ToString(CultureInfo.InvariantCulture));
 
             string? statusMessage = packet.StatusMessage ?? packet.Violation?.StatusMessage;
             if (statusMessage != null)
@@ -1023,14 +919,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             }
         }
 
-        private static void EnsureNoControlWord(StreamHeader header)
-        {
-            if (header.ControlWord != null)
-            {
-                throw new ArgumentException("Only control __stream values carry a control word.", nameof(header));
-            }
-        }
-
         private static string? GetFirst(List<MqttUserProperty> userProperties, string name)
         {
             foreach (MqttUserProperty property in userProperties)
@@ -1057,16 +945,5 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
                 return false;
             }
         }
-
-        // Classifies a (possibly malformed) __stream value lexically, so an unknown-correlation alive or status is recognized
-        // even when the rest of the message is malformed.
-        private static bool IsAliveStreamValue(string? value)
-        {
-            string[]? parts = value?.Split(':');
-            return parts is { Length: >= 3 } && parts[0] == "c" && parts[2] == AliveWord;
-        }
-
-        private static bool IsStatusStreamValue(string? value) =>
-            value != null && value.StartsWith("s:", StringComparison.Ordinal);
     }
 }
