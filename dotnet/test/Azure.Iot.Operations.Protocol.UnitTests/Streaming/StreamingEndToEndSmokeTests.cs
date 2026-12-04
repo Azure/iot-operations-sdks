@@ -311,7 +311,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         [Fact]
         public async Task MaximumExchangeTimeoutAndLivenessIntervalWorkOnBothSides()
         {
-            TimeSpan max = TimeSpan.FromSeconds(uint.MaxValue);
+            TimeSpan max = TimeSpan.FromSeconds(StreamingProtocol.MaxIntervalSeconds);
             ManualTimeProvider time = new();
             await using Harness harness = await Harness.CreateAsync();
             TaskCompletionSource<IExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -330,6 +330,10 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
 
             await using EchoInvoker invoker = new(harness.Context, harness.InvokerClient) { TimeProvider = time };
             invoker.TopicTokenMap["executorId"] = "exec-1";
+            AkriMqttException tooLong = await Assert.ThrowsAsync<AkriMqttException>(
+                () => invoker.InvokeStreamingCommandAsync(Requests("a"), exchangeTimeout: max + TimeSpan.FromSeconds(1)));
+            Assert.True(tooLong.IsShallow);
+
             (IResponseStream<StreamingExtendedResponse<string>> responses, IExchangeHandle exchange) =
                 await invoker.InvokeStreamingCommandAsync(Requests("a", "b"), exchangeTimeout: max, livenessInterval: max);
 
@@ -342,8 +346,8 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.False(exchange.HasTimedOut);
             Assert.False(executorSide.HasTimedOut);
 
-            // The tombstones (2T, beyond any single timer's range) are evicted and both handles retired across many timer slices.
-            time.Advance(TimeSpan.FromSeconds((double)uint.MaxValue * 2) + TimeSpan.FromSeconds(1));
+            // Both tombstones are evicted and every timer is released.
+            time.Advance((max * 2) + TimeSpan.FromSeconds(1));
             using CancellationTokenSource timeout = new(Wait);
             while (time.LiveTimerCount > 0)
             {
@@ -381,33 +385,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             }
         }
 
-        [Fact]
-        public async Task ExchangeTimeoutAndTombstoneEvictionBeyondTheTimerRangeFireOnTime()
-        {
-            await using Harness harness = await Harness.CreateAsync();
-            ManualTimeProvider time = new();
-            int evictions = 0;
-            ExchangeHandle<string, string, StreamingExtendedResponse<string>> handle =
-                NewInvokerHandle(harness, TimeSpan.FromDays(60), time, _ => Interlocked.Increment(ref evictions));
-
-            // Timers are armed for at most about 49.7 days, so these fire across several slices.
-            time.Advance(TimeSpan.FromDays(59));
-            Assert.False(handle.StateMachine.IsTerminal);
-            time.Advance(TimeSpan.FromDays(1));
-            Assert.True(handle.HasTimedOut);
-
-            time.Advance(TimeSpan.FromDays(119));
-            Assert.Equal(0, evictions);
-            time.Advance(TimeSpan.FromDays(1));
-            Assert.Equal(1, evictions);
-            Assert.Equal(0, time.LiveTimerCount);
-        }
-
-        private static ExchangeHandle<string, string, StreamingExtendedResponse<string>> NewInvokerHandle(
-            Harness harness,
-            TimeSpan exchangeTimeout,
-            TimeProvider time,
-            Action<ExchangeHandle<string, string, StreamingExtendedResponse<string>>>? onEvicted = null) =>
+        private static ExchangeHandle<string, string, StreamingExtendedResponse<string>> NewInvokerHandle(Harness harness, TimeSpan exchangeTimeout, TimeProvider time) =>
             new(
                 Guid.NewGuid(),
                 new ExchangeHandleOptions
@@ -426,7 +404,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
                     TimeProvider = time,
                 },
                 static (payload, metadata, _) => new StreamingExtendedResponse<string>(payload, metadata),
-                onEvicted ?? (static _ => { }));
+                static _ => { });
 
         private static async Task<List<T>> ReadAllAsync<T>(IAsyncEnumerable<T> entries)
         {

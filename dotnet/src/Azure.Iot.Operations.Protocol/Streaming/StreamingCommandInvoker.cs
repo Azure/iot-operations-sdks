@@ -148,10 +148,11 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         /// <param name="additionalTopicTokenMap">Topic token replacements for this invocation, in addition to <see cref="TopicTokenMap"/>.</param>
         /// <param name="exchangeTimeout">
         /// The total budget of the whole exchange, counted from the first request and never reset; rounded up to whole seconds.
-        /// Defaults to 10 seconds.
+        /// Defaults to 10 seconds; at most about 49.7 days.
         /// </param>
         /// <param name="livenessInterval">
-        /// Enables liveness: the exchange ends if the executor is silent for 3x this interval. Rounded up to whole seconds.
+        /// Enables liveness: the exchange ends if the executor is silent for 3x this interval. Rounded up to whole seconds; at
+        /// most about 49.7 days.
         /// </param>
         /// <param name="correlationId">The correlation ID of the exchange; a new one when not provided.</param>
         /// <param name="cancellationToken">
@@ -634,9 +635,9 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
 
             double seconds = Math.Ceiling(value.TotalSeconds);
-            if (seconds > uint.MaxValue)
+            if (seconds > StreamingProtocol.MaxIntervalSeconds)
             {
-                throw AkriMqttException.GetArgumentInvalidException(_commandName, argumentName, value, $"{argumentName} cannot be larger than {uint.MaxValue} seconds.");
+                throw AkriMqttException.GetArgumentInvalidException(_commandName, argumentName, value, $"{argumentName} cannot be longer than {StreamingProtocol.MaxIntervalSeconds} seconds (about 49.7 days).");
             }
 
             return TimeSpan.FromSeconds(Math.Max(1, seconds));

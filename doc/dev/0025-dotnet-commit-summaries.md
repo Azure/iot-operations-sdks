@@ -94,4 +94,5 @@
 - **`4c2d0423a` One exchange object**: `ExchangeHandle` owns the state machine, buffer, produced stream and timers; `ExchangeTable`, `OutboundStreamPump` and `StreamingClock` (with their white-box tests) are removed; `ManualTimeProvider` moved to its own test file.
 - **`2d0073804` Tests**: end-to-end coverage for executor tombstone eviction after 2xT and an unknown-correlation `c:0:last` (`400`).
 - **`0303564c5` Review fixes**: deadline and eviction timers re-arm until due, so exchanges longer than ~49.7 days no longer time out early; an invocation racing `DisposeAsync` is rejected.
+- **Timeout limit**: the exchange timeout and liveness interval are limited to ~49.7 days instead, so the deadline and eviction timers are plain one-shot timers again; the invoker rejects longer values and the executor limits a longer `timeout_length` or `liveness_interval` from another SDK.
 - **Validation**: `Protocol.UnitTests` 683/683 passed (2 pre-existing skips), solution build 0 warnings/errors; live-broker suites left to CI.

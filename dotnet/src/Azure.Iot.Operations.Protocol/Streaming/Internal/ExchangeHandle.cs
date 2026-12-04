@@ -98,7 +98,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         private HybridLogicalClock? _lastTimestamp;
         private DateTimeOffset _lastSentAt;
         private DateTimeOffset _lastReceivedAt;
-        private DateTimeOffset _evictAt;
         private bool _progressReported;
         private LivenessMode _livenessMode;
         private CancellationTokenRegistration _callerRegistration;
@@ -653,14 +652,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
 
         private void OnDeadline()
         {
-            lock (_lock)
-            {
-                if (!IsDue(_deadlineTimer, _deadline))
-                {
-                    return;
-                }
-            }
-
             // The state machine ends first, so whoever wakes up on the deadline token sees why.
             StateMachine.OnExchangeTimeout(_options.ExchangeTimeout);
             Cancel(_deadlineCts);
@@ -751,14 +742,14 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             {
                 callerRegistration = _callerRegistration;
 
-                // Only the tombstone is left: the state machine with its de-duplication watermarks, kept for twice the exchange timeout.
+                // Only the tombstone is left: the state machine with its de-duplication watermarks, kept for twice the exchange
+                // timeout, or the longest a timer can wait, which still outlasts every message of the exchange.
                 _livenessTimer?.Dispose();
                 _livenessTimer = null;
                 _heartbeatTimer?.Dispose();
                 _heartbeatTimer = null;
                 if (!_disposed)
                 {
-                    _evictAt = _options.TimeProvider.GetUtcNow() + (_options.ExchangeTimeout * 2);
                     _evictionTimer = CreateTimer(_options.ExchangeTimeout * 2, Evict);
                 }
             }
@@ -768,14 +759,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
 
         private void Evict()
         {
-            lock (_lock)
-            {
-                if (!IsDue(_evictionTimer, _evictAt))
-                {
-                    return;
-                }
-            }
-
             _onEvicted(this);
             Dispose();
         }
@@ -783,8 +766,9 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         private ITimer CreateTimer(TimeSpan dueTime, Action callback) =>
             _options.TimeProvider.CreateTimer(static state => ((Action)state!)(), callback, Clamp(dueTime), Timeout.InfiniteTimeSpan);
 
-        // Timers are armed for at most MaxTimerDueTime, so one that fires early re-arms for the rest. Called under the lock.
-        private bool IsDue(ITimer? timer, DateTimeOffset dueAt)
+        // The liveness and heartbeat timers only record when messages go in or out, so one that fires before its due time
+        // re-arms for the rest. Called under the lock.
+        private bool IsDue(ITimer timer, DateTimeOffset dueAt)
         {
             TimeSpan remaining = dueAt - _options.TimeProvider.GetUtcNow();
             if (remaining <= TimeSpan.Zero)
@@ -792,7 +776,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
                 return true;
             }
 
-            timer?.Change(Clamp(remaining), Timeout.InfiniteTimeSpan);
+            timer.Change(Clamp(remaining), Timeout.InfiniteTimeSpan);
             return false;
         }
 
@@ -822,6 +806,13 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
     /// </summary>
     internal static class StreamingProtocol
     {
+        /// <summary>
+        /// The longest exchange timeout or liveness interval, in whole seconds (about 49.7 days): the longest a
+        /// <see cref="TimeProvider"/> timer can wait, <c>uint.MaxValue - 1</c> ms. The invoker rejects longer values, and the
+        /// executor limits a longer <c>timeout_length</c> or <c>liveness_interval</c> from another SDK to it.
+        /// </summary>
+        public const uint MaxIntervalSeconds = (uint.MaxValue - 1) / 1000;
+
         /// <summary>
         /// The error reported locally for a protocol violation this side detected on a received message.
         /// </summary>
