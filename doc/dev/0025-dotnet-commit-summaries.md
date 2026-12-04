@@ -104,3 +104,9 @@
 - **`ee7a6ec85` Route and codec**: `ExchangeHandleOptions.Route` replaces four topic/partition/source properties; `ValidateIncomingPacket` names an illegal application property from the dictionary it already built.
 - **Docs**: internal XML comments that only restated a member's name or signature are removed (internal `///` lines 315 → 258); the kept deadline timer and unread-entry retention are documented, and ADR 25 notes the .NET ~49.7-day limit.
 - **Validation**: `Protocol.UnitTests` 677 passed (2 pre-existing skips), `Mqtt.UnitTests` 170 passed (1 pre-existing skip), solution build 0 warnings/errors; live-broker streaming suites 44/44 in 3 consecutive runs against Mosquitto 2.1.4.
+
+## Commits 23–24 — Wave 7: Third Simplification Pass
+
+- **`76f5847fe` Production, metadata and batch pull**: `ProduceAsync` handles a stopped production with one catch; a received entry's metadata takes over the codec's application property dictionary instead of copying it; `BatchRequests` leaves with `yield break` instead of a flag; `AcknowledgeAllRemainingAsync` drops a token no caller passed.
+- **`25d6167ed` Private helpers and one correlation ID**: `ViolationToError`, `ClassifyDeserializationFailure` and `Observe` become private members of `ExchangeHandle`, `MaxIntervalSeconds` moves to `StreamHeaderCodec`, and `StreamingProtocol` is gone; `StreamPacketValidationResult` no longer carries the correlation ID the executor already parsed.
+- **Validation**: `Protocol.UnitTests` 677 passed (2 pre-existing skips), solution build 0 warnings/errors; live-broker streaming suites 44/44 in 3 consecutive runs against Mosquitto 2.1.4.
