@@ -388,6 +388,36 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             }
         }
 
+        [Fact]
+        public async Task EndingAnExchangeDoesNotWaitForApplicationCancellationCallbacks()
+        {
+            await using Harness harness = await Harness.CreateAsync();
+            ExchangeHandle<string, string, StreamingExtendedResponse<string>> handle = NewInvokerHandle(harness, TimeSpan.FromSeconds(10), TimeProvider.System);
+            using ManualResetEventSlim release = new();
+            TaskCompletionSource callbackStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _ = handle.CancellationToken.Register(() =>
+            {
+                callbackStarted.TrySetResult();
+                release.Wait(Wait);
+            });
+
+            try
+            {
+                // A protocol violation ends the exchange on the thread that received the message: in production, the MQTT
+                // client's receive loop, which a slow callback must not hold up.
+                Task receive = Task.Run(() => handle.ReceiveViolation(new StreamProtocolViolation(StreamStatusCode.BadRequest, 0, "test violation")));
+
+                await receive.WaitAsync(TimeSpan.FromSeconds(2));
+                Assert.True(handle.CancellationToken.IsCancellationRequested);
+                await callbackStarted.Task.WaitAsync(Wait);
+            }
+            finally
+            {
+                release.Set();
+                handle.Dispose();
+            }
+        }
+
         private static ExchangeHandle<string, string, StreamingExtendedResponse<string>> NewInvokerHandle(Harness harness, TimeSpan exchangeTimeout, TimeProvider time) =>
             new(
                 new ExchangeHandleOptions

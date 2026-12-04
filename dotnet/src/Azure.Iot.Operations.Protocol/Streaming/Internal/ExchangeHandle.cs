@@ -757,18 +757,10 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
 
         private static TimeSpan Clamp(TimeSpan duration) => duration < MaxTimerDueTime ? duration : MaxTimerDueTime;
 
-        // A callback the application registered on a token that throws must not stop the exchange's cleanup.
-        private void Cancel(CancellationTokenSource source)
-        {
-            try
-            {
-                source.Cancel();
-            }
-            catch (AggregateException ex)
-            {
-                Trace.TraceWarning($"A callback registered on a cancellation token of streaming exchange {CorrelationId} threw: {ex.Message}");
-            }
-        }
+        // The token reads as canceled at once, but the callbacks registered on it, including continuations of the application's
+        // code, run on the thread pool: the thread ending the exchange may be the MQTT client's receive loop, which must not
+        // wait for them. A callback that throws is traced and does not stop the exchange's cleanup.
+        private static void Cancel(CancellationTokenSource source) => Observe(source.CancelAsync());
 
         private static (uint Index, HybridLogicalClock Timestamp) AckKey(StreamIncomingPacket packet) => (packet.Header.Index, packet.Timestamp!);
 
