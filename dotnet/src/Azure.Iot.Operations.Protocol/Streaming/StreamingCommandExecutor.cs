@@ -373,7 +373,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
 
             exchange.Receive(packet, args);
-            if (isNew && packet.Header.Kind == StreamPacketKind.Data && !exchange.StateMachine.IsTerminal)
+            if (isNew && packet.Header.Kind == StreamPacketKind.Data && !exchange.IsTerminal)
             {
                 StartHandler(exchange, packet, message.Topic);
             }
@@ -470,7 +470,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
             foreach (ExchangeHandle<TResp, TReq, ReceivedStreamingExtendedRequest<TReq>> exchange in exchanges)
             {
-                exchange.StateMachine.TryFail(StreamingErrors.SessionLost(args, exchange.CorrelationId, _commandName));
+                exchange.Fail(StreamingErrors.SessionLost(args, exchange.CorrelationId, _commandName));
             }
 
             return Task.CompletedTask;

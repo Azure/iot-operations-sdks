@@ -129,9 +129,15 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             }
         }
 
+        // Read by the TLA+ trace tests, which check intermediate states; the invoker and executor use the members below.
         public ExchangeStateMachine StateMachine { get; }
 
         public Guid CorrelationId => StateMachine.CorrelationId;
+
+        public bool IsTerminal => StateMachine.IsTerminal;
+
+        /// <summary>The error of an exchange that ended other than gracefully; null otherwise.</summary>
+        public Exception? TerminalError => StateMachine.TerminalError;
 
         /// <summary>The topic the consumed stream arrives on: the invoker's response topic, or null on the executor.</summary>
         public string? ConsumedTopic => _options.Route.ResponseTopic;
@@ -368,6 +374,11 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         }
 
         public void Reject(OutboundStatus reply, Exception error) => Reply(StateMachine.Reject(reply, error));
+
+        /// <summary>
+        /// Ends the exchange with an error that sends nothing to the peer, such as the loss of this side's MQTT session.
+        /// </summary>
+        public void Fail(Exception error) => StateMachine.TryFail(error);
 
         /// <summary>
         /// Ends the exchange if it is still running, and releases its timers.

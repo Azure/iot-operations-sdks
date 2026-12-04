@@ -292,7 +292,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             if (!established)
             {
                 // The exchange never got under way, so it is forgotten rather than kept as a tombstone.
-                Exception error = exchange.StateMachine.TerminalError ?? StreamingErrors.ExchangeTimeout(reifiedTimeout, exchangeId, _commandName);
+                Exception error = exchange.TerminalError ?? StreamingErrors.ExchangeTimeout(reifiedTimeout, exchangeId, _commandName);
                 Forget(exchange);
                 exchange.Dispose();
                 throw error;
@@ -594,7 +594,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
             foreach (ExchangeHandle<TReq, TResp, StreamingExtendedResponse<TResp>> exchange in exchanges)
             {
-                exchange.StateMachine.TryFail(StreamingErrors.SessionLost(args, exchange.CorrelationId, _commandName));
+                exchange.Fail(StreamingErrors.SessionLost(args, exchange.CorrelationId, _commandName));
             }
 
             return Task.CompletedTask;
