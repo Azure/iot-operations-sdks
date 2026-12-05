@@ -583,6 +583,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
                 StreamStatusCode.BadRequest => StreamingErrors.BadRequest(isRemote: true, CorrelationId, remoteViolation, commandName: CommandName),
                 StreamStatusCode.UnsupportedMediaType => StreamingErrors.UnsupportedMediaType(isRemote: true, CorrelationId, message: remoteViolation, commandName: CommandName),
                 StreamStatusCode.VersionNotSupported => StreamingErrors.UnsupportedVersion(isRemote: true, CorrelationId, null, null, remoteViolation, CommandName),
+                StreamStatusCode.Busy => StreamingErrors.ExecutorBusy(isRemote: true, statusMessage, CorrelationId, CommandName),
                 _ => StreamingErrors.UnknownStatusReceived(statusCode.ToString(CultureInfo.InvariantCulture), statusMessage, CorrelationId, CommandName),
             };
         }

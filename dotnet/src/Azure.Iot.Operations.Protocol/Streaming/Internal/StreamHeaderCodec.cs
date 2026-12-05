@@ -62,6 +62,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         internal const uint Overflow = 429;
         internal const uint Canceled = 499;
         internal const uint Failed = 500;
+        internal const uint Busy = 503;
         internal const uint VersionNotSupported = 505;
     }
 

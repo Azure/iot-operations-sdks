@@ -40,6 +40,8 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         private bool _isAttached;
         private bool _requireCompleteStream;
         private int _streamBufferLimit = 1000;
+        private int? _maxConcurrentExchanges;
+        private int _runningExchanges;
         private bool _isDisposed;
 
         protected StreamingCommandExecutor(ApplicationContext applicationContext, IMqttPubSubClient mqttClient, string commandName, IPayloadSerializer serializer)
@@ -113,6 +115,25 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 }
 
                 _streamBufferLimit = value;
+            }
+        }
+
+        /// <summary>
+        /// The most exchanges this executor runs at once. A request stream that would begin another is answered with
+        /// <c>Busy</c> (<c>503</c>) instead of invoking the handler, and its invoker reports
+        /// <see cref="NoAvailableStreamingExecutorException"/>. Unlimited when null, the default; otherwise at least 1.
+        /// </summary>
+        public int? MaxConcurrentExchanges
+        {
+            get => _maxConcurrentExchanges;
+            set
+            {
+                if (value < 1)
+                {
+                    throw AkriMqttException.GetConfigurationInvalidException(nameof(MaxConcurrentExchanges), value, "MaxConcurrentExchanges must be at least 1.", commandName: _commandName);
+                }
+
+                _maxConcurrentExchanges = value;
             }
         }
 
@@ -331,6 +352,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
             ExchangeHandle<TResp, TReq, ReceivedStreamingExtendedRequest<TReq>>? exchange;
             bool isNew = false;
+            bool isBusy = false;
             StreamPacketValidationResult validation;
             lock (_lock)
             {
@@ -341,7 +363,15 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 // invoking the handler; either way its state is kept, so the exchange's later messages do not begin it again.
                 if (exchange == null && validation.Disposition != StreamPacketDisposition.DiscardSilently && !_isDisposed)
                 {
-                    exchange = NewExchange(correlationId, message.ResponseTopic!, validation.ParsedHeader);
+                    // Only a data entry begins an exchange that runs the handler, so only it counts against MaxConcurrentExchanges.
+                    bool runsHandler = validation.IsValid && validation.Packet.Header.Kind == StreamPacketKind.Data;
+                    isBusy = runsHandler && _runningExchanges >= MaxConcurrentExchanges;
+                    if (runsHandler && !isBusy)
+                    {
+                        _runningExchanges++;
+                    }
+
+                    exchange = NewExchange(correlationId, message.ResponseTopic!, validation.ParsedHeader, countsAsRunning: runsHandler && !isBusy);
                     _exchanges.Add(correlationId, exchange);
                     isNew = true;
                 }
@@ -373,6 +403,18 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 return;
             }
 
+            if (isBusy)
+            {
+                // The tombstone keeps the exchange's later messages from beginning it again once a slot frees up.
+                NoAvailableStreamingExecutorException busy = StreamingErrors.ExecutorBusy(
+                    isRemote: false,
+                    $"The streaming executor already runs {MaxConcurrentExchanges} exchanges, as many as it allows.",
+                    correlationId,
+                    _commandName);
+                exchange.Reject(new OutboundStatus(StreamStatusCode.Busy, StatusMessage: busy.Message), busy);
+                return;
+            }
+
             exchange.Receive(packet, args);
             if (isNew && packet.Header.Kind == StreamPacketKind.Data && !exchange.IsTerminal)
             {
@@ -380,7 +422,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
         }
 
-        private ExchangeHandle<TResp, TReq, ReceivedStreamingExtendedRequest<TReq>> NewExchange(Guid correlationId, string responseTopic, StreamHeader? firstHeader) =>
+        private ExchangeHandle<TResp, TReq, ReceivedStreamingExtendedRequest<TReq>> NewExchange(Guid correlationId, string responseTopic, StreamHeader? firstHeader, bool countsAsRunning) =>
             new(
                 new ExchangeHandleOptions
                 {
@@ -397,9 +439,18 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                     StreamBufferLimit = StreamBufferLimit,
                     ManualAcknowledgement = !AutomaticallyAcknowledgeRequests,
                     TimeProvider = TimeProvider,
+                    OnEnded = countsAsRunning ? ReleaseRunningExchange : null,
                 },
                 static (payload, metadata, acknowledge) => new ReceivedStreamingExtendedRequest<TReq>(payload, metadata, acknowledge),
                 Forget);
+
+        private void ReleaseRunningExchange()
+        {
+            lock (_lock)
+            {
+                _runningExchanges--;
+            }
+        }
 
         // Invokes the handler for an exchange its first data entry began; the handler and its response stream run off the MQTT
         // client's receive path.

@@ -308,6 +308,43 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         }
 
         [Fact]
+        public async Task ExecutorAtItsExchangeLimitAnswersBusy()
+        {
+            await using Harness harness = await Harness.CreateAsync();
+            TaskCompletionSource releaseFirst = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            int handlerCalls = 0;
+
+            await using EchoExecutor executor = new(harness.Context, harness.ExecutorClient)
+            {
+                MaxConcurrentExchanges = 1,
+                OnStreamingCommandReceived = (requests, _, _) =>
+                    Interlocked.Increment(ref handlerCalls) == 1 ? EchoAfter(releaseFirst.Task, requests) : Echo(requests, null),
+            };
+            executor.TopicTokenMap["executorId"] = "exec-1";
+            await executor.StartAsync();
+
+            await using EchoInvoker invoker = new(harness.Context, harness.InvokerClient);
+            invoker.TopicTokenMap["executorId"] = "exec-1";
+            (IResponseStream<StreamingExtendedResponse<string>> first, IExchangeHandle firstExchange) = await invoker.InvokeStreamingCommandAsync(Requests("a"));
+
+            // The executor already runs one exchange, so it refuses the next one without invoking its handler.
+            NoAvailableStreamingExecutorException busy = await Assert.ThrowsAsync<NoAvailableStreamingExecutorException>(async () =>
+            {
+                (IResponseStream<StreamingExtendedResponse<string>> second, _) = await invoker.InvokeStreamingCommandAsync(Requests("b"));
+                await ReadAllAsync(second.Entries);
+            });
+            Assert.True(busy.IsRemote);
+
+            // Once the first exchange ends, it no longer counts against the limit.
+            releaseFirst.SetResult();
+            Assert.Equal(["echo a"], (await ReadAllAsync(first.Entries)).Select(r => r.Payload));
+            await firstExchange.Completion.WaitAsync(Wait);
+            (IResponseStream<StreamingExtendedResponse<string>> third, _) = await invoker.InvokeStreamingCommandAsync(Requests("c"));
+            Assert.Equal(["echo c"], (await ReadAllAsync(third.Entries)).Select(r => r.Payload));
+            Assert.Equal(2, Volatile.Read(ref handlerCalls));
+        }
+
+        [Fact]
         public async Task MaximumExchangeTimeoutAndLivenessIntervalWorkOnBothSides()
         {
             TimeSpan max = TimeSpan.FromSeconds(StreamHeaderCodec.MaxIntervalSeconds);
@@ -458,6 +495,15 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             {
                 indexes?.Add(request.Metadata.Index);
                 yield return new StreamingExtendedResponse<string>($"echo {request.Payload}");
+            }
+        }
+
+        private static async IAsyncEnumerable<StreamingExtendedResponse<string>> EchoAfter(Task gate, IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests)
+        {
+            await gate;
+            await foreach (StreamingExtendedResponse<string> response in Echo(requests, null))
+            {
+                yield return response;
             }
         }
 

@@ -90,6 +90,8 @@ An empty request stream or setup error fails the invocation before an exchange i
 
 The streaming command executor receives the inbound **request stream** and that request stream's metadata, returns the outbound **response stream**, and can cancel or observe the exchange's completion and timeout.
 
+An executor may limit how many exchanges it runs at once. A message that would begin an exchange beyond that limit is answered with a `Busy` (`503`) status instead of invoking the handler, and the executor keeps that exchange's [tombstone](#exchange-lifetime) like any other answered message, so the exchange's later messages are ignored rather than beginning it again. The invoker reports `Busy` as `NoAvailableStreamingExecutor`. Because the broker routes all of an invoker's exchanges to the same member of a shared-subscription group (see the [partition affinity assumption](#partition-affinity-broker-assumption)), an invoker that retries at once is likely to reach the same busy executor, so it should back off first.
+
 ### MQTT layer protocol
 
 #### Streaming user property
@@ -111,7 +113,7 @@ To convey streaming context, each message carries a `__stream` MQTT user propert
 
 | Field | Type | Meaning |
 | ---- | ---- | ---- |
-| `message_index` | uint | **data**: position of this entry within the producer's stream; each data message takes the next index. **control**: the number of entries the producer has sent so far — `c:N:…` means entries `0` to `N−1` have been sent; a control message takes no index. **status**: for a status about a **received** message — a protocol violation (`400`, `415`, `505`), `Overflow` (`429`), or `Incomplete` (`412`) — that message's `message_index` (the peer's counter, not the producer's); `0` when the message had no readable `__stream` to take it from. For a status about the **whole exchange** — `Canceled` (`499`), `Failed` (`500`), or `Unresponsive` (`408`) — always `0`, and the receiver ignores it. |
+| `message_index` | uint | **data**: position of this entry within the producer's stream; each data message takes the next index. **control**: the number of entries the producer has sent so far — `c:N:…` means entries `0` to `N−1` have been sent; a control message takes no index. **status**: for a status about a **received** message — a protocol violation (`400`, `415`, `505`), `Overflow` (`429`), or `Incomplete` (`412`) — that message's `message_index` (the peer's counter, not the producer's); `0` when the message had no readable `__stream` to take it from. For a status about the **whole exchange** — `Canceled` (`499`), `Failed` (`500`), `Unresponsive` (`408`), or `Busy` (`503`) — always `0`, and the receiver ignores it. |
 | `control_command_word` | `last`, `alive` | **control** form only — `last` is the standalone final message that closes the producer's stream; `alive` is a [liveness](#liveness) heartbeat that changes nothing in the stream. Neither carries a payload or application-provided user properties. |
 | `timeout_length` | uint | The invoker's current timeout counter (exchange time remaining), in seconds, rounded up so it is never `0`; **request-direction only** (invoker → executor), omitted on response-direction messages. |
 | `liveness_interval` | uint | The invoker's [liveness](#liveness) interval for the exchange, in seconds; **request-direction only**, after `timeout_length`, and present only when liveness is enabled. |
@@ -125,7 +127,7 @@ Examples:
 - ```s:0:10``` — a request-direction status about the whole exchange: `__stat` `499` (`Canceled`), `500` (`Failed`) when the sender's own stream failed, or `408` (`Unresponsive`); the index has no meaning.
 - ```d:0``` / ```c:7:last``` / ```c:7:alive``` / ```s:3``` — the response-direction counterparts (executor → invoker); identical forms except `timeout_length` and `liveness_interval` are omitted.
 
-Every MQTT PUBLISH belonging to a streaming exchange must include `__stream` in exactly one of these three forms: data messages use the `d` form, control messages use the `c` form (`c:…:last` or `c:…:alive`), and status messages use the `s` form. Whatever its form, every request-direction message carries `timeout_length`, followed by `liveness_interval` when liveness is enabled; no response-direction message carries either. Each `<uint>` is written in decimal, with no sign, spaces, or leading zeros (`0` itself excepted), and is at most `4294967295` (32 bits); a producer whose stream would need a larger index ends it with a [`Failed` status](#stream-failure). A status message carries no stream entry; its `__stat` property carries the outcome — an error about a received message (including `429` `Overflow` and `412` `Incomplete`), `500` (`Failed`) when the sender's own stream failed, `408` (`Unresponsive`) when the sender stopped hearing from the peer, or `499` (`Canceled`) for the whole exchange (see [status codes](#status-codes)).
+Every MQTT PUBLISH belonging to a streaming exchange must include `__stream` in exactly one of these three forms: data messages use the `d` form, control messages use the `c` form (`c:…:last` or `c:…:alive`), and status messages use the `s` form. Whatever its form, every request-direction message carries `timeout_length`, followed by `liveness_interval` when liveness is enabled; no response-direction message carries either. Each `<uint>` is written in decimal, with no sign, spaces, or leading zeros (`0` itself excepted), and is at most `4294967295` (32 bits); a producer whose stream would need a larger index ends it with a [`Failed` status](#stream-failure). A status message carries no stream entry; its `__stat` property carries the outcome — an error about a received message (including `429` `Overflow` and `412` `Incomplete`), `500` (`Failed`) when the sender's own stream failed, `408` (`Unresponsive`) when the sender stopped hearing from the peer, `503` (`Busy`) when an executor refuses a new exchange, or `499` (`Canceled`) for the whole exchange (see [status codes](#status-codes)).
 
 [see cancellation support](#cancellation-support) and [timeout support](#timeout-support) for how these fields are used.
 
@@ -361,6 +363,7 @@ A failure that concerns one item while the stream continues — for example one 
 | `408` | `Unresponsive` | The sender heard nothing from the peer for 3× the [liveness](#liveness) interval |
 | `500` | `Failed` | The sender's own stream failed ([stream failure](#stream-failure)) |
 | `499` | `Canceled` | Deliberate [cancellation](#cancellation-support) |
+| `503` | `Busy` | The executor already runs as many exchanges as it allows, so it refuses a new one ([executor behavior](#executor-behavior)) |
 
 A status code the receiver does not recognize still ends the exchange: like every status other than `Canceled`, it is terminal and not answered, and the receiver reports it to its application as an unknown error from the peer.
 
@@ -382,13 +385,14 @@ The SDK reports every terminal outcome through one error surface: the stream the
 | Liveness timeout | Timeout, naming liveness: the peer was silent for 3× the liveness interval |
 | `Unresponsive` received | Timeout, naming liveness: the peer heard nothing from this side for 3× the liveness interval; marked as coming from the peer |
 | No executor subscribed (invoker side) | `NoAvailableStreamingExecutor` |
+| `Busy` received (invoker side) | `NoAvailableStreamingExecutor`, marked as coming from the peer |
 | Invoker no longer subscribed (executor side) | `NoAvailableStreamingInvoker` |
 | Unrecognized `__stat` received | Unknown error: the code and the message, marked as coming from the peer |
 | This side's MQTT session lost | Session lost, as reported by the [session client](../../reference/session-client.md); nothing is sent to the peer |
 
 ### Exchange termination
 
-An exchange terminates in exactly one of eight ways:
+An exchange terminates in exactly one of nine ways:
 
 - **Graceful** — each producer closes its own stream with `last`; the exchange completes once both streams have closed (see [exchange completion](#exchange-completion)).
 - **Cancellation** — either side sends a `Canceled` (`499`) status; the receiver ends the exchange at once and answers, and the sender ends it when the answer arrives or its exchange timeout fires (see [cancellation support](#cancellation-support)).
@@ -398,6 +402,7 @@ An exchange terminates in exactly one of eight ways:
 - **Incomplete** — a consumer with strict completeness detects a lost entry or a changed producer; it sends an `Incomplete` (`412`) status and both sides end the exchange (see [strict completeness](#strict-completeness)).
 - **Protocol violation** — the recipient of a malformed in-exchange message returns an error status and both sides end the exchange (see [error handling](#error-handling)).
 - **Peer unreachable** — the broker answers a message with `no matching subscribers`: the invoker ends with `NoAvailableStreamingExecutor`, the executor with `NoAvailableStreamingInvoker`, and nothing is sent to the peer (see [disconnection and recovery](#disconnection-and-recovery)).
+- **Executor busy** — an executor at its limit of concurrent exchanges answers the message that would begin a new one with `Busy` (`503`), and the invoker ends with `NoAvailableStreamingExecutor` (see [executor behavior](#executor-behavior)).
 
 A fatal failure — an unhandled exception or a request pump that throws — surfaces as a best-effort **`Failed`** status, or, failing that, as the peer's timeout. A crashed peer can't send anything, so its peer reaches its liveness timeout, if enabled, or its exchange timeout.
 
@@ -619,6 +624,9 @@ public abstract class StreamingCommandExecutor<TReq, TResp> : IAsyncDisposable
 
     // Maximum received requests held until the handler takes them; exceeding it ends the exchange with Overflow.
     public int StreamBufferLimit { get; set; } = 1000;
+
+    // Most exchanges run at once; a request stream that would begin another is answered with Busy (503). Null: unlimited.
+    public int? MaxConcurrentExchanges { get; set; }
 
     // Strict completeness for the request stream: a lost request, a missing tail before `last`, or a takeover
     // ends the exchange with Incomplete instead of completing normally. Always true, and cannot be set to false,

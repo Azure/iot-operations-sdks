@@ -48,6 +48,9 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         public bool ManualAcknowledgement { get; init; }
 
         public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
+
+        /// <summary>Runs once when the exchange ends, before <see cref="ExchangeHandle{TProduced, TConsumedPayload, TConsumed}.Completion"/> resolves.</summary>
+        public Action? OnEnded { get; init; }
     }
 
     /// <summary>
@@ -741,6 +744,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             }
 
             callerRegistration.Unregister();
+            _options.OnEnded?.Invoke();
         }
 
         private void Evict()

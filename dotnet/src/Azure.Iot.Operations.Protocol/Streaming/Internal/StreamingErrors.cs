@@ -157,6 +157,10 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
         public static NoAvailableStreamingExecutorException NoAvailableStreamingExecutor(Guid correlationId, string? commandName = null) =>
             new() { CorrelationId = correlationId, CommandName = commandName };
 
+        // `Busy`: the executor already runs as many exchanges as it allows; sent by the executor, received by the invoker.
+        public static NoAvailableStreamingExecutorException ExecutorBusy(bool isRemote, string? statusMessage, Guid correlationId, string? commandName = null) =>
+            new(statusMessage ?? "The streaming executor already runs as many exchanges as it allows.") { IsRemote = isRemote, CorrelationId = correlationId, CommandName = commandName };
+
         // Executor side: the broker answered with `no matching subscribers`.
         public static NoAvailableStreamingInvokerException NoAvailableStreamingInvoker(Guid correlationId, string? commandName = null) =>
             new() { CorrelationId = correlationId, CommandName = commandName };
