@@ -289,12 +289,8 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.Equal(Enumerable.Range(0, total).Select(i => $"item {i}"), received);
             Assert.Equal(["0:3", "1:3", "2:3", "3:3"], batchRequests.Take(4));
 
-            await Assert.ThrowsAsync<AkriMqttException>(async () =>
-            {
-                await foreach (string _ in invoker.ExecuteStreamingBatchedAsync((batch, size) => $"{batch}:{size}", batchSize + 1))
-                {
-                }
-            });
+            // An invalid batch size fails the call itself, before anything is enumerated.
+            Assert.Throws<AkriMqttException>(() => invoker.ExecuteStreamingBatchedAsync((batch, size) => $"{batch}:{size}", batchSize + 1));
         }
 
         [Fact]

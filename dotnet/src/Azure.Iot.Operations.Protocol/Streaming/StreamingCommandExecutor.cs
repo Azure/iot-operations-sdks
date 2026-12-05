@@ -72,7 +72,8 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         /// </summary>
         /// <remarks>
         /// The SDK sends <c>last</c> when the returned stream completes normally, and a <c>Failed</c> status when it throws
-        /// (raise a <see cref="StreamingApplicationException"/> to report an application error).
+        /// (raise a <see cref="StreamingApplicationException"/> to report an application error). Enumerate the request stream
+        /// once: every enumeration takes entries from the same buffer, so two enumerations split the entries between them.
         /// </remarks>
         public required Func<
             IAsyncEnumerable<ReceivedStreamingExtendedRequest<TReq>>,

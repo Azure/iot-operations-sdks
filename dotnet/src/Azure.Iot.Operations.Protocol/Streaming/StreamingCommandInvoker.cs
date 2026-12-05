@@ -361,14 +361,15 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         /// <param name="livenessInterval">Enables liveness with this interval.</param>
         /// <param name="cancellationToken">Cancels the invocation and the enumeration.</param>
         /// <returns>The response payloads, in the order received.</returns>
-        public async IAsyncEnumerable<TResp> ExecuteStreamingBatchedAsync(
+        public IAsyncEnumerable<TResp> ExecuteStreamingBatchedAsync(
             Func<int, int, TReq> batchRequestFactory,
             int batchSize,
             Dictionary<string, string>? additionalTopicTokenMap = null,
             TimeSpan? exchangeTimeout = default,
             TimeSpan? livenessInterval = default,
-            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default)
         {
+            // Checked here rather than in the iterator, so a bad argument fails the call instead of the first enumeration.
             if (batchRequestFactory == null)
             {
                 throw AkriMqttException.GetArgumentInvalidException(_commandName, nameof(batchRequestFactory), null, "The batch request factory must not be null.");
@@ -383,6 +384,17 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                     $"The batch size must be at least 1 and at most the stream buffer limit ({StreamBufferLimit}), so a batch never overflows the response buffer.");
             }
 
+            return ExecuteStreamingBatchedCoreAsync(batchRequestFactory, batchSize, additionalTopicTokenMap, exchangeTimeout, livenessInterval, cancellationToken);
+        }
+
+        private async IAsyncEnumerable<TResp> ExecuteStreamingBatchedCoreAsync(
+            Func<int, int, TReq> batchRequestFactory,
+            int batchSize,
+            Dictionary<string, string>? additionalTopicTokenMap,
+            TimeSpan? exchangeTimeout,
+            TimeSpan? livenessInterval,
+            [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
             // One release per consumed batch asks for the next; stopping closes the request stream. Neither is disposed: the request
             // stream may still be waiting on them after this enumeration has ended.
             SemaphoreSlim nextBatch = new(0);

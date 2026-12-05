@@ -20,6 +20,10 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         /// The entries of the response stream, in the order received. The sequence ends normally on the response stream's
         /// <c>last</c>, and ends with the exchange's error on any other terminal outcome, after the entries that arrived before it.
         /// </summary>
+        /// <remarks>
+        /// Enumerate it once: every enumeration takes entries from the same buffer, so two enumerations split the entries
+        /// between them.
+        /// </remarks>
         IAsyncEnumerable<T> Entries { get; }
 
         /// <summary>
