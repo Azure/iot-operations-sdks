@@ -43,6 +43,48 @@ To refresh the dependencies, execute the following:
     dotnet restore --no-cache
     ```
 
+### Release to NuGet.org
+
+The [.NET release pipeline](../../.pipelines/release-dotnet-azure-iot-operations-sdks.yml)
+uses the same 1ES official template, Windows pool/image, GitHub service connection,
+and `aio-sdk-esrp` variable group as the Rust release pipeline.
+Configure `ESRP_NUGET_ORGANIZATION` in that group with the ESRP NuGet publisher
+organization. The managed identity must also be authorized for NuGet signing
+with certificate profile `CP-401405` and for NuGet package distribution.
+
+1. Update the selected project's package version and merge the change.
+
+1. Create a tag using `dotnet/{package}/{version}`. The version must match the
+   project's evaluated `PackageVersion`, including any prerelease suffix.
+
+   | Package | Project |
+   | --- | --- |
+   | `mqtt` | `dotnet/src/Azure.Iot.Operations.Mqtt/Azure.Iot.Operations.Mqtt.csproj` |
+   | `protocol` | `dotnet/src/Azure.Iot.Operations.Protocol/Azure.Iot.Operations.Protocol.csproj` |
+   | `services` | `dotnet/src/Azure.Iot.Operations.Services/Azure.Iot.Operations.Services.csproj` |
+   | `connector` | `dotnet/src/Azure.Iot.Operations.Connector/Azure.Iot.Operations.Connector.csproj` |
+   | `templates` | `dotnet/templates/Azure.Iot.Operations.Templates.csproj` |
+   | `protocolcompiler` | `wot-codegen/src/Azure.Iot.Operations.ProtocolCompiler/Azure.Iot.Operations.ProtocolCompiler.csproj` |
+
+   For example: `dotnet/mqtt/1.2.1`. The DTDL-based compiler under `codegen/`,
+   samples, tests, and internal tooling are not release targets. Project references
+   are built as needed but are not published as separate packages.
+
+1. Queue the pipeline with **Branch/tag** selecting the pipeline YAML revision
+   (`main` normally), and **Package release tag** (`tag`) selecting the source tag
+   to package independently of the pipeline branch.
+
+   **Dry run** (`dry_run`) defaults to `true`: build and package without signing
+   or publishing. Both modes verify the checkout matches the requested tag's
+   commit, validate the project version, and inspect the resulting package
+   identity. Run names and logs identify the package, version, mode, source
+   commit, and pipeline YAML revision.
+
+1. To publish, explicitly uncheck **Dry run**. The build signs the NuGet package
+   with ESRP, then the release stage submits it to NuGet.org. Have another
+   authorized approver with a SAW approve the release through the
+   `ApprovalService` link in the final stage.
+
 ## Rust SDK
 
 To issue a release for the Rust SDK:
