@@ -1,14 +1,45 @@
-# Manual .NET package release through standard 1ES Pipeline Templates and ESRP.
+# Manual .NET package releases through standard 1ES Pipeline Templates and ESRP.
 # See doc/dev/packaging.md for release instructions.
 
 trigger: none
 pr: none
 
 parameters:
-  - name: tag
-    displayName: 'Package release tag (e.g., dotnet/mqtt/1.2.1)'
+  - name: packages
+    displayName: 'Packages to release (select at least one)'
+    type: stringList
+    default: []
+    values:
+      - mqtt
+      - protocol
+      - services
+      - connector
+      - templates
+      - protocolcompiler
+  - name: mqtt_tag
+    displayName: 'MQTT release tag (e.g., dotnet/mqtt/1.2.1; required if selected)'
     type: string
-    default: ''
+    default: '-'
+  - name: protocol_tag
+    displayName: 'Protocol release tag (required if selected)'
+    type: string
+    default: '-'
+  - name: services_tag
+    displayName: 'Services release tag (required if selected)'
+    type: string
+    default: '-'
+  - name: connector_tag
+    displayName: 'Connector release tag (required if selected)'
+    type: string
+    default: '-'
+  - name: templates_tag
+    displayName: 'Templates release tag (required if selected)'
+    type: string
+    default: '-'
+  - name: protocolcompiler_tag
+    displayName: 'WoT protocol compiler release tag (required if selected)'
+    type: string
+    default: '-'
   - name: dry_run
     displayName: 'Dry run (skip signing and release to NuGet.org)'
     type: boolean
@@ -20,8 +51,6 @@ variables:
     value: true
   - name: DOTNET_CLI_TELEMETRY_OPTOUT
     value: true
-  - name: sdkSourceRef
-    value: $[ resources.repositories.IotOperationsSdks.ref ]
 
 resources:
   repositories:
@@ -29,11 +58,38 @@ resources:
       type: git
       name: 1ESPipelineTemplates/1ESPipelineTemplates
       ref: refs/tags/release
-    - repository: IotOperationsSdks
+    # Unselected or missing-tag resources resolve to main without being checked out.
+    # Selected packages must pass tag validation before checkout.
+    - repository: Sdk_mqtt
       type: github
       endpoint: akri-mqtt-patterns-github-connection
       name: Azure/iot-operations-sdks
-      ref: refs/tags/${{ parameters.tag }}
+      ref: ${{ iif(and(containsValue(parameters.packages, 'mqtt'), ne(parameters.mqtt_tag, '-')), format('refs/tags/{0}', parameters.mqtt_tag), 'refs/heads/main') }}
+    - repository: Sdk_protocol
+      type: github
+      endpoint: akri-mqtt-patterns-github-connection
+      name: Azure/iot-operations-sdks
+      ref: ${{ iif(and(containsValue(parameters.packages, 'protocol'), ne(parameters.protocol_tag, '-')), format('refs/tags/{0}', parameters.protocol_tag), 'refs/heads/main') }}
+    - repository: Sdk_services
+      type: github
+      endpoint: akri-mqtt-patterns-github-connection
+      name: Azure/iot-operations-sdks
+      ref: ${{ iif(and(containsValue(parameters.packages, 'services'), ne(parameters.services_tag, '-')), format('refs/tags/{0}', parameters.services_tag), 'refs/heads/main') }}
+    - repository: Sdk_connector
+      type: github
+      endpoint: akri-mqtt-patterns-github-connection
+      name: Azure/iot-operations-sdks
+      ref: ${{ iif(and(containsValue(parameters.packages, 'connector'), ne(parameters.connector_tag, '-')), format('refs/tags/{0}', parameters.connector_tag), 'refs/heads/main') }}
+    - repository: Sdk_templates
+      type: github
+      endpoint: akri-mqtt-patterns-github-connection
+      name: Azure/iot-operations-sdks
+      ref: ${{ iif(and(containsValue(parameters.packages, 'templates'), ne(parameters.templates_tag, '-')), format('refs/tags/{0}', parameters.templates_tag), 'refs/heads/main') }}
+    - repository: Sdk_protocolcompiler
+      type: github
+      endpoint: akri-mqtt-patterns-github-connection
+      name: Azure/iot-operations-sdks
+      ref: ${{ iif(and(containsValue(parameters.packages, 'protocolcompiler'), ne(parameters.protocolcompiler_tag, '-')), format('refs/tags/{0}', parameters.protocolcompiler_tag), 'refs/heads/main') }}
 
 extends:
   template: v1/1ES.Official.PipelineTemplate.yml@1esPipelines
@@ -47,211 +103,233 @@ extends:
     sdl:
       sourceRepositoriesToScan:
         include:
-          - repository: IotOperationsSdks
+          - repository: self
+          - ${{ each package in parameters.packages }}:
+              - repository: Sdk_${{ package }}
 
     stages:
       - stage: Build
-        displayName: Package .NET release
+        displayName: Package selected .NET releases
         jobs:
-          - job: Package
-            displayName: Package selected .NET project
-            timeoutInMinutes: 30
-            templateContext:
-              outputs:
-                - output: pipelineArtifact
-                  targetPath: $(Build.ArtifactStagingDirectory)\esrp-release
-                  artifactName: dotnet-sdk-package
+          - job: ValidateSelection
+            displayName: Validate package selection
             steps:
+              - checkout: none
               - pwsh: |
                   $ErrorActionPreference = 'Stop'
-                  $tag = $env:RELEASE_TAG
-                  Write-Host "Validating tag: $tag"
-
-                  if ($tag -cmatch '^dotnet/(mqtt|protocol|services|connector|templates|protocolcompiler)/(\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?)$') {
-                    $packageShortName = $Matches[1]
-                    $version = $Matches[2]
-                    $projects = @{
-                      mqtt = 'dotnet\src\Azure.Iot.Operations.Mqtt\Azure.Iot.Operations.Mqtt.csproj'
-                      protocol = 'dotnet\src\Azure.Iot.Operations.Protocol\Azure.Iot.Operations.Protocol.csproj'
-                      services = 'dotnet\src\Azure.Iot.Operations.Services\Azure.Iot.Operations.Services.csproj'
-                      connector = 'dotnet\src\Azure.Iot.Operations.Connector\Azure.Iot.Operations.Connector.csproj'
-                      templates = 'dotnet\templates\Azure.Iot.Operations.Templates.csproj'
-                      protocolcompiler = 'wot-codegen\src\Azure.Iot.Operations.ProtocolCompiler\Azure.Iot.Operations.ProtocolCompiler.csproj'
-                    }
-
-                    Write-Host "Project: $($projects[$packageShortName])"
-                    Write-Host "Version: $version"
-                    Write-Host "##vso[task.setvariable variable=projectToRelease]$($projects[$packageShortName])"
-                    Write-Host "##vso[task.setvariable variable=packageVersion]$version"
-                  } else {
-                    Write-Host "##vso[task.logissue type=error]Invalid tag format: $tag"
-                    Write-Host "Expected format: dotnet/{package}/{version}"
-                    Write-Host "Valid packages: mqtt, protocol, services, connector, templates, protocolcompiler"
-                    Write-Host "Example: dotnet/mqtt/1.2.1"
-                    exit 1
+                  if ([string]::IsNullOrWhiteSpace($env:SELECTED_PACKAGES)) {
+                    throw 'Select at least one package to release.'
                   }
-                name: validateTag
-                displayName: Validate release tag and select project
-                env:
-                  RELEASE_TAG: ${{ parameters.tag }}
-
-              - checkout: IotOperationsSdks
-                displayName: Checkout .NET release source
-                clean: true
-                fetchTags: true
-                path: s/iot-operations-sdks
-
-              - task: UseDotNet@2
-                displayName: Install .NET 10 SDK
-                inputs:
-                  packageType: sdk
-                  version: 10.0.x
-
-              - pwsh: |
-                  $ErrorActionPreference = 'Stop'
 
                   $releaseMode = if ([bool]::Parse($env:DRY_RUN)) { 'dry-run' } else { 'publish' }
-                  $sdkCommit = git rev-parse HEAD
-                  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-                  Write-Host "Release mode: $releaseMode"
-                  Write-Host "Project: $env:PROJECT_TO_RELEASE"
-                  Write-Host "Package version: $env:RELEASE_VERSION"
-                  Write-Host "Requested release tag: $env:RELEASE_TAG"
-                  Write-Host "Pipeline YAML source: $env:BUILD_SOURCEBRANCH"
-                  Write-Host "Pipeline YAML commit: $env:BUILD_SOURCEVERSION"
-                  Write-Host "Resolved release source: $env:SDK_SOURCE_REF"
-                  Write-Host "Checked-out source commit: $sdkCommit"
-
-                  $tagCommit = git rev-parse --verify --end-of-options "refs/tags/$env:RELEASE_TAG^{commit}"
-                  if ($LASTEXITCODE -ne 0) {
-                    Write-Host "##vso[task.logissue type=error]Could not resolve release tag '$env:RELEASE_TAG' to a commit."
-                    exit 1
-                  }
-
-                  Write-Host "Requested tag commit: $tagCommit"
-                  if ($sdkCommit -cne $tagCommit) {
-                    Write-Host "##vso[task.logissue type=error]Checkout commit '$sdkCommit' does not match release tag '$env:RELEASE_TAG' commit '$tagCommit'."
-                    exit 1
-                  }
-
-                  $propertiesJson = dotnet msbuild $env:PROJECT_TO_RELEASE -nologo -property:Configuration=Release -getProperty:PackageId,PackageVersion,IsPackable
-                  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-                  $properties = ($propertiesJson -join "`n" | ConvertFrom-Json).Properties
-                  if ($properties.IsPackable -ine 'true') {
-                    throw "Selected project is not packable: $env:PROJECT_TO_RELEASE"
-                  }
-                  if ($properties.PackageVersion -cne $env:RELEASE_VERSION) {
-                    throw "Tag version '$env:RELEASE_VERSION' does not match $($properties.PackageId) project version '$($properties.PackageVersion)'."
-                  }
-
-                  Write-Host "##vso[build.updatebuildnumber]$($properties.PackageId)-$env:RELEASE_VERSION-$releaseMode-$env:BUILD_BUILDID"
-
-                  $releaseDir = Join-Path $env:BUILD_ARTIFACTSTAGINGDIRECTORY 'esrp-release'
-                  New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
-                  dotnet pack $env:PROJECT_TO_RELEASE --configuration Release --output $releaseDir -p:ContinuousIntegrationBuild=true
-                  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-                  $packages = @(Get-ChildItem -LiteralPath $releaseDir -Filter '*.nupkg' -File)
-                  if ($packages.Count -ne 1) {
-                    throw "Expected exactly one NuGet package, found $($packages.Count)."
-                  }
-
-                  $archive = [System.IO.Compression.ZipFile]::OpenRead($packages[0].FullName)
-                  try {
-                    $nuspecs = @($archive.Entries | Where-Object { $_.FullName -clike '*.nuspec' })
-                    if ($nuspecs.Count -ne 1) {
-                      throw 'Expected exactly one nuspec in the NuGet package.'
-                    }
-                    $reader = [System.IO.StreamReader]::new($nuspecs[0].Open())
-                    try {
-                      [xml]$nuspec = $reader.ReadToEnd()
-                    } finally {
-                      $reader.Dispose()
-                    }
-                    if ($nuspec.package.metadata.id -cne $properties.PackageId -or
-                        $nuspec.package.metadata.version -cne $env:RELEASE_VERSION) {
-                      throw 'NuGet package identity does not match the selected project and release tag.'
-                    }
-                  } finally {
-                    $archive.Dispose()
-                  }
-
-                  Get-ChildItem -LiteralPath $releaseDir
-                displayName: Log release sources, validate version, and pack project
-                workingDirectory: $(Pipeline.Workspace)\s\iot-operations-sdks
+                  Write-Host "Selected packages: $env:SELECTED_PACKAGES"
+                  $packageNames = $env:SELECTED_PACKAGES -replace ',', '-'
+                  Write-Host "##vso[build.updatebuildnumber]dotnet-$packageNames-$releaseMode-$env:BUILD_BUILDID"
+                displayName: Require at least one selected package
                 env:
-                  PROJECT_TO_RELEASE: $(projectToRelease)
-                  RELEASE_VERSION: $(packageVersion)
-                  RELEASE_TAG: ${{ parameters.tag }}
+                  SELECTED_PACKAGES: ${{ join(',', parameters.packages) }}
                   DRY_RUN: ${{ parameters.dry_run }}
-                  SDK_SOURCE_REF: $(sdkSourceRef)
 
-              - ${{ if not(parameters.dry_run) }}:
-                  - task: EsrpCodeSigning@6
-                    displayName: Sign NuGet release package
+          - ${{ each package in parameters.packages }}:
+              - job: Package_${{ package }}
+                displayName: Package ${{ package }}
+                dependsOn: ValidateSelection
+                timeoutInMinutes: 30
+                templateContext:
+                  outputs:
+                    - output: pipelineArtifact
+                      targetPath: $(Build.ArtifactStagingDirectory)\esrp-release
+                      artifactName: dotnet-${{ package }}-package
+                steps:
+                  - pwsh: |
+                      $ErrorActionPreference = 'Stop'
+                      $tag = $env:RELEASE_TAG
+                      Write-Host "Validating tag for $env:PACKAGE_SHORT_NAME`: $tag"
+
+                      if ($tag -cnotmatch '^dotnet/(mqtt|protocol|services|connector|templates|protocolcompiler)/(\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?)$') {
+                        throw "Invalid release tag '$tag'. Expected dotnet/$env:PACKAGE_SHORT_NAME/{version}."
+                      }
+                      $packageShortName = $Matches[1]
+                      $version = $Matches[2]
+                      if ($packageShortName -cne $env:PACKAGE_SHORT_NAME) {
+                        throw "Tag '$tag' is for '$packageShortName', not selected package '$env:PACKAGE_SHORT_NAME'."
+                      }
+                      $projects = @{
+                        mqtt = 'dotnet\src\Azure.Iot.Operations.Mqtt\Azure.Iot.Operations.Mqtt.csproj'
+                        protocol = 'dotnet\src\Azure.Iot.Operations.Protocol\Azure.Iot.Operations.Protocol.csproj'
+                        services = 'dotnet\src\Azure.Iot.Operations.Services\Azure.Iot.Operations.Services.csproj'
+                        connector = 'dotnet\src\Azure.Iot.Operations.Connector\Azure.Iot.Operations.Connector.csproj'
+                        templates = 'dotnet\templates\Azure.Iot.Operations.Templates.csproj'
+                        protocolcompiler = 'wot-codegen\src\Azure.Iot.Operations.ProtocolCompiler\Azure.Iot.Operations.ProtocolCompiler.csproj'
+                      }
+
+                      Write-Host "Project: $($projects[$packageShortName])"
+                      Write-Host "Version: $version"
+                      Write-Host "##vso[task.setvariable variable=projectToRelease]$($projects[$packageShortName])"
+                      Write-Host "##vso[task.setvariable variable=packageVersion]$version"
+                    name: validateTag
+                    displayName: Validate package release tag and select project
+                    env:
+                      PACKAGE_SHORT_NAME: ${{ package }}
+                      RELEASE_TAG: ${{ parameters[format('{0}_tag', package)] }}
+
+                  - checkout: Sdk_${{ package }}
+                    displayName: Checkout ${{ package }} release source
+                    clean: true
+                    fetchTags: true
+                    path: s/iot-operations-sdks
+
+                  - task: UseDotNet@2
+                    displayName: Install .NET 10 SDK
                     inputs:
-                      ConnectedServiceName: $(ESRP_SERVICE_CONNECTION)
-                      useMsiAuthentication: true
-                      esrpClientId: $(ESRP_CLIENT_ID)
-                      AppRegistrationClientId: $(ESRP_CLIENT_ID)
-                      AppRegistrationTenantId: $(ESRP_DOMAIN_TENANT_ID)
-                      AuthAKVName: $(ESRP_KEYVAULT_NAME)
-                      AuthSignCertName: $(ESRP_SIGN_CERT_NAME)
-                      FolderPath: $(Build.ArtifactStagingDirectory)\esrp-release
-                      Pattern: '*.nupkg'
-                      UseMinimatch: true
-                      ServiceEndpointUrl: https://api.esrp.microsoft.com/api/v2
-                      signConfigType: inlineSignParams
-                      inlineOperation: |
-                        [
-                          {
-                            "KeyCode": "CP-401405",
-                            "OperationCode": "NuGetSign",
-                            "Parameters": {},
-                            "ToolName": "sign",
-                            "ToolVersion": "1.0"
-                          },
-                          {
-                            "KeyCode": "CP-401405",
-                            "OperationCode": "NuGetVerify",
-                            "Parameters": {},
-                            "ToolName": "sign",
-                            "ToolVersion": "1.0"
-                          }
-                        ]
+                      packageType: sdk
+                      version: 10.0.x
 
-      - stage: Release
-        displayName: Release to NuGet.org
-        dependsOn: Build
-        condition: and(succeeded(), not(${{ parameters.dry_run }}))
-        jobs:
-          - job: Publish
-            displayName: ESRP release
-            templateContext:
-              type: releaseJob
-              isProduction: true
-              inputs:
-                - input: pipelineArtifact
-                  artifactName: dotnet-sdk-package
-                  targetPath: $(Pipeline.Workspace)\dotnet-packages
-            steps:
-              - task: EsrpRelease@14
-                displayName: ESRP NuGet.org release
-                inputs:
-                  usemanagedidentity: true
-                  connectedservicename: $(ESRP_SERVICE_CONNECTION)
-                  keyvaultname: $(ESRP_KEYVAULT_NAME)
-                  signcertname: $(ESRP_SIGN_CERT_NAME)
-                  clientid: $(ESRP_CLIENT_ID)
-                  intent: PackageDistribution
-                  contenttype: NuGet
-                  organizationname: $(ESRP_NUGET_ORGANIZATION)
-                  contentsource: Folder
-                  folderlocation: $(Pipeline.Workspace)\dotnet-packages
-                  waitforreleasecompletion: true
-                  owners: $(ESRP_OWNERS)
-                  approvers: $(ESRP_APPROVERS)
-                  serviceendpointurl: https://api.esrp.microsoft.com
-                  mainpublisher: ESRPRELPACMAN
-                  domaintenantid: $(ESRP_DOMAIN_TENANT_ID)
+                  - pwsh: |
+                      $ErrorActionPreference = 'Stop'
+
+                      $releaseMode = if ([bool]::Parse($env:DRY_RUN)) { 'dry-run' } else { 'publish' }
+                      $sdkCommit = git rev-parse HEAD
+                      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+                      Write-Host "Release mode: $releaseMode"
+                      Write-Host "Project: $env:PROJECT_TO_RELEASE"
+                      Write-Host "Package version: $env:RELEASE_VERSION"
+                      Write-Host "Requested release tag: $env:RELEASE_TAG"
+                      Write-Host "Pipeline YAML source: $env:BUILD_SOURCEBRANCH"
+                      Write-Host "Pipeline YAML commit: $env:BUILD_SOURCEVERSION"
+                      Write-Host "Resolved release source: $env:SDK_SOURCE_REF"
+                      Write-Host "Checked-out source commit: $sdkCommit"
+
+                      $tagCommit = git rev-parse --verify --end-of-options "refs/tags/$env:RELEASE_TAG^{commit}"
+                      if ($LASTEXITCODE -ne 0) {
+                        Write-Host "##vso[task.logissue type=error]Could not resolve release tag '$env:RELEASE_TAG' to a commit."
+                        exit 1
+                      }
+
+                      Write-Host "Requested tag commit: $tagCommit"
+                      if ($sdkCommit -cne $tagCommit) {
+                        Write-Host "##vso[task.logissue type=error]Checkout commit '$sdkCommit' does not match release tag '$env:RELEASE_TAG' commit '$tagCommit'."
+                        exit 1
+                      }
+
+                      $propertiesJson = dotnet msbuild $env:PROJECT_TO_RELEASE -nologo -property:Configuration=Release -getProperty:PackageId,PackageVersion,IsPackable
+                      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                      $properties = ($propertiesJson -join "`n" | ConvertFrom-Json).Properties
+                      if ($properties.IsPackable -ine 'true') {
+                        throw "Selected project is not packable: $env:PROJECT_TO_RELEASE"
+                      }
+                      if ($properties.PackageVersion -cne $env:RELEASE_VERSION) {
+                        throw "Tag version '$env:RELEASE_VERSION' does not match $($properties.PackageId) project version '$($properties.PackageVersion)'."
+                      }
+
+                      $releaseDir = Join-Path $env:BUILD_ARTIFACTSTAGINGDIRECTORY 'esrp-release'
+                      New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
+                      dotnet pack $env:PROJECT_TO_RELEASE --configuration Release --output $releaseDir -p:ContinuousIntegrationBuild=true
+                      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+                      $packages = @(Get-ChildItem -LiteralPath $releaseDir -Filter '*.nupkg' -File)
+                      if ($packages.Count -ne 1) {
+                        throw "Expected exactly one NuGet package, found $($packages.Count)."
+                      }
+
+                      $archive = [System.IO.Compression.ZipFile]::OpenRead($packages[0].FullName)
+                      try {
+                        $nuspecs = @($archive.Entries | Where-Object { $_.FullName -clike '*.nuspec' })
+                        if ($nuspecs.Count -ne 1) {
+                          throw 'Expected exactly one nuspec in the NuGet package.'
+                        }
+                        $reader = [System.IO.StreamReader]::new($nuspecs[0].Open())
+                        try {
+                          [xml]$nuspec = $reader.ReadToEnd()
+                        } finally {
+                          $reader.Dispose()
+                        }
+                        if ($nuspec.package.metadata.id -cne $properties.PackageId -or
+                            $nuspec.package.metadata.version -cne $env:RELEASE_VERSION) {
+                          throw 'NuGet package identity does not match the selected project and release tag.'
+                        }
+                      } finally {
+                        $archive.Dispose()
+                      }
+
+                      Get-ChildItem -LiteralPath $releaseDir
+                    displayName: Log release sources, validate version, and pack project
+                    workingDirectory: $(Pipeline.Workspace)\s\iot-operations-sdks
+                    env:
+                      PROJECT_TO_RELEASE: $(projectToRelease)
+                      RELEASE_VERSION: $(packageVersion)
+                      RELEASE_TAG: ${{ parameters[format('{0}_tag', package)] }}
+                      DRY_RUN: ${{ parameters.dry_run }}
+                      SDK_SOURCE_REF: $(resources.repositories.Sdk_${{ package }}.ref)
+
+                  - ${{ if not(parameters.dry_run) }}:
+                      - task: EsrpCodeSigning@6
+                        displayName: Sign NuGet release package
+                        inputs:
+                          ConnectedServiceName: $(ESRP_SERVICE_CONNECTION)
+                          useMsiAuthentication: true
+                          esrpClientId: $(ESRP_CLIENT_ID)
+                          AppRegistrationClientId: $(ESRP_CLIENT_ID)
+                          AppRegistrationTenantId: $(ESRP_DOMAIN_TENANT_ID)
+                          AuthAKVName: $(ESRP_KEYVAULT_NAME)
+                          AuthSignCertName: $(ESRP_SIGN_CERT_NAME)
+                          FolderPath: $(Build.ArtifactStagingDirectory)\esrp-release
+                          Pattern: '*.nupkg'
+                          UseMinimatch: true
+                          ServiceEndpointUrl: https://api.esrp.microsoft.com/api/v2
+                          signConfigType: inlineSignParams
+                          inlineOperation: |
+                            [
+                              {
+                                "KeyCode": "CP-401405",
+                                "OperationCode": "NuGetSign",
+                                "Parameters": {},
+                                "ToolName": "sign",
+                                "ToolVersion": "1.0"
+                              },
+                              {
+                                "KeyCode": "CP-401405",
+                                "OperationCode": "NuGetVerify",
+                                "Parameters": {},
+                                "ToolName": "sign",
+                                "ToolVersion": "1.0"
+                              }
+                            ]
+
+      - ${{ if gt(length(parameters.packages), 0) }}:
+          - stage: Release
+            displayName: Release to NuGet.org
+            dependsOn: Build
+            condition: and(succeeded(), not(${{ parameters.dry_run }}))
+            jobs:
+              - ${{ each package in parameters.packages }}:
+                  - job: Publish_${{ package }}
+                    displayName: ESRP release ${{ package }}
+                    templateContext:
+                      type: releaseJob
+                      isProduction: true
+                      inputs:
+                        - input: pipelineArtifact
+                          artifactName: dotnet-${{ package }}-package
+                          targetPath: $(Pipeline.Workspace)\dotnet-packages
+                    steps:
+                      - task: EsrpRelease@14
+                        displayName: ESRP NuGet.org release
+                        inputs:
+                          usemanagedidentity: true
+                          connectedservicename: $(ESRP_SERVICE_CONNECTION)
+                          keyvaultname: $(ESRP_KEYVAULT_NAME)
+                          signcertname: $(ESRP_SIGN_CERT_NAME)
+                          clientid: $(ESRP_CLIENT_ID)
+                          intent: PackageDistribution
+                          contenttype: NuGet
+                          organizationname: $(ESRP_NUGET_ORGANIZATION)
+                          contentsource: Folder
+                          folderlocation: $(Pipeline.Workspace)\dotnet-packages
+                          waitforreleasecompletion: true
+                          owners: $(ESRP_OWNERS)
+                          approvers: $(ESRP_APPROVERS)
+                          serviceendpointurl: https://api.esrp.microsoft.com
+                          mainpublisher: ESRPRELPACMAN
+                          domaintenantid: $(ESRP_DOMAIN_TENANT_ID)

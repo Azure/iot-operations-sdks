@@ -52,10 +52,12 @@ Configure `ESRP_NUGET_ORGANIZATION` in that group with the ESRP NuGet publisher
 organization. The managed identity must also be authorized for NuGet signing
 with certificate profile `CP-401405` and for NuGet package distribution.
 
-1. Update the selected project's package version and merge the change.
+1. Update each package's project version as needed and merge the changes.
 
-1. Create a tag using `dotnet/{package}/{version}`. The version must match the
-   project's evaluated `PackageVersion`, including any prerelease suffix.
+1. For each package to release, create a tag using `dotnet/{package}/{version}`.
+   The version must match that project's evaluated `PackageVersion`, including
+   any prerelease suffix. Tags may point to different commits, and packages may
+   have different versions.
 
    | Package | Project |
    | --- | --- |
@@ -71,19 +73,33 @@ with certificate profile `CP-401405` and for NuGet package distribution.
    are built as needed but are not published as separate packages.
 
 1. Queue the pipeline with **Branch/tag** selecting the pipeline YAML revision
-   (`main` normally), and **Package release tag** (`tag`) selecting the source tag
-   to package independently of the pipeline branch.
+   (`main` normally). In **Packages to release** (`packages`), select any subset
+   of the packages above. At least one must be selected; none are selected by
+   default. Fill in the corresponding release-tag field for each selected
+   package (for example, `mqtt_tag` and `services_tag`), replacing its `-`
+   placeholder. Leave fields for unselected packages at `-`; they are ignored.
+   The nonempty placeholder avoids Azure DevOps requiring values for unused
+   string parameters.
+
+   Each selected package has an isolated build job that checks out its own tag,
+   independently of the pipeline branch and other packages' tags. A selected
+   package's tag must name that package; for example, `mqtt` cannot use a
+   `dotnet/services/...` tag.
 
    **Dry run** (`dry_run`) defaults to `true`: build and package without signing
-   or publishing. Both modes verify the checkout matches the requested tag's
-   commit, validate the project version, and inspect the resulting package
-   identity. Run names and logs identify the package, version, mode, source
-   commit, and pipeline YAML revision.
+   or publishing. Both modes reject an empty selection and, for each selected
+   package, verify the checkout matches its requested tag's commit, validate the
+   project version, and inspect the resulting package identity. Run names
+   identify the selected packages and mode; each package's log records its
+   version, source commit, and pipeline YAML revision.
 
-1. To publish, explicitly uncheck **Dry run**. The build signs the NuGet package
-   with ESRP, then the release stage submits it to NuGet.org. Have another
-   authorized approver with a SAW approve the release through the
-   `ApprovalService` link in the final stage.
+1. To publish, explicitly uncheck **Dry run**. The build signs each selected
+   NuGet package with ESRP. Only after all selected packages build and sign
+   successfully does the release stage submit them to NuGet.org, using a
+   separate release job per package. Have another authorized approver with a
+   SAW approve each release through its `ApprovalService` link in the final
+   stage. Publication is not atomic: one package's release can fail after
+   another has been published.
 
 ## Rust SDK
 
