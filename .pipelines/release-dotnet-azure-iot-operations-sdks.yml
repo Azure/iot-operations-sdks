@@ -16,30 +16,6 @@ parameters:
       - connector
       - templates
       - protocolcompiler
-  - name: mqtt_tag
-    displayName: 'MQTT release tag (e.g., dotnet/mqtt/1.2.1; required if selected)'
-    type: string
-    default: '-'
-  - name: protocol_tag
-    displayName: 'Protocol release tag (required if selected)'
-    type: string
-    default: '-'
-  - name: services_tag
-    displayName: 'Services release tag (required if selected)'
-    type: string
-    default: '-'
-  - name: connector_tag
-    displayName: 'Connector release tag (required if selected)'
-    type: string
-    default: '-'
-  - name: templates_tag
-    displayName: 'Templates release tag (required if selected)'
-    type: string
-    default: '-'
-  - name: protocolcompiler_tag
-    displayName: 'WoT protocol compiler release tag (required if selected)'
-    type: string
-    default: '-'
   - name: dry_run
     displayName: 'Dry run (skip signing and release to NuGet.org)'
     type: boolean
@@ -58,38 +34,6 @@ resources:
       type: git
       name: 1ESPipelineTemplates/1ESPipelineTemplates
       ref: refs/tags/release
-    # Unselected or missing-tag resources resolve to main without being checked out.
-    # Selected packages must pass tag validation before checkout.
-    - repository: Sdk_mqtt
-      type: github
-      endpoint: akri-mqtt-patterns-github-connection
-      name: Azure/iot-operations-sdks
-      ref: ${{ iif(and(containsValue(parameters.packages, 'mqtt'), ne(parameters.mqtt_tag, '-')), format('refs/tags/{0}', parameters.mqtt_tag), 'refs/heads/main') }}
-    - repository: Sdk_protocol
-      type: github
-      endpoint: akri-mqtt-patterns-github-connection
-      name: Azure/iot-operations-sdks
-      ref: ${{ iif(and(containsValue(parameters.packages, 'protocol'), ne(parameters.protocol_tag, '-')), format('refs/tags/{0}', parameters.protocol_tag), 'refs/heads/main') }}
-    - repository: Sdk_services
-      type: github
-      endpoint: akri-mqtt-patterns-github-connection
-      name: Azure/iot-operations-sdks
-      ref: ${{ iif(and(containsValue(parameters.packages, 'services'), ne(parameters.services_tag, '-')), format('refs/tags/{0}', parameters.services_tag), 'refs/heads/main') }}
-    - repository: Sdk_connector
-      type: github
-      endpoint: akri-mqtt-patterns-github-connection
-      name: Azure/iot-operations-sdks
-      ref: ${{ iif(and(containsValue(parameters.packages, 'connector'), ne(parameters.connector_tag, '-')), format('refs/tags/{0}', parameters.connector_tag), 'refs/heads/main') }}
-    - repository: Sdk_templates
-      type: github
-      endpoint: akri-mqtt-patterns-github-connection
-      name: Azure/iot-operations-sdks
-      ref: ${{ iif(and(containsValue(parameters.packages, 'templates'), ne(parameters.templates_tag, '-')), format('refs/tags/{0}', parameters.templates_tag), 'refs/heads/main') }}
-    - repository: Sdk_protocolcompiler
-      type: github
-      endpoint: akri-mqtt-patterns-github-connection
-      name: Azure/iot-operations-sdks
-      ref: ${{ iif(and(containsValue(parameters.packages, 'protocolcompiler'), ne(parameters.protocolcompiler_tag, '-')), format('refs/tags/{0}', parameters.protocolcompiler_tag), 'refs/heads/main') }}
 
 extends:
   template: v1/1ES.Official.PipelineTemplate.yml@1esPipelines
@@ -104,8 +48,6 @@ extends:
       sourceRepositoriesToScan:
         include:
           - repository: self
-          - ${{ each package in parameters.packages }}:
-              - repository: Sdk_${{ package }}
 
     stages:
       - stage: Build
@@ -141,41 +83,10 @@ extends:
                       targetPath: $(Build.ArtifactStagingDirectory)\esrp-release
                       artifactName: dotnet-${{ package }}-package
                 steps:
-                  - pwsh: |
-                      $ErrorActionPreference = 'Stop'
-                      $tag = $env:RELEASE_TAG
-                      Write-Host "Validating tag for $env:PACKAGE_SHORT_NAME`: $tag"
-
-                      if ($tag -cnotmatch '^dotnet/(mqtt|protocol|services|connector|templates|protocolcompiler)/(\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?)$') {
-                        throw "Invalid release tag '$tag'. Expected dotnet/$env:PACKAGE_SHORT_NAME/{version}."
-                      }
-                      $packageShortName = $Matches[1]
-                      $version = $Matches[2]
-                      if ($packageShortName -cne $env:PACKAGE_SHORT_NAME) {
-                        throw "Tag '$tag' is for '$packageShortName', not selected package '$env:PACKAGE_SHORT_NAME'."
-                      }
-                      $projects = @{
-                        mqtt = 'dotnet\src\Azure.Iot.Operations.Mqtt\Azure.Iot.Operations.Mqtt.csproj'
-                        protocol = 'dotnet\src\Azure.Iot.Operations.Protocol\Azure.Iot.Operations.Protocol.csproj'
-                        services = 'dotnet\src\Azure.Iot.Operations.Services\Azure.Iot.Operations.Services.csproj'
-                        connector = 'dotnet\src\Azure.Iot.Operations.Connector\Azure.Iot.Operations.Connector.csproj'
-                        templates = 'dotnet\templates\Azure.Iot.Operations.Templates.csproj'
-                        protocolcompiler = 'wot-codegen\src\Azure.Iot.Operations.ProtocolCompiler\Azure.Iot.Operations.ProtocolCompiler.csproj'
-                      }
-
-                      Write-Host "Project: $($projects[$packageShortName])"
-                      Write-Host "Version: $version"
-                      Write-Host "##vso[task.setvariable variable=projectToRelease]$($projects[$packageShortName])"
-                      Write-Host "##vso[task.setvariable variable=packageVersion]$version"
-                    name: validateTag
-                    displayName: Validate package release tag and select project
-                    env:
-                      PACKAGE_SHORT_NAME: ${{ package }}
-                      RELEASE_TAG: ${{ parameters[format('{0}_tag', package)] }}
-
-                  - checkout: Sdk_${{ package }}
-                    displayName: Checkout ${{ package }} release source
+                  - checkout: self
+                    displayName: Checkout package version discovery source
                     clean: true
+                    fetchDepth: 0
                     fetchTags: true
                     path: s/iot-operations-sdks
 
@@ -187,6 +98,58 @@ extends:
 
                   - pwsh: |
                       $ErrorActionPreference = 'Stop'
+                      $projects = @{
+                        mqtt = 'dotnet\src\Azure.Iot.Operations.Mqtt\Azure.Iot.Operations.Mqtt.csproj'
+                        protocol = 'dotnet\src\Azure.Iot.Operations.Protocol\Azure.Iot.Operations.Protocol.csproj'
+                        services = 'dotnet\src\Azure.Iot.Operations.Services\Azure.Iot.Operations.Services.csproj'
+                        connector = 'dotnet\src\Azure.Iot.Operations.Connector\Azure.Iot.Operations.Connector.csproj'
+                        templates = 'dotnet\templates\Azure.Iot.Operations.Templates.csproj'
+                        protocolcompiler = 'wot-codegen\src\Azure.Iot.Operations.ProtocolCompiler\Azure.Iot.Operations.ProtocolCompiler.csproj'
+                      }
+                      $project = $projects[$env:PACKAGE_SHORT_NAME]
+                      if (-not $project) {
+                        throw "Unknown package: $env:PACKAGE_SHORT_NAME"
+                      }
+
+                      $discoveryCommit = git rev-parse HEAD
+                      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                      $propertiesJson = dotnet msbuild $project -nologo -property:Configuration=Release -getProperty:PackageId,PackageVersion,IsPackable
+                      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                      $properties = ($propertiesJson -join "`n" | ConvertFrom-Json).Properties
+                      if ($properties.IsPackable -ine 'true') {
+                        throw "Selected project is not packable: $project"
+                      }
+                      $version = $properties.PackageVersion
+                      if ($version -cnotmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$') {
+                        throw "Unsupported package version '$version' in $project."
+                      }
+                      $tag = "dotnet/$env:PACKAGE_SHORT_NAME/$version"
+
+                      Write-Host "Version discovery branch: $env:BUILD_SOURCEBRANCH"
+                      Write-Host "Version discovery commit: $discoveryCommit"
+                      Write-Host "Project: $project"
+                      Write-Host "Version: $version"
+                      Write-Host "Derived release tag: $tag"
+
+                      $tagCommit = git rev-parse --verify --end-of-options "refs/tags/$tag^{commit}"
+                      if ($LASTEXITCODE -ne 0) {
+                        throw "Release tag '$tag' does not exist or does not resolve to a commit. Create it before running this pipeline."
+                      }
+                      git checkout --detach $tagCommit
+                      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+                      Write-Host "##vso[task.setvariable variable=projectToRelease]$project"
+                      Write-Host "##vso[task.setvariable variable=expectedPackageId]$($properties.PackageId)"
+                      Write-Host "##vso[task.setvariable variable=packageVersion]$version"
+                      Write-Host "##vso[task.setvariable variable=releaseTag]$tag"
+                    name: deriveTag
+                    displayName: Derive release tag from project version and checkout tag
+                    workingDirectory: $(Pipeline.Workspace)\s\iot-operations-sdks
+                    env:
+                      PACKAGE_SHORT_NAME: ${{ package }}
+
+                  - pwsh: |
+                      $ErrorActionPreference = 'Stop'
 
                       $releaseMode = if ([bool]::Parse($env:DRY_RUN)) { 'dry-run' } else { 'publish' }
                       $sdkCommit = git rev-parse HEAD
@@ -195,10 +158,9 @@ extends:
                       Write-Host "Release mode: $releaseMode"
                       Write-Host "Project: $env:PROJECT_TO_RELEASE"
                       Write-Host "Package version: $env:RELEASE_VERSION"
-                      Write-Host "Requested release tag: $env:RELEASE_TAG"
+                      Write-Host "Derived release tag: $env:RELEASE_TAG"
                       Write-Host "Pipeline YAML source: $env:BUILD_SOURCEBRANCH"
                       Write-Host "Pipeline YAML commit: $env:BUILD_SOURCEVERSION"
-                      Write-Host "Resolved release source: $env:SDK_SOURCE_REF"
                       Write-Host "Checked-out source commit: $sdkCommit"
 
                       $tagCommit = git rev-parse --verify --end-of-options "refs/tags/$env:RELEASE_TAG^{commit}"
@@ -218,6 +180,9 @@ extends:
                       $properties = ($propertiesJson -join "`n" | ConvertFrom-Json).Properties
                       if ($properties.IsPackable -ine 'true') {
                         throw "Selected project is not packable: $env:PROJECT_TO_RELEASE"
+                      }
+                      if ($properties.PackageId -cne $env:EXPECTED_PACKAGE_ID) {
+                        throw "Tagged project package ID '$($properties.PackageId)' does not match discovered package ID '$env:EXPECTED_PACKAGE_ID'."
                       }
                       if ($properties.PackageVersion -cne $env:RELEASE_VERSION) {
                         throw "Tag version '$env:RELEASE_VERSION' does not match $($properties.PackageId) project version '$($properties.PackageVersion)'."
@@ -258,10 +223,10 @@ extends:
                     workingDirectory: $(Pipeline.Workspace)\s\iot-operations-sdks
                     env:
                       PROJECT_TO_RELEASE: $(projectToRelease)
+                      EXPECTED_PACKAGE_ID: $(expectedPackageId)
                       RELEASE_VERSION: $(packageVersion)
-                      RELEASE_TAG: ${{ parameters[format('{0}_tag', package)] }}
+                      RELEASE_TAG: $(releaseTag)
                       DRY_RUN: ${{ parameters.dry_run }}
-                      SDK_SOURCE_REF: $(resources.repositories.Sdk_${{ package }}.ref)
 
                   - ${{ if not(parameters.dry_run) }}:
                       - task: EsrpCodeSigning@6

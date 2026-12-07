@@ -46,7 +46,7 @@ To refresh the dependencies, execute the following:
 ### Release to NuGet.org
 
 The [.NET release pipeline](../../.pipelines/release-dotnet-azure-iot-operations-sdks.yml)
-uses the same 1ES official template, Windows pool/image, GitHub service connection,
+uses the same 1ES official template, Windows pool/image,
 and `aio-sdk-esrp` variable group as the Rust release pipeline.
 Configure `ESRP_NUGET_ORGANIZATION` in that group with the ESRP NuGet publisher
 organization. The managed identity must also be authorized for NuGet signing
@@ -56,8 +56,9 @@ with certificate profile `CP-401405` and for NuGet package distribution.
 
 1. For each package to release, create a tag using `dotnet/{package}/{version}`.
    The version must match that project's evaluated `PackageVersion`, including
-   any prerelease suffix. Tags may point to different commits, and packages may
-   have different versions.
+   any prerelease suffix, on the branch or commit selected when queuing the
+   pipeline. Tags may point to different commits, and packages may have different
+   versions. The pipeline derives existing tag names; it does not create tags.
 
    | Package | Project |
    | --- | --- |
@@ -73,23 +74,24 @@ with certificate profile `CP-401405` and for NuGet package distribution.
    are built as needed but are not published as separate packages.
 
 1. Queue the pipeline with **Branch/tag** selecting the pipeline YAML revision
-   (`main` normally). In **Packages to release** (`packages`), select any subset
+   and package version discovery source (`main` normally). In **Packages to release**
+   (`packages`), select any subset
    of the packages above. At least one must be selected; none are selected by
-   default. Fill in the corresponding release-tag field for each selected
-   package (for example, `mqtt_tag` and `services_tag`), replacing its `-`
-   placeholder. Leave fields for unselected packages at `-`; they are ignored.
-   The nonempty placeholder avoids Azure DevOps requiring values for unused
-   string parameters.
+   default. There are no release-tag inputs.
 
-   Each selected package has an isolated build job that checks out its own tag,
-   independently of the pipeline branch and other packages' tags. A selected
-   package's tag must name that package; for example, `mqtt` cannot use a
-   `dotnet/services/...` tag.
+   Each selected package has an isolated build job that evaluates its project's
+   `PackageVersion` using MSBuild on the selected pipeline source commit, derives
+   `dotnet/{package}/{version}`, and checks out that tag before packaging.
+   For example, an MQTT `PackageVersion` of `1.2.1` selects
+   `dotnet/mqtt/1.2.1`. Prerelease suffixes and the templates project's explicit
+   `PackageVersion` are respected. To release an older version, choose a pipeline
+   source revision whose project files declare that version.
 
    **Dry run** (`dry_run`) defaults to `true`: build and package without signing
    or publishing. Both modes reject an empty selection and, for each selected
-   package, verify the checkout matches its requested tag's commit, validate the
-   project version, and inspect the resulting package identity. Run names
+   package, require its derived tag to exist, verify the checkout matches that
+   tag's commit, validate the tagged project's package ID and version against
+   the discovery source, and inspect the resulting package identity. Run names
    identify the selected packages and mode; each package's log records its
    version, source commit, and pipeline YAML revision.
 
