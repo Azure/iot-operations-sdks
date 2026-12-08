@@ -392,7 +392,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
             if (result.ReasonCode == MqttClientPublishReasonCode.NoMatchingSubscribers)
             {
-                Send(_machine.PeerUnreachable(ResponseTopic == null ? StreamingErrors.NoInvoker() : StreamingErrors.NoExecutor()).Reply);
+                _machine.PeerUnreachable(ResponseTopic == null ? StreamingErrors.NoInvoker() : StreamingErrors.NoExecutor());
                 return false;
             }
 
