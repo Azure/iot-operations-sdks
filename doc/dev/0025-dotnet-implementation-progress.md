@@ -33,11 +33,11 @@ Implements [ADR 25](./adr/0025-rpc-streaming.md) in `Azure.Iot.Operations.Protoc
 3. Unary `CommandInvoker` (sets `AutoAcknowledge` at :235) and `CommandExecutor` (:124) return first when `__stream` is present.
 4. Reused, not copied: `ExtendedResponse<T>.ApplicationError*UserDataKey`, `ProtocolVersion`, `GuidExtensions`, `MqttTopicProcessor`, `AttributeRetriever`, `CommandTopicAttribute`, `ServiceGroupIdAttribute`. The unary topic helpers are private, so their ~80 lines are mirrored.
 
-### Spec gaps and questions (proposal in bold)
+### Spec gaps: decided 2026-12-08 (all as proposed in bold, except 3)
 
 1. Tests need to inject `ManualTimeProvider`: **public `TimeProvider TimeProvider { get; init; } = TimeProvider.System` on both endpoints** (new public API). An internal setter would be a test-only member.
 2. Error kinds: **Overflow, Incomplete → `StateInvalid`; NoAvailableStreaming{Executor,Invoker} (Busy included), session lost, publish rejected or thrown → `MqttError`; unknown status → `UnknownError`; application and execution failure → `ExecutionException`; 400/415/505 as vanilla**, so our 400/415 replies carry `__propName`/`__propVal` like vanilla.
-3. Unary features with no ADR counterpart, **not carried**: `ExecutionTimeout`, the dispatcher (so `StartAsync(CancellationToken)`, without `preferredDispatchConcurrency`), HLC `UpdateWithOtherAsync` on receive, `__invId`, cloud events, re-subscribing after a session loss. `ExecutorId` only feeds unary's cache (CommandExecutor.cs:151); in streaming it would be dead: **drop it**.
+3. Unary features with no ADR counterpart, **not carried**: `ExecutionTimeout`, the dispatcher (so `StartAsync(CancellationToken)`, without `preferredDispatchConcurrency`), HLC `UpdateWithOtherAsync` on receive, `__invId`, cloud events, re-subscribing after a session loss. `ExecutorId` only feeds unary's cache (CommandExecutor.cs:151): decided to **keep it for parity**, unused by streaming.
 4. A request-direction message without a usable `timeout_length` (malformed first message) still gets a reply and a tombstone: **use the default exchange timeout (10 s)**. A received `timeout_length` or `liveness_interval` of `0` is an invalid value: **400**.
 5. `DisposeAsync` with live exchanges: **end each locally with `Cancellation`, sending nothing**, as unary cancels pending calls.
 6. `InvokeStreamingCommandAsync`'s token: **covers the call until it returns**; afterwards `IExchangeHandle.CancelAsync`. A shortcut's token cancels its exchange.
