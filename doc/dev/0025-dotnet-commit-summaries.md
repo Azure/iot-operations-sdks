@@ -125,3 +125,8 @@
 - **`aae5b3e79` Batch pull and single enumeration**: `ExecuteStreamingBatchedAsync` validates its arguments at the call rather than at the first enumeration; `IResponseStream.Entries` and the handler's request stream are documented as enumerable once.
 - **`aac110e5f` `MaxConcurrentExchanges` and `Busy`**: an executor limit (unlimited by default) answers a data entry that would begin one exchange too many with the new `Busy` (`503`) status and keeps its tombstone; the invoker reports `NoAvailableStreamingExecutorException`, marked as coming from the peer. A slot is released synchronously when its exchange ends, before the executor's `last` goes out. ADR 25 documents the status, the limit, its reporting, and backing off before retrying.
 - **Validation**: `Protocol.UnitTests` 681 passed (2 pre-existing skips), solution build 0 warnings/errors; live-broker streaming suites 44/44 in 3 consecutive runs against Mosquitto 2.1.4.
+
+## Commit 32 — `037f73066`: One `Canceled` Status Code
+
+- **`037f73066` One `Canceled` status code**: the codec decided whether a status for an unknown correlation may be answered by comparing `__stat` with its own `"499"` string; it now parses `__stat` canonically and compares it with `StreamStatusCode.Canceled`, so each status code is defined once. Only `"499"` parses to 499, so the same messages are accepted or discarded.
+- **Validation**: `Protocol.UnitTests` 681 passed (2 pre-existing skips), solution build 0 warnings/errors.

@@ -32,6 +32,7 @@
 | **15** | Wave 7 | Third simplification pass: one production-stop catch, no metadata copy per received entry, `yield break` batch pull (`76f5847fe`), `ExchangeHandle`-private helpers and no duplicate correlation ID on validation results (`25d6167ed`) | — | Passed | **Done** |
 | **16** | Wave 7 | `__ts` from the application clock: `HybridLogicalClock` strictly increasing within a millisecond on its own branch `maxim/dotnet-hlc-whole-ms` (`c6689c238`), merged here (`6c855bbbd`); streaming stamps data, `alive` and `last` from `ApplicationHlc` under the publish gate (`4ad744925`) | — | Passed | **Done** |
 | **17** | Wave 7 | Best-practice review fixes: cancellation callbacks off the receive loop (`1ea5e5031`), owners routed through `ExchangeHandle` (`064288299`), eager batch-pull validation and single-enumeration docs (`aae5b3e79`), `MaxConcurrentExchanges` with the new `Busy` (`503`) status in ADR 25 (`aac110e5f`) | — | Passed | **Done** |
+| **18** | Wave 7 | `Canceled` defined once: a status for an unknown correlation is compared with `StreamStatusCode.Canceled` after a canonical parse, not with a second `"499"` string (`037f73066`) | — | — | **Done** |
 
 ## Simplification Pass (Wave 7)
 
@@ -50,6 +51,7 @@ A review for unnecessary complexity found the same exchange state tracked in sev
 - **After the third simplification pass**: solution build 0 warnings, 0 errors; `Azure.Iot.Operations.Protocol.UnitTests` **677 passed** (2 pre-existing skips); live-broker streaming suites **44/44 in 3 consecutive runs** against Mosquitto 2.1.4.
 - **After moving `__ts` to the application clock**: on `maxim/dotnet-hlc-whole-ms` alone, `Protocol.UnitTests` **291 passed**, `Services.UnitTests` **213 passed**, `Protocol.MetlTests` **346 passed** and the unary live-broker `Protocol.IntegrationTests` **26 passed** (pre-existing skips only); on this branch, `Protocol.UnitTests` **679 passed** and live-broker streaming suites **44/44 in 3 consecutive runs**.
 - **After the best-practice review fixes**: solution build 0 warnings, 0 errors; `Protocol.UnitTests` **681 passed** (2 pre-existing skips; the new `Busy` test passed 10 runs in a row); live-broker streaming suites **44/44 in 3 consecutive runs** against Mosquitto 2.1.4.
+- **After defining `Canceled` once**: solution build 0 warnings, 0 errors; `Protocol.UnitTests` **681 passed** (2 pre-existing skips).
 - **Solution build (`dotnet build dotnet/Azure.Iot.Operations.sln`)**: **0 warnings, 0 errors** (`TreatWarningsAsErrors=true`, `net8.0` & `net9.0`).
 - **Streaming unit & multi-client broker simulation tests**: **467 passed, 0 failed** (including deterministic regression tests for all 6 TLA+ counterexample traces).
 - **`Azure.Iot.Operations.Protocol.UnitTests`**: **756 passed, 0 failed** (2 pre-existing skipped unary cache tests).
