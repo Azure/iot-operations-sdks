@@ -667,16 +667,6 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             throw new InvalidOperationException("request source failed");
         }
 
-        private static async Task WaitForAsync(Func<bool> condition)
-        {
-            DateTime deadline = DateTime.UtcNow + Wait;
-            while (!condition())
-            {
-                Assert.True(DateTime.UtcNow < deadline, "The condition was not met in time.");
-                await Task.Yield();
-            }
-        }
-
         [CommandTopic(Topic)]
         private sealed class UnaryInvoker(ApplicationContext context, IMqttPubSubClient client) : CommandInvoker<string, string>(context, client, "unary", new Utf8JsonSerializer());
 

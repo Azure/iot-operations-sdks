@@ -121,6 +121,17 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             return await Assert.ThrowsAnyAsync<AkriMqttException>(() => completion.WaitAsync(Wait));
         }
 
+        // For a state no awaitable signals; it spins without sleeping and gives up after Wait.
+        internal static async Task WaitForAsync(Func<bool> condition)
+        {
+            DateTime deadline = DateTime.UtcNow + Wait;
+            while (!condition())
+            {
+                Assert.True(DateTime.UtcNow < deadline, "The condition was not met in time.");
+                await Task.Yield();
+            }
+        }
+
         internal static string? Property(MqttApplicationMessage message, string name)
         {
             return message.UserProperties?.FirstOrDefault(p => p.Name == name)?.Value;
@@ -178,12 +189,25 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         // Publishes a request-direction message as an invoker would; ts is the counter of this tap's clock, null for a fresh one.
         internal Task<MqttClientPublishResult> PublishRequestAsync(Guid correlationId, string stream, string? payload = null, int? status = null, string? responseTopic = "clients/tap/streaming/echo", int? ts = null, Action<MqttApplicationMessage>? edit = null)
         {
-            MqttApplicationMessage message = StreamHeaderCodec.Create(StreamingKit.Topic, correlationId.ToByteArray(), stream, 10);
+            MqttApplicationMessage message = Build(StreamingKit.Topic, correlationId, stream, payload, status, ts);
             if (responseTopic != null)
             {
                 StreamHeaderCodec.AddRequestProperties(message, responseTopic, "tap");
             }
 
+            edit?.Invoke(message);
+            return Client.PublishAsync(message);
+        }
+
+        // Publishes a response-direction message as an executor would, to the response topic of the invoker named "invoker".
+        internal Task<MqttClientPublishResult> PublishResponseAsync(Guid correlationId, string stream, int? status = null, int? ts = null)
+        {
+            return Client.PublishAsync(Build($"clients/invoker/{StreamingKit.Topic}", correlationId, stream, null, status, ts));
+        }
+
+        private MqttApplicationMessage Build(string topic, Guid correlationId, string stream, string? payload, int? status, int? ts)
+        {
+            MqttApplicationMessage message = StreamHeaderCodec.Create(topic, correlationId.ToByteArray(), stream, 10);
             if (status != null)
             {
                 message.AddUserProperty(AkriSystemProperties.Status, status.Value.ToString(System.Globalization.CultureInfo.InvariantCulture));
@@ -199,8 +223,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
                 StreamHeaderCodec.AddPayload(message, StreamingKit.Serializer.ToBytes(payload), []);
             }
 
-            edit?.Invoke(message);
-            return Client.PublishAsync(message);
+            return message;
         }
     }
 

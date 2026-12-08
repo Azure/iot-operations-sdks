@@ -244,14 +244,21 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
         internal static void AddUserProperties(MqttApplicationMessage message, Dictionary<string, string> userData)
         {
+            ThrowIfReserved(userData);
+            foreach (KeyValuePair<string, string> property in userData)
+            {
+                message.AddUserProperty(property.Key, property.Value);
+            }
+        }
+
+        internal static void ThrowIfReserved(Dictionary<string, string> userData)
+        {
             foreach (KeyValuePair<string, string> property in userData)
             {
                 if (IsReserved(property.Key))
                 {
                     throw AkriMqttException.GetArgumentInvalidException(null, property.Key, property.Value, $"User property name '{property.Key}' is reserved: names starting with '__' or '$' belong to the protocol and the broker.");
                 }
-
-                message.AddUserProperty(property.Key, property.Value);
             }
         }
 

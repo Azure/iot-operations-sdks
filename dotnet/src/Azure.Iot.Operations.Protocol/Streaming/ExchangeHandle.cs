@@ -95,6 +95,18 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
         public Dictionary<string, string>? GetCancellationRequestUserProperties() => _machine.PeerCancelProperties;
 
+        public async Task CancelAsync(Dictionary<string, string>? userProperties = null, CancellationToken cancellationToken = default)
+        {
+            if (userProperties != null)
+            {
+                StreamHeaderCodec.ThrowIfReserved(userProperties);
+            }
+
+            Send(_machine.Cancel(userProperties).Reply);
+            await Completion.WaitAsync(cancellationToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+
         // Starts the exchange timeout: the invoker before it sends its first request, the executor on the first message it received.
         internal void Start()
         {

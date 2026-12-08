@@ -40,6 +40,15 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         Task Completion { get; }
 
         /// <summary>
+        /// Cancels the exchange: stops producing, sends a <c>Canceled</c> status, and completes once the exchange has ended, whatever
+        /// the outcome. Calling it again re-issues the cancellation, for example when the peer's answer seems lost. Does nothing once
+        /// the exchange has ended.
+        /// </summary>
+        /// <param name="userProperties">The reason for the cancellation, sent on the <c>Canceled</c> status and its re-issues. Names starting with <c>__</c> or <c>$</c> are reserved.</param>
+        /// <param name="cancellationToken">Stops waiting for the exchange to end; the cancellation itself goes on.</param>
+        Task CancelAsync(Dictionary<string, string>? userProperties = null, CancellationToken cancellationToken = default);
+
+        /// <summary>
         /// Canceled when the exchange ends other than gracefully, so a producer can stop its work.
         /// </summary>
         CancellationToken CancellationToken { get; }
