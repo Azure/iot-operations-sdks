@@ -515,7 +515,7 @@ namespace Azure.Iot.Operations.Protocol.RPC
             additionalTopicTokenMap ??= new();
             foreach (string topicTokenKey in additionalTopicTokenMap.Keys)
             {
-                combinedTopicTokenMap.TryAdd(topicTokenKey, additionalTopicTokenMap[topicTokenKey]);
+                combinedTopicTokenMap[topicTokenKey] = additionalTopicTokenMap[topicTokenKey];
             }
 
             PatternValidity patternValidity = MqttTopicProcessor.ValidateTopicPattern(RequestTopicPattern, combinedTopicTokenMap, requireReplacement: true, out string errMsg, out string? errToken, out string? errReplacement);

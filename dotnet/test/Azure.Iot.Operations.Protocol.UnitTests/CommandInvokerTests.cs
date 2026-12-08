@@ -79,6 +79,21 @@ namespace Azure.Iot.Operations.Protocol.UnitTests
         }
 
         [Fact]
+        public async Task AdditionalTopicTokensTakePrecedenceOverTheDefaults()
+        {
+            MockMqttPubSubClient mock = new("mockClient");
+            InvokerStub stub = new(new ApplicationContext(), mock) { RequestTopicPattern = "command/{executorId}/mockCommand" };
+            stub.TopicTokenMap["executorId"] = "default";
+            using CancellationTokenSource cts = new();
+
+            Task invokeTask = stub.InvokeCommandAsync("req Payload", additionalTopicTokenMap: new Dictionary<string, string> { { "executorId", "call" } }, cancellationToken: cts.Token);
+
+            Assert.Equal("command/call/mockCommand", mock.MessagePublished.Topic);
+            await cts.CancelAsync();
+            await Assert.ThrowsAnyAsync<Exception>(() => invokeTask);
+        }
+
+        [Fact]
         public async Task InvokeWithExecutorIdAndCustomResponse()
         {
             MockMqttPubSubClient mock = new("mockClient");
