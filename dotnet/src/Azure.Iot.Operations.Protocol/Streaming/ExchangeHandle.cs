@@ -7,6 +7,7 @@ using System.Diagnostics;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
+using Azure.Iot.Operations.Protocol.Events;
 using Azure.Iot.Operations.Protocol.Models;
 
 namespace Azure.Iot.Operations.Protocol.Streaming
@@ -43,7 +44,10 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
         // Null when liveness is off.
         private readonly TimeSpan? _livenessInterval;
-        private readonly Func<StreamPacket<TIn>, TEntry> _createEntry;
+        private readonly Func<StreamPacket<TIn>, Func<CancellationToken, Task>?, TEntry> _createEntry;
+
+        // Executor only, when the handler acknowledges request entries itself.
+        private readonly ManualAckTracker? _acks;
         private readonly ExchangeStateMachine _machine;
         private readonly Channel<TEntry> _consumed;
         private readonly SemaphoreSlim _gate = new(1, 1);
@@ -68,9 +72,10 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             TimeSpan exchangeTimeout,
             TimeSpan? livenessInterval,
             LivenessMode livenessMode,
+            bool manualAck,
             string? publishTopic,
             string? responseTopic,
-            Func<StreamPacket<TIn>, TEntry> createEntry)
+            Func<StreamPacket<TIn>, Func<CancellationToken, Task>?, TEntry> createEntry)
         {
             _owner = owner;
             _correlationId = correlationId;
@@ -78,6 +83,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             _exchangeTimeout = exchangeTimeout;
             _livenessInterval = livenessInterval;
             _livenessMode = livenessMode;
+            _acks = manualAck ? new ManualAckTracker() : null;
             _publishTopic = publishTopic;
             ResponseTopic = responseTopic;
             _createEntry = createEntry;
@@ -194,7 +200,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         internal Decision Begin(StreamPacket<TIn> packet, bool atCapacity) => _machine.Begin(packet, atCapacity);
 
         // Runs on the MQTT receive callback, so it never waits and never runs application code.
-        internal void OnMessage(StreamPacket<TIn> packet)
+        internal void OnMessage(StreamPacket<TIn> packet, MqttApplicationMessageReceivedEventArgs args)
         {
             lock (_lock)
             {
@@ -206,15 +212,18 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 _silenceTimer?.Change(StreamHeaderCodec.Limit(_livenessInterval!.Value * 3), Timeout.InfiniteTimeSpan);
             }
 
-            Apply(packet, _machine.OnPacket(packet));
+            Apply(packet, _machine.OnPacket(packet), args);
         }
 
-        internal void Apply(StreamPacket<TIn> packet, Decision decision)
+        internal void Apply(StreamPacket<TIn> packet, Decision decision, MqttApplicationMessageReceivedEventArgs args)
         {
             if (decision.Effect == Effect.Deliver)
             {
                 _responseMetadata.TrySetResult(new ResponseStreamMetadata(packet.Message));
-                if (!_consumed.Writer.TryWrite(_createEntry(packet)))
+
+                // Held before the entry is buffered, so the handler cannot acknowledge it first.
+                Func<CancellationToken, Task>? acknowledge = _acks?.Hold(packet.Index, packet.Timestamp!, args);
+                if (!_consumed.Writer.TryWrite(_createEntry(packet, acknowledge)))
                 {
                     decision = _machine.Overflow(packet.Index);
                 }
@@ -223,6 +232,10 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             {
                 _responseMetadata.TrySetResult(new ResponseStreamMetadata(packet.Message));
                 _consumed.Writer.TryComplete();
+            }
+            else if (packet.Form == StreamForm.Data && packet.Timestamp != null)
+            {
+                _acks?.NotDelivered(packet.Index, packet.Timestamp, args);
             }
 
             Send(decision.Reply);
@@ -491,6 +504,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
 
             _consumed.Writer.TryComplete(_machine.StreamError);
+            _acks?.ReleaseAll();
             lock (_lock)
             {
                 _heartbeatTimer?.Dispose();

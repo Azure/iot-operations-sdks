@@ -182,7 +182,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                     };
                 }
 
-                exchange = new(this, id, RequireCompleteStream, StreamBufferLimit, timeout, liveness, LivenessMode.Automatic, requestTopic, responseTopic, CreateEntry);
+                exchange = new(this, id, RequireCompleteStream, StreamBufferLimit, timeout, liveness, LivenessMode.Automatic, manualAck: false, requestTopic, responseTopic, CreateEntry);
                 _exchanges[id] = exchange;
             }
 
@@ -339,7 +339,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
         }
 
-        private static StreamingExtendedResponse<TResp> CreateEntry(StreamPacket<TResp> packet) => new(packet.Payload!, packet.Metadata);
+        private static StreamingExtendedResponse<TResp> CreateEntry(StreamPacket<TResp> packet, Func<CancellationToken, Task>? acknowledge) => new(packet.Payload!, packet.Metadata);
 
         private TimeSpan WholeSeconds(TimeSpan duration, string name)
         {
@@ -370,7 +370,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 }
             }
 
-            exchange.OnMessage(StreamHeaderCodec.Decode<TResp>(message, fromInvoker: false, _serializer)!);
+            exchange.OnMessage(StreamHeaderCodec.Decode<TResp>(message, fromInvoker: false, _serializer)!, args);
             return Task.CompletedTask;
         }
 

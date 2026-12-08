@@ -109,6 +109,13 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         public LivenessMode DefaultLivenessMode { get; set; } = LivenessMode.Automatic;
 
         /// <summary>
+        /// True (default) to acknowledge each request entry as it enters the buffer. False to hold each entry's MQTT acknowledgement
+        /// until the handler calls <see cref="ReceivedStreamingExtendedRequest{TReq}.AcknowledgeAsync"/>, so an entry the executor
+        /// had not processed when it crashed is redelivered; the SDK acknowledges any entry still held when the exchange ends.
+        /// </summary>
+        public bool AutomaticallyAcknowledgeRequests { get; set; } = true;
+
+        /// <summary>
         /// Strict completeness for the request stream: a lost request, a missing tail before the end, or a takeover ends the
         /// exchange with <c>Incomplete</c>. Always true, and cannot be set to false, for a command marked
         /// <see cref="CompleteDeliveryAttribute"/>.
@@ -267,7 +274,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
         private string FullTopicPattern => TopicNamespace != null ? $"{TopicNamespace}/{RequestTopicPattern}" : RequestTopicPattern;
 
-        private static ReceivedStreamingExtendedRequest<TReq> CreateEntry(StreamPacket<TReq> packet) => new(packet.Payload!, packet.Metadata);
+        private static ReceivedStreamingExtendedRequest<TReq> CreateEntry(StreamPacket<TReq> packet, Func<CancellationToken, Task>? acknowledge) => new(packet.Payload!, packet.Metadata, acknowledge);
 
         private Task OnMessageReceivedAsync(MqttApplicationMessageReceivedEventArgs args)
         {
@@ -300,7 +307,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 }
                 else
                 {
-                    exchange = new(this, packet.CorrelationId, RequireCompleteStream, StreamBufferLimit, Received(packet.Timeout) ?? StreamHeaderCodec.DefaultExchangeTimeout, Received(packet.Liveness), DefaultLivenessMode, packet.ResponseTopic, null, CreateEntry);
+                    exchange = new(this, packet.CorrelationId, RequireCompleteStream, StreamBufferLimit, Received(packet.Timeout) ?? StreamHeaderCodec.DefaultExchangeTimeout, Received(packet.Liveness), DefaultLivenessMode, !AutomaticallyAcknowledgeRequests, packet.ResponseTopic, null, CreateEntry);
                     begun = exchange.Begin(packet, atCapacity: false);
                     if (begun == default)
                     {
@@ -320,11 +327,11 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
             if (begun == default)
             {
-                exchange.OnMessage(packet);
+                exchange.OnMessage(packet, args);
             }
             else
             {
-                exchange.Apply(packet, begun);
+                exchange.Apply(packet, begun, args);
             }
 
             return Task.CompletedTask;

@@ -3,6 +3,8 @@
 
 using System;
 using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace Azure.Iot.Operations.Protocol.Streaming
 {
@@ -83,10 +85,22 @@ namespace Azure.Iot.Operations.Protocol.Streaming
     public class ReceivedStreamingExtendedRequest<TReq> : StreamingExtendedRequest<TReq>
         where TReq : class
     {
-        internal ReceivedStreamingExtendedRequest(TReq payload, StreamMessageMetadata metadata)
+        private readonly Func<CancellationToken, Task>? _acknowledge;
+
+        internal ReceivedStreamingExtendedRequest(TReq payload, StreamMessageMetadata metadata, Func<CancellationToken, Task>? acknowledge)
             : base(payload, metadata)
         {
+            _acknowledge = acknowledge;
         }
+
+        /// <summary>
+        /// Signals that the handler is done with this entry, when <c>AutomaticallyAcknowledgeRequests</c> is false: its MQTT
+        /// acknowledgement waits until then, so the broker redelivers it if the executor crashes first. Acknowledge each entry as
+        /// soon as it is processed, since a held acknowledgement also holds back those of every later message on the client. The SDK
+        /// acknowledges any entry still held when the exchange ends. Does nothing for an entry already acknowledged.
+        /// </summary>
+        /// <param name="cancellationToken">Cancellation token.</param>
+        public Task AcknowledgeAsync(CancellationToken cancellationToken = default) => _acknowledge?.Invoke(cancellationToken) ?? Task.CompletedTask;
     }
 
     // A produced entry as the exchange reads it.
