@@ -77,9 +77,21 @@ About 4,200 lines under `Streaming/` with docs (public types 550, codec 450, err
 | TLA+ repro traces 1, 2, 3, 4, 5a, 5b | | |
 | §2: `IMqttSessionMonitor`, unary `__stream` guards, `__ts` under the gate, shortcuts end early → cancel | | |
 
+## Open items
+
+- `HybridLogicalClock.DecodeFromString` lets `ArgumentOutOfRangeException` escape for an out-of-range timestamp segment (for example `__ts = 1e300:0:node`), so `StreamHeaderCodec.Decode` can throw from the receive callback instead of answering 400. Fix and failing test on their own branch `maxim/dotnet-hlc-decode-range`; decided: rebase onto `main` once it merges, then add a codec test for an out-of-range `__ts`.
+
 ## Commits
+
+Subjects, in order (hashes change on rebase).
 
 | Commit | Summary |
 | --- | --- |
-| `bd969311a` | ADR 25 spec and TLA+ validation copied from `maxim/dotnet-rpc-streaming`. |
-| (step 0) | Design note, traceability skeleton. |
+| ADR 25: RPC streaming spec and TLA+ validation | Spec copied from `maxim/dotnet-rpc-streaming`. |
+| Docs: ADR 25 .NET design note | Step 0: design note and traceability skeleton. |
+| Docs: record ADR 25 .NET design decisions | Answers to the nine open questions. |
+| Add IMqttSessionMonitor and notify each SessionLostAsync handler in isolation | Step 1: shared session-loss event; one failing handler no longer stops the rest. |
+| Add the reserved __stream user property | Step 1: `AkriSystemProperties.Stream`, reserved. |
+| Make unary command endpoints ignore RPC streaming messages | Step 1: unary guards before `AutoAcknowledge`. |
+| Add the RPC streaming header codec, errors and exception types | Step 2: wire format, error table, public exceptions. |
+| Reply about index 0 when __stream is unreadable | Step 2 review fix. |
