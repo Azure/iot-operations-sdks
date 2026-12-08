@@ -4,8 +4,10 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading;
+using System.Threading.Channels;
 using System.Threading.Tasks;
 using Azure.Iot.Operations.Protocol.Events;
 using Azure.Iot.Operations.Protocol.Models;
@@ -145,8 +147,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 throw AkriMqttException.GetArgumentInvalidException(_commandName, nameof(requests), null);
             }
 
-            TimeSpan timeout = WholeSeconds(exchangeTimeout ?? StreamHeaderCodec.DefaultExchangeTimeout, nameof(exchangeTimeout));
-            TimeSpan? liveness = livenessInterval is TimeSpan interval ? WholeSeconds(interval, nameof(livenessInterval)) : null;
+            (TimeSpan timeout, TimeSpan? liveness) = Durations(exchangeTimeout, livenessInterval);
             Guid id = correlationId ?? Guid.NewGuid();
             Dictionary<string, string> tokens = new(TopicTokenMap);
             foreach (KeyValuePair<string, string> token in additionalTopicTokenMap ?? [])
@@ -233,6 +234,71 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
             _ = exchange.ProduceAsync(entries);
             return (exchange, exchange);
+        }
+
+        /// <summary>
+        /// The single-request shortcut: sends one request and returns the response payloads. Strict completeness applies as for
+        /// <see cref="InvokeStreamingCommandAsync"/>. Ending the enumeration early cancels the exchange without waiting for the
+        /// executor's answer. Arguments are checked when it is called; the exchange starts when the enumeration does.
+        /// </summary>
+        /// <param name="request">The request.</param>
+        /// <param name="additionalTopicTokenMap">Topic token replacements for this call, taking precedence over <see cref="TopicTokenMap"/>.</param>
+        /// <param name="exchangeTimeout">The total time the exchange may take, as for <see cref="InvokeStreamingCommandAsync"/>.</param>
+        /// <param name="livenessInterval">Enables liveness, as for <see cref="InvokeStreamingCommandAsync"/>.</param>
+        /// <param name="cancellationToken">Cancels the exchange and ends the enumeration with a cancellation error.</param>
+        /// <returns>The response payloads.</returns>
+        public IAsyncEnumerable<TResp> ExecuteStreamingAsync(
+            TReq request,
+            Dictionary<string, string>? additionalTopicTokenMap = null,
+            TimeSpan? exchangeTimeout = default,
+            TimeSpan? livenessInterval = default,
+            CancellationToken cancellationToken = default)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (request == null)
+            {
+                throw AkriMqttException.GetArgumentInvalidException(_commandName, nameof(request), null);
+            }
+
+            _ = Durations(exchangeTimeout, livenessInterval);
+            return ExecuteAsync((_, _) => request, 1, null, additionalTopicTokenMap, exchangeTimeout, livenessInterval, cancellationToken);
+        }
+
+        /// <summary>
+        /// The batch-pull shortcut: asks for one batch at a time and returns the response payloads, so a slow caller sets the pace
+        /// and never overflows. It sends the first batch's request at once, and each next one only after the caller has taken
+        /// <paramref name="batchSize"/> responses; the executor answers each with up to that many and ends its response stream after
+        /// the final batch, which ends the request stream too. Ending the enumeration early cancels the exchange without waiting
+        /// for the executor's answer. Arguments are checked when it is called; the exchange starts when the enumeration does.
+        /// </summary>
+        /// <param name="batchRequestFactory">Creates the request for a batch from its index, starting at 0, and the batch size.</param>
+        /// <param name="batchSize">The most responses per batch; at least 1 and at most <see cref="StreamBufferLimit"/>.</param>
+        /// <param name="additionalTopicTokenMap">Topic token replacements for this call, taking precedence over <see cref="TopicTokenMap"/>.</param>
+        /// <param name="exchangeTimeout">The total time the exchange may take, as for <see cref="InvokeStreamingCommandAsync"/>.</param>
+        /// <param name="livenessInterval">Enables liveness, as for <see cref="InvokeStreamingCommandAsync"/>.</param>
+        /// <param name="cancellationToken">Cancels the exchange and ends the enumeration with a cancellation error.</param>
+        /// <returns>The response payloads.</returns>
+        public IAsyncEnumerable<TResp> ExecuteStreamingBatchedAsync(
+            Func<int, int, TReq> batchRequestFactory,
+            int batchSize,
+            Dictionary<string, string>? additionalTopicTokenMap = null,
+            TimeSpan? exchangeTimeout = default,
+            TimeSpan? livenessInterval = default,
+            CancellationToken cancellationToken = default)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (batchRequestFactory == null)
+            {
+                throw AkriMqttException.GetArgumentInvalidException(_commandName, nameof(batchRequestFactory), null);
+            }
+
+            if (batchSize < 1 || batchSize > StreamBufferLimit)
+            {
+                throw AkriMqttException.GetArgumentInvalidException(_commandName, nameof(batchSize), batchSize, $"{nameof(batchSize)} must be at least 1 and at most {nameof(StreamBufferLimit)}");
+            }
+
+            _ = Durations(exchangeTimeout, livenessInterval);
+            return ExecuteAsync(batchRequestFactory, batchSize, Channel.CreateUnbounded<int>(), additionalTopicTokenMap, exchangeTimeout, livenessInterval, cancellationToken);
         }
 
         /// <summary>
@@ -341,12 +407,90 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
         private static StreamingExtendedResponse<TResp> CreateEntry(StreamPacket<TResp> packet, Func<CancellationToken, Task>? acknowledge) => new(packet.Payload!, packet.Metadata);
 
+        // The exchange timeout, 10 s by default, and the liveness interval, off by default, each a whole number of seconds.
+        private (TimeSpan Timeout, TimeSpan? Liveness) Durations(TimeSpan? exchangeTimeout, TimeSpan? livenessInterval)
+        {
+            return (
+                WholeSeconds(exchangeTimeout ?? StreamHeaderCodec.DefaultExchangeTimeout, nameof(exchangeTimeout)),
+                livenessInterval is TimeSpan interval ? WholeSeconds(interval, nameof(livenessInterval)) : null);
+        }
+
         private TimeSpan WholeSeconds(TimeSpan duration, string name)
         {
             TimeSpan rounded = TimeSpan.FromSeconds(Math.Ceiling(duration.TotalSeconds));
             return rounded > TimeSpan.Zero && rounded <= StreamHeaderCodec.MaxDuration
                 ? rounded
                 : throw AkriMqttException.GetArgumentInvalidException(_commandName, name, duration, $"{name} must be positive and at most {StreamHeaderCodec.MaxDuration.TotalSeconds} seconds");
+        }
+
+        // Both shortcuts: batches is null for a single request.
+        private async IAsyncEnumerable<TResp> ExecuteAsync(
+            Func<int, int, TReq> batchRequestFactory,
+            int batchSize,
+            Channel<int>? batches,
+            Dictionary<string, string>? additionalTopicTokenMap,
+            TimeSpan? exchangeTimeout,
+            TimeSpan? livenessInterval,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            var (responses, exchange) = await InvokeStreamingCommandAsync(
+                Batches(batchRequestFactory, batchSize, batches?.Reader, CancellationToken.None), additionalTopicTokenMap, exchangeTimeout, livenessInterval, cancellationToken: cancellationToken).ConfigureAwait(false);
+            bool finished = false;
+            try
+            {
+                await using IAsyncEnumerator<StreamingExtendedResponse<TResp>> entries = responses.Entries.GetAsyncEnumerator(cancellationToken);
+                for (int taken = 1; await NextAsync(entries, cancellationToken).ConfigureAwait(false); taken++)
+                {
+                    yield return entries.Current.Payload;
+
+                    // The caller has taken the response, so a full batch asks for the next one.
+                    if (taken % batchSize == 0)
+                    {
+                        batches?.Writer.TryWrite(taken / batchSize);
+                    }
+                }
+
+                finished = true;
+            }
+            finally
+            {
+                if (!finished)
+                {
+                    // CancelAsync without a token never throws, so the task is left alone.
+                    _ = exchange.CancelAsync(cancellationToken: CancellationToken.None);
+                }
+
+                batches?.Writer.TryComplete();
+            }
+        }
+
+        private static async IAsyncEnumerable<StreamingExtendedRequest<TReq>> Batches(
+            Func<int, int, TReq> batchRequestFactory,
+            int batchSize,
+            ChannelReader<int>? batches,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            yield return new(batchRequestFactory(0, batchSize));
+            if (batches != null)
+            {
+                await foreach (int batch in batches.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    yield return new(batchRequestFactory(batch, batchSize));
+                }
+            }
+        }
+
+        // Ends the shortcut's enumeration with a cancellation error, rather than a bare OperationCanceledException, when its caller cancels.
+        private static async Task<bool> NextAsync(IAsyncEnumerator<StreamingExtendedResponse<TResp>> entries, CancellationToken cancellationToken)
+        {
+            try
+            {
+                return await entries.MoveNextAsync().ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw StreamingErrors.Canceled(isRemote: false);
+            }
         }
 
         private Task OnMessageReceivedAsync(MqttApplicationMessageReceivedEventArgs args)

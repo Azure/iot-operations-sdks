@@ -200,9 +200,9 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         }
 
         // Publishes a response-direction message as an executor would, to the response topic of the invoker named "invoker".
-        internal Task<MqttClientPublishResult> PublishResponseAsync(Guid correlationId, string stream, int? status = null, int? ts = null)
+        internal Task<MqttClientPublishResult> PublishResponseAsync(Guid correlationId, string stream, int? status = null, int? ts = null, string? payload = null)
         {
-            return Client.PublishAsync(Build($"clients/invoker/{StreamingKit.Topic}", correlationId, stream, null, status, ts));
+            return Client.PublishAsync(Build($"clients/invoker/{StreamingKit.Topic}", correlationId, stream, payload, status, ts));
         }
 
         private MqttApplicationMessage Build(string topic, Guid correlationId, string stream, string? payload, int? status, int? ts)
