@@ -97,6 +97,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         [InlineData("s:0:10", null, 499, "s:0", "499", false)]
         [InlineData("d:0", "x", null, "s:0", "400", false)]
         [InlineData("x:0:10", "x", null, "s:0", "400", false)]
+        [InlineData("d:0:0", "x", null, "s:0", "400", false)]
         [InlineData("d:0:10", "x", null, null, null, true)]
         [InlineData("d:3:10", "x", null, null, null, true)]
         public async Task ExecutorAnswersUnknownCorrelations(string stream, string? payload, int? status, string? replyStream, string? replyStatus, bool invokesHandler)

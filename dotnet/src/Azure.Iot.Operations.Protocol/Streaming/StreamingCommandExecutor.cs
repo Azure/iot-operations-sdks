@@ -400,8 +400,9 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
         }
 
-        // The executor uses the longest duration it supports in place of a longer received one.
-        private static TimeSpan? Received(uint? seconds) => seconds == null ? null : StreamHeaderCodec.Limit(TimeSpan.FromSeconds(seconds.Value));
+        // A missing or zero duration falls back to the default (Q4): zero is invalid and answered 400, and that reply and its tombstone
+        // need a positive timeout. The executor uses the longest duration it supports in place of a longer received one.
+        private static TimeSpan? Received(uint? seconds) => seconds is null or 0 ? null : StreamHeaderCodec.Limit(TimeSpan.FromSeconds(seconds.Value));
 
         private void ReleaseSlot()
         {
