@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+using System.Runtime.CompilerServices;
 using System.Text;
 using Azure.Iot.Operations.Protocol.Models;
 using Azure.Iot.Operations.Protocol.RPC;
@@ -569,6 +570,25 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.Empty(tap.Messages);
         }
 
+        // Decision Q6: the caller's token covers the call, including the wait for the first request.
+        [Fact]
+        public async Task CallerTokenCancelsTheWaitForTheFirstRequest()
+        {
+            InMemoryMqttBroker broker = new();
+            WireTap tap = await WireTap.CreateAsync(broker, Topic);
+            await using Invoker invoker = new(new(), await broker.ConnectClientAsync("invoker"));
+            using CancellationTokenSource canceled = new();
+            Guid correlationId = Guid.NewGuid();
+
+            Task invocation = invoker.InvokeStreamingCommandAsync(NoFirstRequest(), correlationId: correlationId, cancellationToken: canceled.Token);
+            await canceled.CancelAsync();
+
+            AkriMqttException error = await Assert.ThrowsAsync<AkriMqttException>(() => invocation.WaitAsync(Wait));
+            Assert.Equal((AkriMqttErrorKind.Cancellation, false), (error.Kind, error.IsRemote));
+            Assert.Empty(tap.Messages);
+            await invoker.InvokeStreamingCommandAsync(Requests("a"), correlationId: correlationId).WaitAsync(Wait);
+        }
+
         // The receive callback never runs application code: a cancellation callback that blocks does not hold up other exchanges.
         [Fact]
         public async Task SlowCancellationCallbackDoesNotBlockTheReceiveLoop()
@@ -658,6 +678,13 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         {
             await gate;
             yield return new("r0");
+        }
+
+        // Waits for its first request until the exchange token is canceled.
+        private static async IAsyncEnumerable<StreamingExtendedRequest<string>> NoFirstRequest([EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            yield return new("never");
         }
 
         private static async IAsyncEnumerable<StreamingExtendedRequest<string>> FailAfterFirst()

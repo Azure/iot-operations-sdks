@@ -191,9 +191,14 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             try
             {
                 entries = requests.GetAsyncEnumerator(exchange.CancellationToken);
-                if (!await entries.MoveNextAsync().ConfigureAwait(false))
+
+                // The exchange timeout starts only with the first request, so until then only the caller's token can end the wait.
+                using (cancellationToken.Register(() => exchange.Abort()))
                 {
-                    throw AkriMqttException.GetArgumentInvalidException(_commandName, nameof(requests), null, "The request stream must contain at least one entry.");
+                    if (!await entries.MoveNextAsync().ConfigureAwait(false))
+                    {
+                        throw AkriMqttException.GetArgumentInvalidException(_commandName, nameof(requests), null, "The request stream must contain at least one entry.");
+                    }
                 }
 
                 exchange.Start();
