@@ -140,7 +140,11 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             Guid? correlationId = default,
             CancellationToken cancellationToken = default)
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            if (cancellationToken.IsCancellationRequested)
+            {
+                throw StreamingErrors.Canceled(isRemote: false);
+            }
+
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (requests == null)
             {
@@ -441,9 +445,9 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
         private TimeSpan WholeSeconds(TimeSpan duration, string name)
         {
-            TimeSpan rounded = TimeSpan.FromSeconds(Math.Ceiling(duration.TotalSeconds));
-            return rounded > TimeSpan.Zero && rounded <= StreamHeaderCodec.MaxDuration
-                ? rounded
+            // Checked before rounding, which overflows for TimeSpan.MaxValue; the limit is whole seconds, so the result is the same.
+            return duration > TimeSpan.Zero && duration <= StreamHeaderCodec.MaxDuration
+                ? TimeSpan.FromSeconds(Math.Ceiling(duration.TotalSeconds))
                 : throw AkriMqttException.GetArgumentInvalidException(_commandName, name, duration, $"{name} must be positive and at most {StreamHeaderCodec.MaxDuration.TotalSeconds} seconds");
         }
 

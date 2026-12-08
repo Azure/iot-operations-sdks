@@ -501,7 +501,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             await executor.StartAsync();
             await using Invoker invoker = new(new(), await broker.ConnectClientAsync("invoker"));
 
-            foreach (TimeSpan invalid in new[] { TimeSpan.Zero, TimeSpan.FromSeconds(-1), TimeSpan.FromSeconds(4_294_968) })
+            foreach (TimeSpan invalid in new[] { TimeSpan.Zero, TimeSpan.FromSeconds(-1), TimeSpan.FromSeconds(4_294_968), TimeSpan.MaxValue, TimeSpan.MinValue })
             {
                 AkriMqttException error = await Assert.ThrowsAsync<AkriMqttException>(() => invoker.InvokeStreamingCommandAsync(Requests("a"), exchangeTimeout: invalid));
                 Assert.Equal(AkriMqttErrorKind.ConfigurationInvalid, error.Kind);
@@ -630,8 +630,9 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         }
 
         // Decision Q6: the caller's token covers the call, both while it subscribes and while it waits for the first request; the
-        // call then fails with Cancellation (decision 2).
+        // call then fails with Cancellation (decision 2), as it does for a token canceled before the call.
         [Theory]
+        [InlineData("before")]
         [InlineData("subscribe")]
         [InlineData("first request")]
         public async Task CallerTokenCancelsTheCall(string stage)
@@ -642,8 +643,12 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             await using Invoker invoker = new(new(), client);
             using CancellationTokenSource canceled = new();
             Guid correlationId = Guid.NewGuid();
+            if (stage == "before")
+            {
+                await canceled.CancelAsync();
+            }
 
-            Task invocation = invoker.InvokeStreamingCommandAsync(stage == "subscribe" ? Requests("a") : NoFirstRequest(), correlationId: correlationId, cancellationToken: canceled.Token);
+            Task invocation = invoker.InvokeStreamingCommandAsync(stage == "first request" ? NoFirstRequest() : Requests("a"), correlationId: correlationId, cancellationToken: canceled.Token);
             await canceled.CancelAsync();
 
             AkriMqttException error = await Assert.ThrowsAsync<AkriMqttException>(() => invocation.WaitAsync(Wait));
