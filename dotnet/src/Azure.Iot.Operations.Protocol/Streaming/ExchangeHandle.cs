@@ -431,6 +431,12 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             switch (kind)
             {
                 case Outgoing.Data:
+                    // c:N counts the entries in 32 bits, so a stream that would need more ends with Failed.
+                    if (_sent == uint.MaxValue)
+                    {
+                        throw new InvalidOperationException($"A stream holds at most {uint.MaxValue} entries.");
+                    }
+
                     TimeSpan expiry = entry!.MessageExpiry ?? remaining;
                     if (expiry <= TimeSpan.Zero)
                     {
