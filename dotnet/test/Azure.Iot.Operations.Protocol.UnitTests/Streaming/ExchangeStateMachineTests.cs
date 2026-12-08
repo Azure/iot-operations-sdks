@@ -120,18 +120,37 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         public void CompletionFollowsTheTerminatedCallback()
         {
             bool completedBeforeCallback = true;
+            AkriMqttException? reported = null;
             ExchangeStateMachine machine = null!;
-            machine = new(isExecutor: false, strict: false, () => completedBeforeCallback = machine.Completion.IsCompleted);
+            machine = new(isExecutor: false, strict: false, error =>
+            {
+                reported = error;
+                completedBeforeCallback = machine.Completion.IsCompleted;
+            });
 
             machine.ExchangeTimedOut(TimeSpan.FromSeconds(3));
 
             Assert.False(completedBeforeCallback);
             AkriMqttException error = Assert.IsType<AkriMqttException>(machine.Completion.Exception!.InnerException);
+            Assert.Same(error, reported);
             Assert.Equal(AkriMqttErrorKind.Timeout, error.Kind);
             Assert.Equal("ExchangeTimeout", error.TimeoutName);
             Assert.Equal(TimeSpan.FromSeconds(3), error.TimeoutValue);
             Assert.Same(error, machine.StreamError);
             Assert.True(machine.HasTimedOut);
+        }
+
+        [Fact]
+        public void GracefulCompletionReportsNoError()
+        {
+            Harness harness = new(false, false);
+
+            harness.Step("closed");
+            harness.Step("last0@E1");
+
+            Assert.Equal(1, harness.Terminations);
+            Assert.Null(harness.Reported);
+            Assert.True(harness.Machine.Completion.IsCompletedSuccessfully);
         }
 
         [Theory]
@@ -172,7 +191,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         [Fact]
         public void OwnCancellationReasonTravelsOnEveryReissue()
         {
-            ExchangeStateMachine machine = new(isExecutor: false, strict: false, () => { });
+            ExchangeStateMachine machine = new(isExecutor: false, strict: false, _ => { });
             Dictionary<string, string> reason = new() { ["reason"] = "done" };
 
             StatusReply first = machine.Cancel(reason).Reply!;
@@ -237,12 +256,18 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             internal Harness(bool isExecutor, bool strict)
             {
                 _isExecutor = isExecutor;
-                Machine = new ExchangeStateMachine(isExecutor, strict, () => Terminations++);
+                Machine = new ExchangeStateMachine(isExecutor, strict, error =>
+                {
+                    Terminations++;
+                    Reported = error;
+                });
             }
 
             internal ExchangeStateMachine Machine { get; }
 
             internal int Terminations { get; private set; }
+
+            internal AkriMqttException? Reported { get; private set; }
 
             internal string State => Machine.Completion.Status switch
             {

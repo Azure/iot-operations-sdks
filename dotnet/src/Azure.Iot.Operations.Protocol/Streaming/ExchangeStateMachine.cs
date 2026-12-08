@@ -41,7 +41,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         private readonly object _lock = new();
         private readonly bool _isExecutor;
         private readonly bool _strict;
-        private readonly Action _terminated;
+        private readonly Action<AkriMqttException?> _terminated;
         private readonly HlcDeduplicator _deduplicator;
         private readonly TaskCompletionSource _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private ExchangeState _state;
@@ -54,7 +54,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         private Dictionary<string, string>? _peerCancelProperties;
         private AkriMqttException? _error;
 
-        internal ExchangeStateMachine(bool isExecutor, bool strict, Action terminated)
+        internal ExchangeStateMachine(bool isExecutor, bool strict, Action<AkriMqttException?> terminated)
         {
             _isExecutor = isExecutor;
             _strict = strict;
@@ -320,7 +320,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
             if (ended)
             {
-                _terminated();
+                _terminated(_error);
 
                 // Terminal states never change, so they are read without the lock.
                 if (_state == ExchangeState.Completed)

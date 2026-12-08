@@ -46,6 +46,8 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
         // The reply to a message that breaks the wire contract; null when the message is valid.
         internal StatusReply? Violation { get; init; }
+
+        internal StreamMessageMetadata Metadata => new() { Index = Index, Timestamp = Timestamp, UserData = StreamHeaderCodec.UserData(Message) };
     }
 
     internal static class StreamHeaderCodec
@@ -61,6 +63,12 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         internal const int VersionNotSupported = 505;
 
         internal const string Partition = "$partition";
+
+        internal static readonly TimeSpan DefaultExchangeTimeout = TimeSpan.FromSeconds(10);
+
+        // The longest a TimeProvider timer can wait (uint.MaxValue - 1 ms, in whole seconds). Exchange timeouts, liveness intervals
+        // and the timers derived from them are limited to it.
+        internal static readonly TimeSpan MaxDuration = TimeSpan.FromSeconds(4_294_967);
 
         private const int MajorProtocolVersion = 1;
         private const string ProtocolVersionValue = "1.0";
