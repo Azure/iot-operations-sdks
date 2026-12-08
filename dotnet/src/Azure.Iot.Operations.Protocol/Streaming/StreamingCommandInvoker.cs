@@ -152,7 +152,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             Dictionary<string, string> tokens = new(TopicTokenMap);
             foreach (KeyValuePair<string, string> token in additionalTopicTokenMap ?? [])
             {
-                tokens.TryAdd(token.Key, token.Value);
+                tokens[token.Key] = token.Value;
             }
 
             ThrowIfInvalid(RequestTopicPattern, nameof(RequestTopicPattern), tokens);

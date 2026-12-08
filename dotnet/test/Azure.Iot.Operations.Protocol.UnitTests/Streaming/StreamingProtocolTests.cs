@@ -442,6 +442,22 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.Equal((AkriMqttErrorKind.Timeout, "ExchangeTimeout"), (error.Kind, error.TimeoutName));
         }
 
+        // A call's topic tokens take precedence over the invoker's defaults.
+        [Fact]
+        public async Task CallTopicTokensOverrideTheDefaults()
+        {
+            InMemoryMqttBroker broker = new();
+            WireTap tap = await WireTap.CreateAsync(broker, "tokens/#");
+            await using TokenInvoker invoker = new(new(), await broker.ConnectClientAsync("invoker"));
+            invoker.TopicTokenMap["ex:site"] = "default";
+
+            await invoker.InvokeStreamingCommandAsync(Requests("a"), additionalTopicTokenMap: new() { ["ex:site"] = "call" });
+            await broker.WaitForIdleAsync();
+
+            Assert.All(tap.Messages, m => Assert.Equal("tokens/call", m.Topic));
+            Assert.NotEmpty(tap.Messages);
+        }
+
         // Decision 3: the invoker rejects a timeout above 4,294,967 s, and the executor uses that limit in place of a longer one.
         [Fact]
         public async Task TimeoutsAreLimitedToWhatTimersSupport()
@@ -716,6 +732,9 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
 
         [CommandTopic(Topic)]
         private sealed class UnaryInvoker(ApplicationContext context, IMqttPubSubClient client) : CommandInvoker<string, string>(context, client, "unary", new Utf8JsonSerializer());
+
+        [CommandTopic("tokens/{ex:site}")]
+        private sealed class TokenInvoker(ApplicationContext context, IMqttPubSubClient client) : StreamingCommandInvoker<string, string>(context, client, "tokens", Serializer);
 
         // Never acknowledges a publish, and completes it inline when its token is canceled.
         private sealed class UnackedClient(IMqttPubSubClient inner) : IMqttPubSubClient
