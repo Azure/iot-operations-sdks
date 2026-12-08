@@ -302,7 +302,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
 
             ExchangeHandle<TReq, TResp, ReceivedStreamingExtendedRequest<TReq>>? exchange;
-            Decision begun;
+            bool atCapacity;
             lock (_lock)
             {
                 if (_disposed)
@@ -310,45 +310,51 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                     return Task.CompletedTask;
                 }
 
-                if (_exchanges.TryGetValue(packet.CorrelationId, out exchange))
-                {
-                    begun = default;
-                }
-                else
-                {
-                    exchange = new(this, packet.CorrelationId, RequireCompleteStream, StreamBufferLimit, Received(packet.Timeout) ?? StreamHeaderCodec.DefaultExchangeTimeout, Received(packet.Liveness), DefaultLivenessMode, !AutomaticallyAcknowledgeRequests, packet.ResponseTopic, null, CreateEntry);
-                    begun = exchange.Begin(packet, atCapacity: _running >= MaxConcurrentExchanges);
-                    if (begun == default)
-                    {
-                        return Task.CompletedTask;
-                    }
-
-                    if (begun.Effect == Effect.Deliver)
-                    {
-                        _running++;
-                        exchange.HoldSlot(ReleaseSlot);
-                    }
-
-                    _exchanges[packet.CorrelationId] = exchange;
-                    exchange.Start();
-                    if (begun.Effect == Effect.Deliver)
-                    {
-                        RequestStreamMetadata metadata = new(message, packet.CorrelationId, FullTopicPattern);
-                        ExchangeHandle<TReq, TResp, ReceivedStreamingExtendedRequest<TReq>> started = exchange;
-                        started.Run(() => OnStreamingCommandReceived(started.Entries, metadata, started));
-                    }
-                }
+                atCapacity = _running >= MaxConcurrentExchanges;
+                _exchanges.TryGetValue(packet.CorrelationId, out exchange);
             }
 
-            if (begun == default)
+            if (exchange != null)
             {
                 exchange.OnMessage(packet, args);
-            }
-            else
-            {
-                exchange.Apply(packet, begun, args);
+                return Task.CompletedTask;
             }
 
+            // Begin decides on a handle no one else can reach yet, so it, and the end of the exchange it may cause, run outside the
+            // lock. The receive callback takes one message at a time: no other one registers this correlation meanwhile, and the
+            // running count can only fall.
+            exchange = new(this, packet.CorrelationId, RequireCompleteStream, StreamBufferLimit, Received(packet.Timeout) ?? StreamHeaderCodec.DefaultExchangeTimeout, Received(packet.Liveness), DefaultLivenessMode, !AutomaticallyAcknowledgeRequests, packet.ResponseTopic, null, CreateEntry);
+            Decision begun = exchange.Begin(packet, atCapacity);
+            if (begun == default)
+            {
+                return Task.CompletedTask;
+            }
+
+            lock (_lock)
+            {
+                if (_disposed)
+                {
+                    return Task.CompletedTask;
+                }
+
+                if (begun.Effect == Effect.Deliver)
+                {
+                    _running++;
+                    exchange.HoldSlot(ReleaseSlot);
+                }
+
+                _exchanges[packet.CorrelationId] = exchange;
+            }
+
+            exchange.Start();
+            if (begun.Effect == Effect.Deliver)
+            {
+                RequestStreamMetadata metadata = new(message, packet.CorrelationId, FullTopicPattern);
+                ExchangeHandle<TReq, TResp, ReceivedStreamingExtendedRequest<TReq>> started = exchange;
+                started.Run(() => OnStreamingCommandReceived(started.Entries, metadata, started));
+            }
+
+            exchange.Apply(packet, begun, args);
             return Task.CompletedTask;
         }
 

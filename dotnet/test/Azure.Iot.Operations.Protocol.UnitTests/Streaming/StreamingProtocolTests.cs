@@ -515,6 +515,25 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.True(executorSide.HasTimedOut);
         }
 
+        // The endpoint lock is never held while an exchange ends: an application TimeProvider that disposes the executor from another
+        // thread while a tombstone's timer is created is not blocked.
+        [Fact]
+        public async Task ExecutorHoldsNoLockWhileAnExchangeEnds()
+        {
+            InMemoryMqttBroker broker = new();
+            WireTap fakeInvoker = await WireTap.CreateAsync(broker, TapResponses);
+            HookedClock clock = new();
+            Executor executor = new(new(), await broker.ConnectClientAsync("executor")) { TimeProvider = clock, OnStreamingCommandReceived = (requests, _, _) => Echo(requests) };
+            await executor.StartAsync();
+            clock.OnFirstTimer = () => Task.Run(() => executor.DisposeAsync().AsTask()).Wait(Wait);
+
+            await fakeInvoker.PublishRequestAsync(Guid.NewGuid(), "c:0:last:10", ts: 1);
+
+            await WaitForAsync(() => clock.HookCompleted != null);
+            Assert.True(clock.HookCompleted);
+            await executor.DisposeAsync();
+        }
+
         // Decision 8: unary and streaming endpoints share one client and overlapping topics without taking each other's messages.
         [Fact]
         public async Task UnaryAndStreamingEndpointsShareAClientAndTopic()
@@ -821,6 +840,29 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             public TimeSpan Step { get; set; }
 
             public override DateTimeOffset GetUtcNow() => base.GetUtcNow() + Step;
+        }
+
+        // The system clock, running a hook the first time a timer is created and recording what it returned.
+        private sealed class HookedClock : TimeProvider
+        {
+            private Func<bool>? _onFirstTimer;
+
+            public Func<bool>? OnFirstTimer
+            {
+                set => Volatile.Write(ref _onFirstTimer, value);
+            }
+
+            public bool? HookCompleted { get; private set; }
+
+            public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+            {
+                if (Interlocked.Exchange(ref _onFirstTimer, null) is { } hook)
+                {
+                    HookCompleted = hook();
+                }
+
+                return base.CreateTimer(callback, state, dueTime, period);
+            }
         }
 
         // Never acknowledges a publish, and completes it inline when its token is canceled.
