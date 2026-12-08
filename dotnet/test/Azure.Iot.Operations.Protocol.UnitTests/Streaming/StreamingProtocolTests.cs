@@ -462,6 +462,25 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.NotEmpty(tap.Messages);
         }
 
+        // The exchange timeout runs on the monotonic clock: a step of the wall clock neither stops sending nor shortens the exchange.
+        [Fact]
+        public async Task WallClockStepDoesNotShortenTheExchange()
+        {
+            InMemoryMqttBroker broker = new();
+            await using Executor executor = new(new(), await broker.ConnectClientAsync("executor")) { OnStreamingCommandReceived = (requests, _, _) => Echo(requests) };
+            await executor.StartAsync();
+            SteppedClock clock = new();
+            await using Invoker invoker = new(new(), await broker.ConnectClientAsync("invoker")) { TimeProvider = clock };
+            TaskCompletionSource stepped = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(GatedRequests("a", (stepped.Task, "b")), exchangeTimeout: TimeSpan.FromSeconds(5));
+            clock.Step = TimeSpan.FromSeconds(11);
+            stepped.TrySetResult();
+
+            Assert.Equal(["echo a", "echo b"], (await ReadAllAsync(responses.Entries).WaitAsync(Wait)).Select(r => r.Payload));
+            await exchange.Completion.WaitAsync(Wait);
+        }
+
         // Decision 3: the invoker rejects a timeout above 4,294,967 s, and the executor uses that limit in place of a longer one.
         [Fact]
         public async Task TimeoutsAreLimitedToWhatTimersSupport()
@@ -762,6 +781,14 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
 
         [CommandTopic("tokens/{ex:site}")]
         private sealed class TokenExecutor(ApplicationContext context, IMqttPubSubClient client) : StreamingCommandExecutor<string, string>(context, client, "tokens", Serializer);
+
+        // The system clock, with a wall clock that can be stepped; its timers and timestamps keep real time.
+        private sealed class SteppedClock : TimeProvider
+        {
+            public TimeSpan Step { get; set; }
+
+            public override DateTimeOffset GetUtcNow() => base.GetUtcNow() + Step;
+        }
 
         // Never acknowledges a publish, and completes it inline when its token is canceled.
         private sealed class UnackedClient(IMqttPubSubClient inner) : IMqttPubSubClient

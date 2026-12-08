@@ -57,7 +57,8 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         private readonly CancellationTokenSource _canceled = new();
         private readonly TaskCompletionSource<ResponseStreamMetadata> _responseMetadata = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private CancellationTokenSource? _expired;
-        private DateTimeOffset _deadline;
+        // When Start ran, on the TimeProvider's monotonic clock, which its timers also follow.
+        private long _started;
         private string? _publishTopic;
         private uint _sent;
         private LivenessMode _livenessMode;
@@ -182,7 +183,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         // request, the executor on the first message it received.
         internal void Start()
         {
-            _deadline = _owner.TimeProvider.GetUtcNow() + _exchangeTimeout;
+            _started = _owner.TimeProvider.GetTimestamp();
             _expired = new CancellationTokenSource(_exchangeTimeout, _owner.TimeProvider);
             _expired.Token.Register(() => _machine.ExchangeTimedOut(_exchangeTimeout));
             if (_livenessInterval is TimeSpan interval)
@@ -413,7 +414,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         // Builds the next message under the gate, or returns null when the exchange may no longer send it.
         private MqttApplicationMessage? Build(Outgoing kind, IStreamEntry<TOut>? entry, StatusReply? reply, string? timestamp)
         {
-            TimeSpan remaining = _deadline - _owner.TimeProvider.GetUtcNow();
+            TimeSpan remaining = _exchangeTimeout - _owner.TimeProvider.GetElapsedTime(_started);
             if (kind == Outgoing.Heartbeat || remaining <= TimeSpan.Zero || (kind is Outgoing.Data or Outgoing.Last or Outgoing.Alive && !_machine.CanProduce))
             {
                 return null;
