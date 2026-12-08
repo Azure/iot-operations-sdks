@@ -201,5 +201,19 @@ namespace Azure.Iot.Operations.Protocol.UnitTests
             // non-int counter
             Assert.Throws<AkriMqttException>(() => HybridLogicalClock.DecodeFromString("", $"253402300799998.97:{"someNonInteger"}:{expectedNodeId}"));
         }
+
+        [Theory]
+        [InlineData("1e300")]
+        [InlineData("-1e300")]
+        [InlineData("999999999999999999")]
+        [InlineData("Infinity")]
+        [InlineData("253402300800000")]
+        public void DecodeFromStringThrowsInvalidHeaderIfTimestampIsOutOfRange(string milliseconds)
+        {
+            AkriMqttException error = Assert.Throws<AkriMqttException>(() => HybridLogicalClock.DecodeFromString("__ts", $"{milliseconds}:00000:node"));
+
+            Assert.Equal(AkriMqttErrorKind.HeaderInvalid, error.Kind);
+            Assert.Equal("__ts", error.HeaderName);
+        }
     }
 }
