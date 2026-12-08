@@ -26,6 +26,9 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         private readonly Dictionary<Guid, ExchangeHandle<TReq, TResp, ReceivedStreamingExtendedRequest<TReq>>> _exchanges = [];
         private readonly bool _requireCompleteStream;
         private int _streamBufferLimit = 1000;
+
+        // Exchanges whose handler runs; guarded by _lock.
+        private int _running;
         private string? _requestTopicFilter;
         private string? _subscription;
         private bool _attached;
@@ -114,6 +117,12 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         /// had not processed when it crashed is redelivered; the SDK acknowledges any entry still held when the exchange ends.
         /// </summary>
         public bool AutomaticallyAcknowledgeRequests { get; set; } = true;
+
+        /// <summary>
+        /// The most exchanges this executor runs at once; a message that would begin another is answered with <c>Busy</c> (503), which
+        /// the invoker reports as a remote <see cref="NoAvailableStreamingExecutorException"/>. Null (default) for no limit.
+        /// </summary>
+        public int? MaxConcurrentExchanges { get; set; }
 
         /// <summary>
         /// Strict completeness for the request stream: a lost request, a missing tail before the end, or a takeover ends the
@@ -308,10 +317,16 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 else
                 {
                     exchange = new(this, packet.CorrelationId, RequireCompleteStream, StreamBufferLimit, Received(packet.Timeout) ?? StreamHeaderCodec.DefaultExchangeTimeout, Received(packet.Liveness), DefaultLivenessMode, !AutomaticallyAcknowledgeRequests, packet.ResponseTopic, null, CreateEntry);
-                    begun = exchange.Begin(packet, atCapacity: false);
+                    begun = exchange.Begin(packet, atCapacity: _running >= MaxConcurrentExchanges);
                     if (begun == default)
                     {
                         return Task.CompletedTask;
+                    }
+
+                    if (begun.Effect == Effect.Deliver)
+                    {
+                        _running++;
+                        exchange.HoldSlot(ReleaseSlot);
                     }
 
                     _exchanges[packet.CorrelationId] = exchange;
@@ -387,5 +402,13 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
         // The executor uses the longest duration it supports in place of a longer received one.
         private static TimeSpan? Received(uint? seconds) => seconds == null ? null : StreamHeaderCodec.Limit(TimeSpan.FromSeconds(seconds.Value));
+
+        private void ReleaseSlot()
+        {
+            lock (_lock)
+            {
+                _running--;
+            }
+        }
     }
 }

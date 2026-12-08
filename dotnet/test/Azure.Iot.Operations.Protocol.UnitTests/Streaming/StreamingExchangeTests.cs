@@ -138,6 +138,44 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             }
         }
 
+        // Executor behavior: beyond its limit an executor answers Busy and keeps a tombstone, so the exchange's later messages are
+        // ignored; the slot is free again as soon as the running exchange has ended.
+        [Fact]
+        public async Task BusyExecutorAnswersWithBusyAndFreesTheSlotWhenAnExchangeEnds()
+        {
+            InMemoryMqttBroker broker = new();
+            WireTap tap = await WireTap.CreateAsync(broker, $"clients/tap/{Topic}");
+            int invocations = 0;
+            await using Executor executor = new(new(), await broker.ConnectClientAsync("executor"))
+            {
+                MaxConcurrentExchanges = 1,
+                OnStreamingCommandReceived = (requests, _, _) =>
+                {
+                    Interlocked.Increment(ref invocations);
+                    return Echo(requests);
+                },
+            };
+            await executor.StartAsync();
+            await using Invoker invoker = new(new(), await broker.ConnectClientAsync("invoker"));
+            var (running, first) = await invoker.InvokeStreamingCommandAsync(OpenRequests("r0"));
+            await using IAsyncEnumerator<StreamingExtendedResponse<string>> runningEntries = running.Entries.GetAsyncEnumerator();
+            Assert.True(await runningEntries.MoveNextAsync().AsTask().WaitAsync(Wait));
+            Guid busyId = Guid.NewGuid();
+
+            var (_, busy) = await invoker.InvokeStreamingCommandAsync(OpenRequests("r0"), correlationId: busyId);
+
+            NoAvailableStreamingExecutorException error = Assert.IsType<NoAvailableStreamingExecutorException>(await FaultOf(busy.Completion));
+            Assert.Equal((AkriMqttErrorKind.MqttError, true), (error.Kind, error.IsRemote));
+            await first.CancelAsync().WaitAsync(Wait);
+            await tap.PublishRequestAsync(busyId, "d:1:10", "late", ts: 1);
+            var (responses, again) = await invoker.InvokeStreamingCommandAsync(Requests("again"));
+            Assert.Equal(["echo again"], (await ReadAllAsync(responses.Entries).WaitAsync(Wait)).Select(r => r.Payload));
+            await again.Completion.WaitAsync(Wait);
+            await broker.WaitForIdleAsync();
+            Assert.Equal(2, invocations);
+            Assert.Empty(tap.Messages);
+        }
+
         [Fact]
         public async Task EmptyRequestStreamFailsTheInvocationLocally()
         {

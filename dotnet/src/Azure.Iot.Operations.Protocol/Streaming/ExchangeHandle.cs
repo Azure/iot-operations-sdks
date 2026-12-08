@@ -48,6 +48,9 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
         // Executor only, when the handler acknowledges request entries itself.
         private readonly ManualAckTracker? _acks;
+
+        // Executor only: frees the concurrency slot a running handler holds, synchronously, when the exchange ends.
+        private Action? _releaseSlot;
         private readonly ExchangeStateMachine _machine;
         private readonly Channel<TEntry> _consumed;
         private readonly SemaphoreSlim _gate = new(1, 1);
@@ -198,6 +201,9 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
         // Executor: decides on the message that may begin the exchange. The endpoint applies the decision once it has registered it.
         internal Decision Begin(StreamPacket<TIn> packet, bool atCapacity) => _machine.Begin(packet, atCapacity);
+
+        // Executor: set before Start, so nothing can end the exchange before it holds the slot.
+        internal void HoldSlot(Action release) => _releaseSlot = release;
 
         // Runs on the MQTT receive callback, so it never waits and never runs application code.
         internal void OnMessage(StreamPacket<TIn> packet, MqttApplicationMessageReceivedEventArgs args)
@@ -505,6 +511,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
             _consumed.Writer.TryComplete(_machine.StreamError);
             _acks?.ReleaseAll();
+            _releaseSlot?.Invoke();
             lock (_lock)
             {
                 _heartbeatTimer?.Dispose();
