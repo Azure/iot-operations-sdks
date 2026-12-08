@@ -3,6 +3,7 @@
 
 using System.Runtime.CompilerServices;
 using System.Text;
+using Azure.Iot.Operations.Protocol.Events;
 using Azure.Iot.Operations.Protocol.Models;
 using Azure.Iot.Operations.Protocol.RPC;
 using Azure.Iot.Operations.Protocol.Streaming;
@@ -422,6 +423,24 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.Equal(["s:1", "s:1"], tap.Streams(TapResponses));
         }
 
+        // Exchange timeout before the first PUBACK: the call reports the timeout. The client cancels the pending publish inline before
+        // the exchange's own timer callback runs, as MqttSessionClient does while it reconnects.
+        [Fact]
+        public async Task TimeoutBeforeTheFirstPubackFailsTheCallWithTheTimeout()
+        {
+            InMemoryMqttBroker broker = new();
+            ManualTimeProvider time = new();
+            UnackedClient client = new(await broker.ConnectClientAsync("invoker"));
+            await using Invoker invoker = new(new(), client) { TimeProvider = time };
+
+            Task call = invoker.InvokeStreamingCommandAsync(Requests("a"), exchangeTimeout: TimeSpan.FromSeconds(10));
+            await client.Published.Task.WaitAsync(Wait);
+            time.Advance(TimeSpan.FromSeconds(10));
+
+            AkriMqttException error = await Assert.ThrowsAsync<AkriMqttException>(() => call.WaitAsync(Wait));
+            Assert.Equal((AkriMqttErrorKind.Timeout, "ExchangeTimeout"), (error.Kind, error.TimeoutName));
+        }
+
         // Decision 3: the invoker rejects a timeout above 4,294,967 s, and the executor uses that limit in place of a longer one.
         [Fact]
         public async Task TimeoutsAreLimitedToWhatTimersSupport()
@@ -696,6 +715,42 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
 
         [CommandTopic(Topic)]
         private sealed class UnaryInvoker(ApplicationContext context, IMqttPubSubClient client) : CommandInvoker<string, string>(context, client, "unary", new Utf8JsonSerializer());
+
+        // Never acknowledges a publish, and completes it inline when its token is canceled.
+        private sealed class UnackedClient(IMqttPubSubClient inner) : IMqttPubSubClient
+        {
+            public TaskCompletionSource Published { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            public event Func<MqttApplicationMessageReceivedEventArgs, Task>? ApplicationMessageReceivedAsync
+            {
+                add => inner.ApplicationMessageReceivedAsync += value;
+                remove => inner.ApplicationMessageReceivedAsync -= value;
+            }
+
+            public string? ClientId => inner.ClientId;
+
+            public MqttProtocolVersion ProtocolVersion => inner.ProtocolVersion;
+
+            public Task<MqttClientPublishResult> PublishAsync(MqttApplicationMessage applicationMessage, CancellationToken cancellationToken = default)
+            {
+                TaskCompletionSource<MqttClientPublishResult> puback = new();
+                cancellationToken.Register(() => puback.TrySetCanceled(cancellationToken));
+                Published.TrySetResult();
+                return puback.Task;
+            }
+
+            public Task<MqttClientSubscribeResult> SubscribeAsync(MqttClientSubscribeOptions options, CancellationToken cancellationToken = default) => inner.SubscribeAsync(options, cancellationToken);
+
+            public Task<MqttClientUnsubscribeResult> UnsubscribeAsync(MqttClientUnsubscribeOptions options, CancellationToken cancellationToken = default) => inner.UnsubscribeAsync(options, cancellationToken);
+
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+            public ValueTask DisposeAsync(bool disposing) => ValueTask.CompletedTask;
+
+            public ValueTask DisposeAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
+
+            public ValueTask DisposeAsync(bool disposing, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+        }
 
         [CommandTopic(Topic)]
         private sealed class UnaryExecutor(ApplicationContext context, IMqttPubSubClient client) : CommandExecutor<string, string>(context, client, "unary", new Utf8JsonSerializer());

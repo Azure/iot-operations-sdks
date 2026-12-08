@@ -381,8 +381,13 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
             catch (Exception ex)
             {
-                // Past the exchange timeout, in-flight publishes are canceled and the timeout ends the exchange.
-                if (!_expired!.IsCancellationRequested)
+                // Past the exchange timeout, in-flight publishes are canceled. The client may complete a canceled publish before the
+                // timer's own callback runs, so the exchange times out here too; whichever comes second does nothing.
+                if (_expired!.IsCancellationRequested)
+                {
+                    _machine.ExchangeTimedOut(_exchangeTimeout);
+                }
+                else
                 {
                     Fail(StreamingErrors.PublishFailed(null, ex));
                 }
