@@ -308,60 +308,39 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             return timeout == null ? head : liveness == null ? $"{head}:{timeout}" : $"{head}:{timeout}:{liveness}";
         }
 
+        // Sets its outputs only when the whole value parses, so an unreadable value reports index 0.
         private static bool TryParse(string? value, out StreamForm form, out uint index, out uint? timeout, out uint? liveness)
         {
             form = default;
             index = 0;
             timeout = null;
             liveness = null;
-            if (value == null)
+            string[] fields = value?.Split(':') ?? [];
+            int next = fields.Length > 2 && fields[0] == "c" && fields[2] is LastWord or AliveWord ? 3 : 2;
+            StreamForm? parsedForm = fields.Length == 0 ? null : fields[0] switch
+            {
+                "d" => StreamForm.Data,
+                "s" => StreamForm.Status,
+                "c" when next == 3 => fields[2] == LastWord ? StreamForm.Last : StreamForm.Alive,
+                _ => null,
+            };
+
+            uint parsedTimeout = 0;
+            uint parsedLiveness = 0;
+            if (parsedForm == null
+                || fields.Length < next
+                || fields.Length > next + 2
+                || !TryParseUInt(fields[1], out uint parsedIndex)
+                || (fields.Length > next && !TryParseUInt(fields[next], out parsedTimeout))
+                || (fields.Length > next + 1 && !TryParseUInt(fields[next + 1], out parsedLiveness)))
             {
                 return false;
             }
 
-            string[] fields = value.Split(':');
-            int next = 2;
-            switch (fields[0])
-            {
-                case "d":
-                    form = StreamForm.Data;
-                    break;
-                case "s":
-                    form = StreamForm.Status;
-                    break;
-                case "c" when fields.Length > 2 && fields[2] is LastWord or AliveWord:
-                    form = fields[2] == LastWord ? StreamForm.Last : StreamForm.Alive;
-                    next = 3;
-                    break;
-                default:
-                    return false;
-            }
-
-            if (fields.Length < next || fields.Length > next + 2 || !TryParseUInt(fields[1], out index))
-            {
-                return false;
-            }
-
-            if (fields.Length > next)
-            {
-                if (!TryParseUInt(fields[next], out uint t))
-                {
-                    return false;
-                }
-
-                timeout = t;
-            }
-
-            if (fields.Length > next + 1)
-            {
-                if (!TryParseUInt(fields[next + 1], out uint l))
-                {
-                    return false;
-                }
-
-                liveness = l;
-            }
-
+            form = parsedForm.Value;
+            index = parsedIndex;
+            timeout = fields.Length > next ? parsedTimeout : null;
+            liveness = fields.Length > next + 1 ? parsedLiveness : null;
             return true;
         }
 

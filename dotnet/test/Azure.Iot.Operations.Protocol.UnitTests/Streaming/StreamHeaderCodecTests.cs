@@ -63,12 +63,24 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         [InlineData("c:last:0")]
         [InlineData("s:0:")]
         [InlineData("d:0:1:2:3")]
+        [InlineData("d:7:x")]
+        [InlineData("c:7:last:01")]
         public void MalformedStreamIsBadRequestAboutIndexZero(string stream)
         {
             StreamPacket<string> packet = Decode(stream, fromInvoker: false);
 
             Assert.Null(packet.Form);
+            Assert.Equal(0u, packet.Index);
             AssertViolation(packet, 400, 0, AkriSystemProperties.Stream, stream);
+        }
+
+        [Theory]
+        [InlineData("d:7:x")]
+        [InlineData("d:07")]
+        public void ViolationFoundBeforeTheStreamCheckStillRepliesAboutIndexZeroWhenStreamIsUnreadable(string stream)
+        {
+            Assert.Equal(0u, Decode(stream, fromInvoker: false, m => Remove(m, "__protVer")).Violation?.Index);
+            Assert.Equal(0u, Decode(stream, fromInvoker: true, m => m.ResponseTopic = null).Violation?.Index);
         }
 
         [Theory]
