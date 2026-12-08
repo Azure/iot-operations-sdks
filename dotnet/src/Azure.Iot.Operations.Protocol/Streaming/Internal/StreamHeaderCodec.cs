@@ -232,8 +232,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
 
         private const string AliveWord = "alive";
 
-        private const string CanceledStatusText = "499";
-
         /// <summary>
         /// The longest exchange timeout or liveness interval, in whole seconds (about 49.7 days): the longest a
         /// <see cref="TimeProvider"/> timer can wait, <c>uint.MaxValue - 1</c> ms. The invoker rejects longer values, and the
@@ -482,7 +480,8 @@ namespace Azure.Iot.Operations.Protocol.Streaming.Internal
             if (!isKnownCorrelation
                 && (!isRequestDirection
                     || streamParts is ["c", _, AliveWord, ..]
-                    || (streamParts is ["s", _, ..] && GetFirst(userProperties, AkriSystemProperties.Status) != CanceledStatusText)
+                    || (streamParts is ["s", _, ..]
+                        && (!TryParseCanonicalUInt32(GetFirst(userProperties, AkriSystemProperties.Status), out uint receivedStatus) || receivedStatus != StreamStatusCode.Canceled))
                     || string.IsNullOrEmpty(message.ResponseTopic)))
             {
                 return StreamPacketValidationResult.Discard(parsedHeader);
