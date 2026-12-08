@@ -606,9 +606,31 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.Empty(tap.Messages);
         }
 
-        // Decision Q6: the caller's token covers the call, including the wait for the first request.
+        // Decision Q6: the caller's token covers the call, both while it subscribes and while it waits for the first request; the
+        // call then fails with Cancellation (decision 2).
+        [Theory]
+        [InlineData("subscribe")]
+        [InlineData("first request")]
+        public async Task CallerTokenCancelsTheCall(string stage)
+        {
+            InMemoryMqttBroker broker = new();
+            WireTap tap = await WireTap.CreateAsync(broker, Topic);
+            HeldClient client = new(await broker.ConnectClientAsync("invoker"), _ => false, new()) { SubscribeGate = stage == "subscribe" ? new TaskCompletionSource().Task : Task.CompletedTask };
+            await using Invoker invoker = new(new(), client);
+            using CancellationTokenSource canceled = new();
+            Guid correlationId = Guid.NewGuid();
+
+            Task invocation = invoker.InvokeStreamingCommandAsync(stage == "subscribe" ? Requests("a") : NoFirstRequest(), correlationId: correlationId, cancellationToken: canceled.Token);
+            await canceled.CancelAsync();
+
+            AkriMqttException error = await Assert.ThrowsAsync<AkriMqttException>(() => invocation.WaitAsync(Wait));
+            Assert.Equal((AkriMqttErrorKind.Cancellation, false), (error.Kind, error.IsRemote));
+            Assert.Empty(tap.Messages);
+        }
+
+        // Once the first request has been waited for, nothing of the canceled call is left behind: its correlation can be used again.
         [Fact]
-        public async Task CallerTokenCancelsTheWaitForTheFirstRequest()
+        public async Task CanceledCallLeavesNothingBehind()
         {
             InMemoryMqttBroker broker = new();
             WireTap tap = await WireTap.CreateAsync(broker, Topic);
@@ -618,10 +640,8 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
 
             Task invocation = invoker.InvokeStreamingCommandAsync(NoFirstRequest(), correlationId: correlationId, cancellationToken: canceled.Token);
             await canceled.CancelAsync();
+            await Assert.ThrowsAsync<AkriMqttException>(() => invocation.WaitAsync(Wait));
 
-            AkriMqttException error = await Assert.ThrowsAsync<AkriMqttException>(() => invocation.WaitAsync(Wait));
-            Assert.Equal((AkriMqttErrorKind.Cancellation, false), (error.Kind, error.IsRemote));
-            Assert.Empty(tap.Messages);
             await invoker.InvokeStreamingCommandAsync(Requests("a"), correlationId: correlationId).WaitAsync(Wait);
         }
 

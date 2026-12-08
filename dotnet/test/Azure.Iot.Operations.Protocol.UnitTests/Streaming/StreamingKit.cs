@@ -259,7 +259,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         public async Task<MqttClientSubscribeResult> SubscribeAsync(MqttClientSubscribeOptions options, CancellationToken cancellationToken = default)
         {
             MqttClientSubscribeResult result = await inner.SubscribeAsync(options, cancellationToken);
-            await SubscribeGate;
+            await SubscribeGate.WaitAsync(cancellationToken);
             return result;
         }
 

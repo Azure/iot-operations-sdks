@@ -165,7 +165,14 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
 
             Attach();
-            await SubscribeAsNeededAsync(GetTopic(responsePattern, TopicTokenMap), cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await SubscribeAsNeededAsync(GetTopic(responsePattern, TopicTokenMap), cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw StreamingErrors.Canceled(isRemote: false);
+            }
 
             ExchangeHandle<TResp, TReq, StreamingExtendedResponse<TResp>> exchange;
             lock (_lock)
