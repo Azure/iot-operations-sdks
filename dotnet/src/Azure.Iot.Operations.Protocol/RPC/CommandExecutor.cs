@@ -117,6 +117,11 @@ namespace Azure.Iot.Operations.Protocol.RPC
 
         private async Task MessageReceivedCallbackAsync(MqttApplicationMessageReceivedEventArgs args)
         {
+            if (args.ApplicationMessage.UserProperties?.TryGetProperty(AkriSystemProperties.Stream, out _) == true)
+            {
+                return;
+            }
+
             string requestTopicFilter = GetCommandTopic(null);
 
             if (MqttTopicProcessor.DoesTopicMatchFilter(args.ApplicationMessage.Topic, requestTopicFilter))

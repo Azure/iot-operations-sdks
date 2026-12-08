@@ -111,6 +111,35 @@ namespace Azure.Iot.Operations.Protocol.UnitTests
             Assert.Equal(new Guid(mock.MessagePublished.CorrelationData!), response.ResponseMetadata?.CorrelationId);
         }
 
+        [Fact]
+        public async Task StreamingMessageWithMatchingCorrelationIsIgnored()
+        {
+            MockMqttPubSubClient mock = new("mockClient");
+            await using InvokerStub stub = new(new ApplicationContext(), mock)
+            {
+                RequestTopicPattern = "mock/stub",
+            };
+
+            var invokeTask = stub.InvokeCommandAsync("req Payload");
+            string responseTopic = mock.MessagePublished.ResponseTopic!;
+
+            // Without __stat it would fail the invocation if the invoker read it as a response.
+            var streamingMsg = new MqttApplicationMessage(responseTopic) { CorrelationData = mock.MessagePublished.CorrelationData };
+            streamingMsg.AddUserProperty(AkriSystemProperties.Stream, "c:0:last");
+            await mock.SimulateNewMessage(streamingMsg);
+
+            var responseMsg = new MqttApplicationMessage(responseTopic)
+            {
+                PayloadSegment = Encoding.UTF8.GetBytes("\"hola\""),
+                PayloadFormatIndicator = MqttPayloadFormatIndicator.CharacterData,
+                CorrelationData = mock.MessagePublished.CorrelationData,
+            };
+            responseMsg.AddUserProperty(AkriSystemProperties.Status, "200");
+            await mock.SimulateNewMessage(responseMsg);
+
+            Assert.Equal("hola", (await invokeTask).Response);
+        }
+
         [Theory]
         [InlineData(2, 10)]
         [InlineData(5, 50)]

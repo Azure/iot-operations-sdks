@@ -115,6 +115,46 @@ namespace Azure.Iot.Operations.Protocol.UnitTests
         }
 
         [Fact]
+        public async Task StreamingMessageIsIgnoredWithoutTouchingAutoAcknowledge()
+        {
+            MockMqttPubSubClient mock = new();
+            int invocations = 0;
+            await using EchoCommandExecutor echoCommand = new(new ApplicationContext(), mock)
+            {
+                RequestTopicPattern = "mock/echo",
+                OnCommandReceived = (reqMd, ct) =>
+                {
+                    Interlocked.Increment(ref invocations);
+                    return Task.FromResult(new ExtendedResponse<string>());
+                },
+            };
+            await echoCommand.StartAsync();
+
+            // A handler attached after the executor's sees the flag as the executor left it.
+            bool? autoAcknowledge = null;
+            mock.ApplicationMessageReceivedAsync += args =>
+            {
+                autoAcknowledge = args.AutoAcknowledge;
+                return Task.CompletedTask;
+            };
+
+            var streamingRequest = new MqttApplicationMessage("mock/echo")
+            {
+                PayloadSegment = Encoding.UTF8.GetBytes("\"hi\""),
+                CorrelationData = Guid.NewGuid().ToByteArray(),
+                ResponseTopic = "mock/echo/response",
+                MessageExpiryInterval = 10,
+            };
+            streamingRequest.AddUserProperty(AkriSystemProperties.Stream, "d:0:10");
+            await mock.SimulateNewMessage(streamingRequest);
+
+            Assert.True(autoAcknowledge);
+            Assert.Equal(1, mock.AcknowledgedMessageCount);
+            Assert.Equal(0, mock.GetNumberOfPublishes());
+            Assert.Equal(0, Volatile.Read(ref invocations));
+        }
+
+        [Fact]
         public async Task InvalidRequestTopicPatternThrowsException()
         {
             MockMqttPubSubClient mock = new();
