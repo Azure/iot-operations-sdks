@@ -199,6 +199,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
 
             IAsyncEnumerator<IStreamEntry<TReq>>? entries = null;
+            bool started = false;
             try
             {
                 entries = requests.GetAsyncEnumerator(exchange.CancellationToken);
@@ -213,6 +214,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 }
 
                 exchange.Start();
+                started = true;
                 if (!await exchange.SendAsync(entries.Current).WaitAsync(cancellationToken).ConfigureAwait(false))
                 {
                     throw exchange.Error!;
@@ -220,6 +222,12 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
             catch (Exception ex)
             {
+                // Once started, the first request may have reached the executor, so a cancellation is also sent to it.
+                if (started && cancellationToken.IsCancellationRequested)
+                {
+                    _ = exchange.CancelAsync(cancellationToken: CancellationToken.None);
+                }
+
                 // The invocation fails before an exchange is returned, and leaves nothing behind.
                 exchange.Abort();
                 ((IExchangeOwner)this).Forget(id, exchange);

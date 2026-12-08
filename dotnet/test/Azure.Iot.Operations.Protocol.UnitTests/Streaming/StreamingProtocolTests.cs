@@ -651,6 +651,34 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.Empty(tap.Messages);
         }
 
+        // Once the first request may have reached the executor, cancelling the call cancels the exchange on both sides.
+        [Fact]
+        public async Task CallerTokenDuringTheFirstPubackCancelsTheExecutor()
+        {
+            InMemoryMqttBroker broker = new();
+            TaskCompletionSource<IExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            await using Executor executor = new(new(), await broker.ConnectClientAsync("executor"))
+            {
+                OnStreamingCommandReceived = (requests, _, exchange) =>
+                {
+                    executorExchange.TrySetResult(exchange);
+                    return Echo(requests);
+                },
+            };
+            await executor.StartAsync();
+            HeldClient client = new(await broker.ConnectClientAsync("invoker"), m => Property(m, AkriSystemProperties.Stream)!.StartsWith("d:0", StringComparison.Ordinal), new());
+            await using Invoker invoker = new(new(), client);
+            using CancellationTokenSource canceled = new();
+
+            Task call = invoker.InvokeStreamingCommandAsync(Requests("a"), exchangeTimeout: TimeSpan.FromHours(1), cancellationToken: canceled.Token);
+            IExchangeHandle executorSide = await executorExchange.Task.WaitAsync(Wait);
+            await canceled.CancelAsync();
+
+            Assert.Equal(AkriMqttErrorKind.Cancellation, (await Assert.ThrowsAsync<AkriMqttException>(() => call.WaitAsync(Wait))).Kind);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => executorSide.Completion.WaitAsync(Wait));
+            client.Release.TrySetResult();
+        }
+
         // Once the first request has been waited for, nothing of the canceled call is left behind: its correlation can be used again.
         [Fact]
         public async Task CanceledCallLeavesNothingBehind()
