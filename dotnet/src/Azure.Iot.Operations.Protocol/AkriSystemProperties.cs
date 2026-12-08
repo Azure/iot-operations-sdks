@@ -1,4 +1,4 @@
-﻿// Copyright (c) Microsoft Corporation.
+// Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
 using System;
@@ -90,6 +90,12 @@ namespace Azure.Iot.Operations.Protocol
         /// </remarks>
         internal const string HighPriority = "$high_priority";
 
+        /// <summary>
+        /// User property carrying the RPC streaming metadata of a message (ADR 25): whether it is a data, control or status
+        /// message, its index, and, on messages from the invoker, the remaining exchange timeout and the liveness interval.
+        /// </summary>
+        public const string Stream = ReservedPrefix + "stream";
+
         internal static bool IsReservedUserProperty(string name)
         { 
             return name.Equals(Timestamp, StringComparison.Ordinal) 
@@ -102,7 +108,8 @@ namespace Azure.Iot.Operations.Protocol
                 || name.Equals(SupportedMajorProtocolVersions, StringComparison.Ordinal) 
                 || name.Equals(RequestedProtocolVersion, StringComparison.Ordinal) 
                 || name.Equals(SourceId, StringComparison.Ordinal) 
-                || name.Equals(CommandInvokerId, StringComparison.Ordinal);
+                || name.Equals(CommandInvokerId, StringComparison.Ordinal)
+                || name.Equals(Stream, StringComparison.Ordinal);
         }
     }
 }

@@ -51,6 +51,19 @@ public class IncomingTelemetryMetadataTests
     }
 
     [Fact]
+    public void StreamPropertyIsNotUserData()
+    {
+        var message = new MqttApplicationMessage("someTopic")
+        {
+            UserProperties = [new(AkriSystemProperties.Stream, "d:0"), new("customProperty", "customValue")],
+        };
+
+        var metadata = new IncomingTelemetryMetadata(message, 123);
+
+        Assert.Equal(new Dictionary<string, string> { ["customProperty"] = "customValue" }, metadata.UserData);
+    }
+
+    [Fact]
     public void WithInvalidCorrelationData_SetsCorrelationIdToNull()
     {
 
