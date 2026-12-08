@@ -512,10 +512,14 @@ namespace Azure.Iot.Operations.Protocol.RPC
 
             Dictionary<string, string> combinedTopicTokenMap = new(TopicTokenMap);
 
+            // The response subscription leaves the tokens this call overrides as wildcards, so it matches this call's response topic.
+            Dictionary<string, string> subscribedTopicTokenMap = new(TopicTokenMap);
+
             additionalTopicTokenMap ??= new();
             foreach (string topicTokenKey in additionalTopicTokenMap.Keys)
             {
                 combinedTopicTokenMap[topicTokenKey] = additionalTopicTokenMap[topicTokenKey];
+                subscribedTopicTokenMap.Remove(topicTokenKey);
             }
 
             PatternValidity patternValidity = MqttTopicProcessor.ValidateTopicPattern(RequestTopicPattern, combinedTopicTokenMap, requireReplacement: true, out string errMsg, out string? errToken, out string? errReplacement);
@@ -535,7 +539,7 @@ namespace Azure.Iot.Operations.Protocol.RPC
                 string requestTopic = GetCommandTopic(RequestTopicPattern, combinedTopicTokenMap);
                 string responseTopicPattern = GenerateResponseTopicPattern(combinedTopicTokenMap);
                 string responseTopic = GetCommandTopic(responseTopicPattern, combinedTopicTokenMap);
-                string responseTopicFilter = GetCommandTopic(responseTopicPattern, TopicTokenMap);
+                string responseTopicFilter = GetCommandTopic(responseTopicPattern, subscribedTopicTokenMap);
 
                 ResponsePromise responsePromise = new(responseTopic);
 

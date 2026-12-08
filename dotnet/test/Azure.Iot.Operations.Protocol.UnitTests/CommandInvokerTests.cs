@@ -89,6 +89,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests
             Task invokeTask = stub.InvokeCommandAsync("req Payload", additionalTopicTokenMap: new Dictionary<string, string> { { "executorId", "call" } }, cancellationToken: cts.Token);
 
             Assert.Equal("command/call/mockCommand", mock.MessagePublished.Topic);
+            Assert.True(MqttTopicProcessor.DoesTopicMatchFilter(mock.MessagePublished.ResponseTopic!, mock.SubscribedTopicReceived!), $"{mock.SubscribedTopicReceived} does not match {mock.MessagePublished.ResponseTopic}");
             await cts.CancelAsync();
             await Assert.ThrowsAnyAsync<Exception>(() => invokeTask);
         }
