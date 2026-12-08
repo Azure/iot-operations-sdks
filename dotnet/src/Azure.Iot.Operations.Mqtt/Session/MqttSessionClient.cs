@@ -1,8 +1,9 @@
-﻿// Copyright (c) Microsoft Corporation.
+// Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
 using System.Diagnostics;
 using System.Net.Sockets;
+using Azure.Iot.Operations.Protocol;
 using Azure.Iot.Operations.Protocol.Connection;
 using Azure.Iot.Operations.Protocol.Events;
 using Azure.Iot.Operations.Protocol.Models;
@@ -12,7 +13,7 @@ using Azure.Iot.Operations.Protocol.Retry;
 
 namespace Azure.Iot.Operations.Mqtt.Session
 {
-    public class MqttSessionClient : OrderedAckMqttClient
+    public class MqttSessionClient : OrderedAckMqttClient, IMqttSessionMonitor
     {
         private readonly MqttSessionClientOptions _sessionClientOptions;
 
@@ -33,6 +34,10 @@ namespace Azure.Iot.Operations.Mqtt.Session
 
         private readonly SemaphoreSlim _disconnectedEventLock = new(1);
 
+        /// <inheritdoc/>
+        /// <remarks>
+        /// Each handler is invoked once per session loss, even if another handler throws or returns a faulted task.
+        /// </remarks>
         public event Func<MqttClientDisconnectedEventArgs, Task>? SessionLostAsync;
 
         /// <summary>
@@ -861,8 +866,24 @@ namespace Azure.Iot.Operations.Mqtt.Session
             {
                 _isDesiredConnected = false;
 
-                SessionLostAsync?.Invoke(disconnectedEventArgs);
+                foreach (Func<MqttClientDisconnectedEventArgs, Task> handler in SessionLostAsync?.GetInvocationList().Cast<Func<MqttClientDisconnectedEventArgs, Task>>() ?? [])
+                {
+                    _ = NotifySessionLostAsync(handler, disconnectedEventArgs);
+                }
+
                 await _outgoingRequestList.CancelAllRequestsAsync(queuedItemException, cancellationToken);
+            }
+        }
+
+        private static async Task NotifySessionLostAsync(Func<MqttClientDisconnectedEventArgs, Task> handler, MqttClientDisconnectedEventArgs args)
+        {
+            try
+            {
+                await handler(args).ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                Trace.TraceError("A session lost handler failed: {0}", e);
             }
         }
 

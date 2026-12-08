@@ -2612,6 +2612,40 @@ namespace Azure.Iot.Operations.Protocol.Session.UnitTests
             await Assert.ThrowsAsync<ObjectDisposedException>(() => cancelledAfterDisposePublish.WaitAsync(TimeSpan.FromSeconds(5)));
         }
 
+        [Fact(Timeout = 10000)]
+        public async Task MqttSessionClient_SessionLostNotifiesEveryHandlerOnceWhenOthersFail()
+        {
+            using MockMqttClient mockClient = new MockMqttClient();
+            await using MqttSessionClient sessionClient = new(mockClient);
+            IMqttSessionMonitor monitor = sessionClient;
+
+            int[] calls = new int[3];
+            TaskCompletionSource lastHandlerCalled = new();
+            monitor.SessionLostAsync += _ =>
+            {
+                Interlocked.Increment(ref calls[0]);
+                throw new InvalidOperationException("fails synchronously");
+            };
+            monitor.SessionLostAsync += _ =>
+            {
+                Interlocked.Increment(ref calls[1]);
+                return Task.FromException(new InvalidOperationException("fails asynchronously"));
+            };
+            monitor.SessionLostAsync += _ =>
+            {
+                Interlocked.Increment(ref calls[2]);
+                lastHandlerCalled.TrySetResult();
+                return Task.CompletedTask;
+            };
+
+            await sessionClient.ConnectAsync(GetClientOptions());
+            await mockClient.SimulateServerInitiatedDisconnectAsync(new Exception(), MQTTnet.MqttClientDisconnectReason.SessionTakenOver);
+            await lastHandlerCalled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await sessionClient.DisconnectAsync();
+
+            Assert.Equal(new[] { 1, 1, 1 }, calls);
+        }
+
         [Theory(Timeout = 10000)]
         [InlineData(true)]
         [InlineData(false)]
