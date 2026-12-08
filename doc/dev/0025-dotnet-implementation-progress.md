@@ -49,33 +49,36 @@ Implements [ADR 25](./adr/0025-rpc-streaming.md) in `Azure.Iot.Operations.Protoc
 
 About 4,200 lines under `Streaming/` with docs (public types 550, codec 450, errors 200, deduplicator 90, ack tracker 110, state machine 550, handle 750, invoker 650, executor 600); shared edits ~60.
 
-## Traceability (skeleton)
+## Traceability
+
+Code: `SM` ExchangeStateMachine, `Codec` StreamHeaderCodec, `Dedup` HlcDeduplicator, `Errors` StreamingErrors, `H` ExchangeHandle, `Inv` StreamingCommandInvoker, `Exe` StreamingCommandExecutor. Tests: `SMT` ExchangeStateMachineTests.Decides (section named), `CT` StreamHeaderCodecTests, `DT` HlcDeduplicatorTests, `ET` StreamingErrorsTests, `E` StreamingExchangeTests, `P` StreamingProtocolTests. *Step 5* marks what is still to come.
 
 | ADR rule | Code | Test |
 | --- | --- | --- |
-| Requirements: ≥1 request (empty fails locally), empty response stream, index exposed, concurrent exchanges | | |
-| Exchange completion: graceful only when both streams closed | | |
-| Invoker: subscribe first, return after first PUBACK, later send errors → `Failed` | | |
-| Executor: handler once per exchange; `MaxConcurrentExchanges` → 503 + tombstone; invoker reports `NoAvailableStreamingExecutor` (remote) | | |
-| `__stream` grammar, canonical `<uint>`, direction fields | | |
-| Message properties: `__protVer` (missing → 505), expiry, `__ts`, response topic + `$partition`, payload only on data, no `__apErr`/`$high_priority` | | |
-| Exchange lifetime: terminal ignores all but `Canceled` re-answer; tombstone 2×T | | |
-| Unknown correlation (invoker discards; executor data/takeover, `last` 0 → 400, `last` > 0 → 412, `Canceled`, others) | | |
-| De-duplication, takeover reclaimed watermark (TLA+ fix 4) | | |
-| Acknowledgement: auto on buffer entry, manual executor-only, ack-all at end, redeliveries | | |
-| `last` receipt: not surfaced, new data after `last` → 400, repeated `last` ignored | | |
-| Publishing order, `c:N`, only data waits for PUBACK; executor replies to the latest response topic | | |
-| Flow control: pacing, rejected PUBACK → `Failed`, buffer limit, overflow 429, batch pull | | |
-| Strict completeness, `[CompleteDelivery]`, `alive` gated by timestamp (TLA+ fix 1), takeover rejected | | |
-| Exchange timeout: default, rounding, 4,294,967 s limit, start points, `timeout_length` | | |
-| Message expiry: data default and cap, `last`/status remaining T, `alive` L, never 0, nothing after T | | |
-| Liveness: heartbeats by state, 3×L → 408, reported-progress mode | | |
-| Cancellation: sending, canceling, receiving (all states), user properties (TLA+ fix 5) | | |
-| Error handling: violations, `Failed` (application/execution), status table, unknown code | | |
-| Reporting errors: every row of the table | | |
-| Disconnection: takeover, `no matching subscribers` both directions, session loss | | |
-| TLA+ repro traces 1, 2, 3, 4, 5a, 5b | | |
-| §2: `IMqttSessionMonitor`, unary `__stream` guards, `__ts` under the gate, shortcuts end early → cancel | | |
+| Requirements: ≥1 request (empty fails locally), empty response stream, index exposed, concurrent exchanges | `Inv.InvokeStreamingCommandAsync`, `H.ProduceAsync`, `StreamMessageMetadata.Index` | E.EmptyRequestStreamFailsTheInvocationLocally, EmptyResponseStreamCompletes, RequestsAndResponsesFlowWithIndexTimestampsAndMetadata, ConcurrentExchangesStayIndependent |
+| Exchange completion: graceful only when both streams closed | `SM` | SMT "Exchange completion"; SM GracefulCompletionReportsNoError, CompletionResolvesByOutcome |
+| Invoker: subscribe first, return after first PUBACK, later send errors → `Failed` | `Inv.InvokeStreamingCommandAsync`, `H.SendAsync` | E.RequestsCanReactToResponses, InvocationDoesNotWaitForTheNextRequest, RequestStreamFailureReachesTheExecutor, RejectedPublishFailsTheExchange; P.NoExecutorFailsTheFirstRequest |
+| Executor: handler once per exchange; `MaxConcurrentExchanges` → 503 + tombstone; invoker reports `NoAvailableStreamingExecutor` (remote) | `Exe.OnMessageReceivedAsync`, `H.Run`; Busy: *step 5* | P.ExecutorAnswersUnknownCorrelations (handler count); Busy: *step 5* |
+| `__stream` grammar, canonical `<uint>`, direction fields | `Codec.Decode` | CT.DecodesEachForm, MalformedStreamIsBadRequestAboutIndexZero, DirectionFieldsMustMatchTheDirection, FormatsStreamValues |
+| Message properties: `__protVer` (missing → 505), expiry, `__ts`, response topic + `$partition`, payload only on data, no `__apErr`/`$high_priority` | `Codec`, `H.Build` | CT.UnsupportedOrMissingVersionIs505, DataAndControlNeedAValidTimestamp, StatusNeedsNoTimestamp, ControlAndStatusCarryNoPayload, RequestDirectionNeedsAValidResponseTopic, ApplicationErrorFlagIsIgnored; P.MessagesCarryTheRequiredProperties, ExecutorAnswersUnknownCorrelations (statuses carry no `__ts`) |
+| Exchange lifetime: terminal ignores all but `Canceled` re-answer; tombstone 2×T | `SM`, `H.OnEnded` | SMT "Statuses from the peer…"; P.ExecutorAnswersUnknownCorrelations, TombstoneIsForgottenAfterTwiceTheExchangeTimeout |
+| Unknown correlation (invoker discards; executor data/takeover, `last` 0 → 400, `last` > 0 → 412, `Canceled`, others) | `SM.Begin`, `Exe.OnMessageReceivedAsync`, `Inv.OnMessageReceivedAsync` | SMT "Executor: the message that may begin an exchange"; P.ExecutorAnswersUnknownCorrelations, ExecutorDiscardsAMessageWithoutResponseTopicOrCorrelation, InvokerDiscardsUnknownCorrelations |
+| De-duplication, takeover reclaimed watermark (TLA+ fix 4) | `Dedup`, `SM.OnPacket` | DT.ClassifiesEntries, IsNewerThanDataComparesWithTheProducersLatestEntry; SMT "De-duplication", "TLA+ repro 4" |
+| Acknowledgement: auto on buffer entry, manual executor-only, ack-all at end, redeliveries | *step 5* | *step 5* |
+| `last` receipt: not surfaced, new data after `last` → 400, repeated `last` ignored | `SM.OnPacket` | SMT "De-duplication" |
+| Publishing order, `c:N`, only data waits for PUBACK; executor replies to the latest response topic | `H.SendAsync` (gate), `H.OnMessage` | P.MessagesCarryTheRequiredProperties, ExecutorRepliesToTheLatestResponseTopic; E.ProducerTakesTheNextEntryOnlyAfterThePuback |
+| Flow control: pacing, rejected PUBACK → `Failed`, buffer limit, overflow 429, batch pull | `H.ProduceAsync`, `H.Apply`, `SM.Overflow`; batch pull: *step 5* | E.ProducerTakesTheNextEntryOnlyAfterThePuback, RejectedPublishFailsTheExchange, InvokerBufferOverflowEndsTheExchange, ExecutorBufferOverflowEndsTheExchange; batch pull: *step 5* |
+| Strict completeness, `[CompleteDelivery]`, `alive` gated by timestamp (TLA+ fix 1), takeover rejected | `SM`, `CompleteDeliveryAttribute` | SMT "Strict completeness", "TLA+ repro 1", "TLA+ repro 3"; P.ReplacementExecutorTakesOverOrRejects |
+| Exchange timeout: default, rounding, 4,294,967 s limit, start points, `timeout_length` | `Inv.WholeSeconds`, `Exe.ExchangeTimeout`, `H.Start`, `H.Build` | CT.WholeSecondsRoundsUpAndIsNeverZero; P.TimeoutAndExpiryCountDown, TimeoutsAreLimitedToWhatTimersSupport, ExchangeTimeoutEndsBothSidesSilently |
+| Message expiry: data default and cap, `last`/status remaining T, `alive` L, never 0, nothing after T | `H.Build`; `alive`: *step 5* | P.TimeoutAndExpiryCountDown, NonPositiveMessageExpiryFailsTheStream, ExchangeTimeoutEndsBothSidesSilently |
+| Liveness: heartbeats by state, 3×L → 408, reported-progress mode | `SM.NextHeartbeat`, `SM.LivenessTimedOut`; timers: *step 5* | SMT "Timeouts and liveness"; end to end: *step 5* |
+| Cancellation: sending, canceling, receiving (all states), user properties (TLA+ fix 5) | `SM.Cancel`, `SM.OnPacket`; `CancelAsync`: *step 5* | SMT "Receiving a cancellation", "Sending a cancellation", "TLA+ repro 5a/5b"; SM CancellationErrorAndReason, OwnCancellationReasonTravelsOnEveryReissue; end to end: *step 5* |
+| Error handling: violations, `Failed` (application/execution), status table, unknown code | `Codec.Decode`, `Codec.FailedReply`, `Errors.FromStatus` | CT (violation tests), FailedReplyCarriesTheApplicationErrorHeaders; ET.ReceivedStatusMapsToTheErrorTable; E.ResponseStreamFailureReachesTheInvoker |
+| Reporting errors: every row of the table | `Errors` | ET.ReceivedStatusMapsToTheErrorTable, LocalViolationKindMatchesTheRemoteOne, OwnStreamFailureWrapsOnlyNonAkriErrors, PublishFailureNamesTheReasonCodeOrTheException |
+| Disconnection: takeover, `no matching subscribers` both directions, session loss | `H.SendAsync`, `Inv`/`Exe.OnSessionLostAsync` | P.ReplacementExecutorTakesOverOrRejects, NoExecutorFailsTheFirstRequest, NoExecutorForALaterRequestEndsTheExchange, NoInvokerEndsTheExecutorsExchange, SessionLossEndsTheExchanges |
+| TLA+ repro traces 1, 2, 3, 4, 5a, 5b | `SM`, `Dedup` | SMT "TLA+ repro 1"–"5b"; end to end: P.OrphanedLastIsAnsweredWithIncomplete (2), ReplacementExecutorTakesOverOrRejects (3); 4, 5a, 5b: *step 5* |
+| §2: `IMqttSessionMonitor`, unary `__stream` guards, `__ts` under the gate, shortcuts end early → cancel | `MqttSessionClient`, `CommandInvoker`/`CommandExecutor`, `H.SendAsync`; shortcuts: *step 5* | MqttSessionClient_SessionLostNotifiesEveryHandlerOnceWhenOthersFail, StreamPropertyIsNotUserData, StreamingMessageIsIgnoredWithoutTouchingAutoAcknowledge, StreamingMessageWithMatchingCorrelationIsIgnored; P.UnaryAndStreamingEndpointsShareAClientAndTopic, InvokerAndExecutorShareAClient |
+| Q5 dispose; receive callback never runs application code | `Inv`/`Exe.DisposeAsyncCore`, `H.OnEnded` (`CancelAsync`) | P.DisposeEndsExchangesLocally, DisposeDuringAnInvocationFailsIt, SlowCancellationCallbackDoesNotBlockTheReceiveLoop |
 
 ## Open items
 
@@ -95,3 +98,8 @@ Subjects, in order (hashes change on rebase).
 | Make unary command endpoints ignore RPC streaming messages | Step 1: unary guards before `AutoAcknowledge`. |
 | Add the RPC streaming header codec, errors and exception types | Step 2: wire format, error table, public exceptions. |
 | Reply about index 0 when __stream is unreadable | Step 2 review fix. |
+| Docs: record step 1-2 commits and the open HLC decode item | Progress doc. |
+| Add the RPC streaming exchange state machine and HLC deduplicator | Step 3: all protocol decisions, TLA+ traces as rows; each fix reverted and its row failed. |
+| Address the step 3 reviews of the exchange state machine | Step 3 review: no reply after own `last`; removed `New`, a helper and a dead branch. |
+| Add an in-memory MQTT broker and manual time provider for streaming tests | Step 4: copied test infrastructure, unchanged. |
+| Add the streaming command invoker and executor | Step 4: handle, endpoints, public entry types; flow control core; 23 behaviors reverted and caught. |
