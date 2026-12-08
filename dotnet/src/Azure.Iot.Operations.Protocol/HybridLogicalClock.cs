@@ -153,7 +153,9 @@ namespace Azure.Iot.Operations.Protocol
                 isLocalUpdate = true; // a local update preceding IO
             }
 
-            DateTime wallClockTime = DateTime.UtcNow;
+            // Floored like Timestamp, so an update within the same millisecond advances the counter instead of repeating the
+            // previous timestamp with a counter of 0.
+            DateTime wallClockTime = FloorToMillisecondPrecision(DateTime.UtcNow);
             Validate(wallClockTime, maxClockDrift);
 
             if (NodeId.Equals(other.NodeId, StringComparison.Ordinal))
