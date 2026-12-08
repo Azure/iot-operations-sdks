@@ -108,7 +108,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         }
 
         /// <summary>
-        /// The time source of the exchange timeouts.
+        /// The time source of the exchange timeouts and liveness timers.
         /// </summary>
         public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
 
@@ -125,6 +125,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         /// <param name="requests">The request stream; it must contain at least one entry. It ends the request stream when it completes, and fails it when it throws.</param>
         /// <param name="additionalTopicTokenMap">Topic token replacements for this call, taking precedence over <see cref="TopicTokenMap"/>.</param>
         /// <param name="exchangeTimeout">The total time the exchange may take, rounded up to whole seconds; 10 seconds by default, at most 4,294,967 seconds.</param>
+        /// <param name="livenessInterval">Enables liveness: each side sends a heartbeat when it has sent nothing for this interval, and the exchange ends if the executor is silent for 3 times it. Rounded up to whole seconds, at most 4,294,967 seconds; off by default.</param>
         /// <param name="correlationId">The exchange's correlation ID; a new one by default.</param>
         /// <param name="cancellationToken">Cancels the call until it returns. Afterwards, cancel the exchange through its handle.</param>
         /// <returns>The response stream and the exchange handle.</returns>
@@ -133,6 +134,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             IAsyncEnumerable<StreamingExtendedRequest<TReq>> requests,
             Dictionary<string, string>? additionalTopicTokenMap = null,
             TimeSpan? exchangeTimeout = default,
+            TimeSpan? livenessInterval = default,
             Guid? correlationId = default,
             CancellationToken cancellationToken = default)
         {
@@ -144,6 +146,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
 
             TimeSpan timeout = WholeSeconds(exchangeTimeout ?? StreamHeaderCodec.DefaultExchangeTimeout, nameof(exchangeTimeout));
+            TimeSpan? liveness = livenessInterval is TimeSpan interval ? WholeSeconds(interval, nameof(livenessInterval)) : null;
             Guid id = correlationId ?? Guid.NewGuid();
             Dictionary<string, string> tokens = new(TopicTokenMap);
             foreach (KeyValuePair<string, string> token in additionalTopicTokenMap ?? [])
@@ -179,7 +182,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                     };
                 }
 
-                exchange = new(this, id, RequireCompleteStream, StreamBufferLimit, timeout, requestTopic, responseTopic, CreateEntry);
+                exchange = new(this, id, RequireCompleteStream, StreamBufferLimit, timeout, liveness, LivenessMode.Automatic, requestTopic, responseTopic, CreateEntry);
                 _exchanges[id] = exchange;
             }
 

@@ -67,5 +67,35 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         /// The reason the peer gave when it canceled the exchange; null if it gave none or did not cancel.
         /// </summary>
         Dictionary<string, string>? GetCancellationRequestUserProperties();
+
+        /// <summary>
+        /// Executor only: what keeps this exchange's heartbeats going when the invoker enabled liveness; it overrides the executor's
+        /// default. An invoker always sends them automatically, and setting it there throws.
+        /// </summary>
+        LivenessMode LivenessMode { get; set; }
+
+        /// <summary>
+        /// In <see cref="LivenessMode.ReportedProgress"/> mode, records that the work is progressing. The SDK sends at most one
+        /// heartbeat per liveness interval for it, at once if the interval has already passed since the last message this side sent.
+        /// Cheap to call often; call it at least once per liveness interval.
+        /// </summary>
+        void ReportProgress();
+    }
+
+    /// <summary>
+    /// What keeps a side's heartbeats going.
+    /// </summary>
+    public enum LivenessMode
+    {
+        /// <summary>
+        /// The SDK sends a heartbeat whenever this side has sent nothing for the liveness interval.
+        /// </summary>
+        Automatic,
+
+        /// <summary>
+        /// Executor only: the SDK sends a heartbeat only once the liveness interval has passed and the application has reported
+        /// progress since this side's last message, so a hung handler stops them.
+        /// </summary>
+        ReportedProgress,
     }
 }

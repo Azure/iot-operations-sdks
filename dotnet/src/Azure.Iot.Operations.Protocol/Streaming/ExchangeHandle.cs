@@ -41,6 +41,8 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         private readonly byte[] _correlationData;
         private readonly TimeSpan _exchangeTimeout;
 
+        // Null when liveness is off.
+        private readonly TimeSpan? _livenessInterval;
         private readonly Func<StreamPacket<TIn>, TEntry> _createEntry;
         private readonly ExchangeStateMachine _machine;
         private readonly Channel<TEntry> _consumed;
@@ -51,6 +53,11 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         private DateTimeOffset _deadline;
         private string? _publishTopic;
         private uint _sent;
+        private LivenessMode _livenessMode;
+        private ITimer? _heartbeatTimer;
+        private ITimer? _silenceTimer;
+        private bool _progressReported;
+        private bool _heartbeatDue;
         private ITimer? _forgetTimer;
 
         internal ExchangeHandle(
@@ -59,6 +66,8 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             bool strict,
             int bufferLimit,
             TimeSpan exchangeTimeout,
+            TimeSpan? livenessInterval,
+            LivenessMode livenessMode,
             string? publishTopic,
             string? responseTopic,
             Func<StreamPacket<TIn>, TEntry> createEntry)
@@ -67,6 +76,8 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             _correlationId = correlationId;
             _correlationData = correlationId.ToByteArray();
             _exchangeTimeout = exchangeTimeout;
+            _livenessInterval = livenessInterval;
+            _livenessMode = livenessMode;
             _publishTopic = publishTopic;
             ResponseTopic = responseTopic;
             _createEntry = createEntry;
@@ -107,12 +118,76 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             cancellationToken.ThrowIfCancellationRequested();
         }
 
-        // Starts the exchange timeout: the invoker before it sends its first request, the executor on the first message it received.
+        public LivenessMode LivenessMode
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    return _livenessMode;
+                }
+            }
+
+            set
+            {
+                if (ResponseTopic != null)
+                {
+                    throw AkriMqttException.GetConfigurationInvalidException(nameof(LivenessMode), value, "An invoker always sends its heartbeats automatically.");
+                }
+
+                bool send;
+                lock (_lock)
+                {
+                    _livenessMode = value;
+                    send = _heartbeatDue && value == LivenessMode.Automatic;
+                    if (send)
+                    {
+                        _heartbeatDue = false;
+                    }
+                }
+
+                if (send)
+                {
+                    _ = SendAsync(Outgoing.Heartbeat);
+                }
+            }
+        }
+
+        public void ReportProgress()
+        {
+            bool send;
+            lock (_lock)
+            {
+                send = _heartbeatDue;
+                _heartbeatDue = false;
+                _progressReported = !send;
+            }
+
+            if (send)
+            {
+                _ = SendAsync(Outgoing.Heartbeat);
+            }
+        }
+
+        // Starts the exchange timeout and, with liveness on, the heartbeat and silence timers: the invoker before it sends its first
+        // request, the executor on the first message it received.
         internal void Start()
         {
             _deadline = _owner.TimeProvider.GetUtcNow() + _exchangeTimeout;
             _expired = new CancellationTokenSource(_exchangeTimeout, _owner.TimeProvider);
             _expired.Token.Register(() => _machine.ExchangeTimedOut(_exchangeTimeout));
+            if (_livenessInterval is TimeSpan interval)
+            {
+                lock (_lock)
+                {
+                    // Checked under the lock OnEnded disposes the timers under, so an exchange that is already a tombstone gets none.
+                    if (!_machine.IsTerminal)
+                    {
+                        _heartbeatTimer = _owner.TimeProvider.CreateTimer(_ => OnHeartbeatDue(), null, interval, Timeout.InfiniteTimeSpan);
+                        _silenceTimer = _owner.TimeProvider.CreateTimer(_ => Send(_machine.LivenessTimedOut(interval).Reply), null, StreamHeaderCodec.Limit(interval * 3), Timeout.InfiniteTimeSpan);
+                    }
+                }
+            }
         }
 
         // Executor: decides on the message that may begin the exchange. The endpoint applies the decision once it has registered it.
@@ -121,12 +196,14 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         // Runs on the MQTT receive callback, so it never waits and never runs application code.
         internal void OnMessage(StreamPacket<TIn> packet)
         {
-            if (packet.ResponseTopic != null)
+            lock (_lock)
             {
-                lock (_lock)
+                if (packet.ResponseTopic != null)
                 {
                     _publishTopic = packet.ResponseTopic;
                 }
+
+                _silenceTimer?.Change(StreamHeaderCodec.Limit(_livenessInterval!.Value * 3), Timeout.InfiniteTimeSpan);
             }
 
             Apply(packet, _machine.OnPacket(packet));
@@ -221,7 +298,19 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             await _gate.WaitAsync().ConfigureAwait(false);
             try
             {
-                string? timestamp = kind == Outgoing.Status ? null : await _owner.Clock.UpdateNowAsync(maxClockDrift: TimeSpan.MaxValue).ConfigureAwait(false);
+                if (kind == Outgoing.Heartbeat)
+                {
+                    (Heartbeat beat, reply) = _machine.NextHeartbeat();
+                    kind = beat switch
+                    {
+                        Heartbeat.Alive => Outgoing.Alive,
+                        Heartbeat.Last => Outgoing.RepeatedLast,
+                        Heartbeat.Cancel => Outgoing.Status,
+                        _ => Outgoing.Heartbeat,
+                    };
+                }
+
+                string? timestamp = kind is Outgoing.Status or Outgoing.Heartbeat ? null : await _owner.Clock.UpdateNowAsync(maxClockDrift: TimeSpan.MaxValue).ConfigureAwait(false);
                 MqttApplicationMessage? message = Build(kind, entry, reply, timestamp);
                 if (message != null)
                 {
@@ -242,6 +331,8 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                     {
                         _machine.ProducedClosed();
                     }
+
+                    RestartHeartbeat();
                 }
             }
             catch (Exception ex)
@@ -299,7 +390,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         private MqttApplicationMessage? Build(Outgoing kind, IStreamEntry<TOut>? entry, StatusReply? reply, string? timestamp)
         {
             TimeSpan remaining = _deadline - _owner.TimeProvider.GetUtcNow();
-            if (remaining <= TimeSpan.Zero || (kind != Outgoing.Status && !_machine.CanProduce))
+            if (kind == Outgoing.Heartbeat || remaining <= TimeSpan.Zero || (kind is Outgoing.Data or Outgoing.Last or Outgoing.Alive && !_machine.CanProduce))
             {
                 return null;
             }
@@ -311,6 +402,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
 
             uint? timeout = ResponseTopic != null ? StreamHeaderCodec.WholeSeconds(remaining) : null;
+            uint? liveness = ResponseTopic != null && _livenessInterval != null ? StreamHeaderCodec.WholeSeconds(_livenessInterval.Value) : null;
             MqttApplicationMessage message;
             switch (kind)
             {
@@ -321,14 +413,17 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                         throw AkriMqttException.GetArgumentInvalidException(null, nameof(entry.MessageExpiry), expiry, "A stream entry's message expiry must be positive.");
                     }
 
-                    message = StreamHeaderCodec.Create(topic, _correlationData, StreamHeaderCodec.Data(_sent, timeout, null), StreamHeaderCodec.WholeSeconds(expiry < remaining ? expiry : remaining));
+                    message = StreamHeaderCodec.Create(topic, _correlationData, StreamHeaderCodec.Data(_sent, timeout, liveness), StreamHeaderCodec.WholeSeconds(expiry < remaining ? expiry : remaining));
                     StreamHeaderCodec.AddPayload(message, _owner.Serializer.ToBytes(entry.Payload), entry.Metadata.UserData);
                     break;
-                case Outgoing.Last:
-                    message = StreamHeaderCodec.Create(topic, _correlationData, StreamHeaderCodec.Control(_sent, last: true, timeout, null), StreamHeaderCodec.WholeSeconds(remaining));
+                case Outgoing.Last or Outgoing.RepeatedLast:
+                    message = StreamHeaderCodec.Create(topic, _correlationData, StreamHeaderCodec.Control(_sent, last: true, timeout, liveness), StreamHeaderCodec.WholeSeconds(remaining));
+                    break;
+                case Outgoing.Alive:
+                    message = StreamHeaderCodec.Create(topic, _correlationData, StreamHeaderCodec.Control(_sent, last: false, timeout, liveness), StreamHeaderCodec.WholeSeconds(_livenessInterval!.Value));
                     break;
                 default:
-                    message = StreamHeaderCodec.Create(topic, _correlationData, StreamHeaderCodec.Status(reply!.Index, timeout, null), StreamHeaderCodec.WholeSeconds(remaining));
+                    message = StreamHeaderCodec.Create(topic, _correlationData, StreamHeaderCodec.Status(reply!.Index, timeout, liveness), StreamHeaderCodec.WholeSeconds(remaining));
                     StreamHeaderCodec.AddStatus(message, reply);
                     break;
             }
@@ -357,6 +452,33 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
         }
 
+        // Reported-progress mode holds a due alive until progress is reported; a repeated last or Canceled never waits for it.
+        private void OnHeartbeatDue()
+        {
+            bool send;
+            lock (_lock)
+            {
+                send = _livenessMode == LivenessMode.Automatic || _progressReported || _machine.NextHeartbeat().Kind != Heartbeat.Alive;
+                _heartbeatDue = !send;
+            }
+
+            if (send)
+            {
+                _ = SendAsync(Outgoing.Heartbeat);
+            }
+        }
+
+        // Every message sent on this side's topic starts a new liveness interval and clears the progress recorded for the last one.
+        private void RestartHeartbeat()
+        {
+            lock (_lock)
+            {
+                _progressReported = false;
+                _heartbeatDue = false;
+                _heartbeatTimer?.Change(_livenessInterval!.Value, Timeout.InfiniteTimeSpan);
+            }
+        }
+
         // The terminated callback: production already stops at the gate; the steps below run in the order the design requires, and
         // Completion resolves after them.
         private void OnEnded(AkriMqttException? error)
@@ -369,14 +491,13 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
 
             _consumed.Writer.TryComplete(_machine.StreamError);
-            TimeSpan tombstone = _exchangeTimeout * 2;
             lock (_lock)
             {
-                _forgetTimer = _owner.TimeProvider.CreateTimer(
-                    _ => Forget(),
-                    null,
-                    tombstone < StreamHeaderCodec.MaxDuration ? tombstone : StreamHeaderCodec.MaxDuration,
-                    Timeout.InfiniteTimeSpan);
+                _heartbeatTimer?.Dispose();
+                _silenceTimer?.Dispose();
+                _heartbeatTimer = null;
+                _silenceTimer = null;
+                _forgetTimer = _owner.TimeProvider.CreateTimer(_ => Forget(), null, StreamHeaderCodec.Limit(_exchangeTimeout * 2), Timeout.InfiniteTimeSpan);
             }
         }
 
@@ -395,6 +516,11 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             Data,
             Last,
             Status,
+            Alive,
+            RepeatedLast,
+
+            // A heartbeat still to be decided under the gate; left as is, nothing is sent.
+            Heartbeat,
         }
     }
 }

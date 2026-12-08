@@ -103,6 +103,12 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         }
 
         /// <summary>
+        /// What keeps each exchange's heartbeats going when its invoker enabled liveness; a handler may override it per exchange
+        /// through <see cref="IExchangeHandle.LivenessMode"/>.
+        /// </summary>
+        public LivenessMode DefaultLivenessMode { get; set; } = LivenessMode.Automatic;
+
+        /// <summary>
         /// Strict completeness for the request stream: a lost request, a missing tail before the end, or a takeover ends the
         /// exchange with <c>Incomplete</c>. Always true, and cannot be set to false, for a command marked
         /// <see cref="CompleteDeliveryAttribute"/>.
@@ -114,7 +120,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         }
 
         /// <summary>
-        /// The time source of the exchange timeouts.
+        /// The time source of the exchange timeouts and liveness timers.
         /// </summary>
         public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
 
@@ -294,7 +300,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 }
                 else
                 {
-                    exchange = new(this, packet.CorrelationId, RequireCompleteStream, StreamBufferLimit, ExchangeTimeout(packet.Timeout), packet.ResponseTopic, null, CreateEntry);
+                    exchange = new(this, packet.CorrelationId, RequireCompleteStream, StreamBufferLimit, Received(packet.Timeout) ?? StreamHeaderCodec.DefaultExchangeTimeout, Received(packet.Liveness), DefaultLivenessMode, packet.ResponseTopic, null, CreateEntry);
                     begun = exchange.Begin(packet, atCapacity: false);
                     if (begun == default)
                     {
@@ -372,16 +378,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
         }
 
-        // The executor uses the longest timeout it supports in place of a longer received one.
-        private static TimeSpan ExchangeTimeout(uint? seconds)
-        {
-            if (seconds == null)
-            {
-                return StreamHeaderCodec.DefaultExchangeTimeout;
-            }
-
-            TimeSpan timeout = TimeSpan.FromSeconds(seconds.Value);
-            return timeout < StreamHeaderCodec.MaxDuration ? timeout : StreamHeaderCodec.MaxDuration;
-        }
+        // The executor uses the longest duration it supports in place of a longer received one.
+        private static TimeSpan? Received(uint? seconds) => seconds == null ? null : StreamHeaderCodec.Limit(TimeSpan.FromSeconds(seconds.Value));
     }
 }

@@ -70,6 +70,8 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         // and the timers derived from them are limited to it.
         internal static readonly TimeSpan MaxDuration = TimeSpan.FromSeconds(4_294_967);
 
+        internal static TimeSpan Limit(TimeSpan duration) => duration < MaxDuration ? duration : MaxDuration;
+
         private const int MajorProtocolVersion = 1;
         private const string ProtocolVersionValue = "1.0";
         private const string LastWord = "last";
