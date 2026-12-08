@@ -1,0 +1,85 @@
+# ADR 25 .NET implementation: progress
+
+## Design note
+
+Implements [ADR 25](./adr/0025-rpc-streaming.md) in `Azure.Iot.Operations.Protocol`, namespace `Azure.Iot.Operations.Protocol.Streaming`, folder `Streaming/`.
+
+### Types and the state each owns
+
+| Type | Owns |
+| --- | --- |
+| `StreamHeaderCodec` (static) | The `__stream` grammar, canonical `<uint>` parsing, the status-code constants, protocol version `1.0`. `Decode<T>` validates a received message in one pass (correlation, QoS, `__protVer`, `__stream`, direction fields, `__ts`, `__stat`, response topic, payload) into a packet, a violation (400/415/505) or a discard. Builds data, control and status messages. |
+| `StreamingErrors` (static) | One factory per row of the ADR error table, and the received-status → error mapping. |
+| `HlcDeduplicator` (no lock) | Per node ID: `latest`; on an executor takeover also `first` and `reclaimed` (TLA+ fixes 1, 4). |
+| `ManualAckTracker` (own lock) | Executor manual ack: entry key → pending receive args (original + redeliveries); a closed flag set by the end-of-exchange ack-all. |
+| `ExchangeStateMachine` (one lock) | State (`Active`, `Canceling`, `Completed`, `Canceled` answered/own, `Failed`, `TimedOut`), produced/consumed closed, expected index and producer, the deduplicator, the peer's cancellation properties, the terminal error, `Completion`. Pure decisions returning an effect (`Deliver`, `CloseConsumed`, none) and an optional status reply; the executor's first-message classification (start, reply + tombstone, discard, Busy); the heartbeat kind. One terminated callback, invoked after the lock is released. |
+| `ExchangeHandle<TIn, TOut, TEntry>` | One per correlation per side; `IExchangeHandle`, `IResponseStream<TEntry>`, and the tombstone. Owns the state machine, a bounded `Channel<TEntry>`, the produce loop, the publish gate (`SemaphoreSlim(1, 1)`) and `c:N`, one-shot timers T, 3×L, L, 2×T, the public CTS, the deadline CTS (cancels in-flight publishes at T), the reply topic, liveness mode and progress, the invoker's `StreamMetadata`. The endpoint passes a factory for the consumed entry `TEntry`; produced entries are read through an internal interface on the two public produced types. |
+| `StreamingCommandInvoker<TReq, TResp>` | Configuration mirroring unary, subscribed response filters, `Dictionary<Guid, handle>`, all under one lock; the two shortcuts. |
+| `StreamingCommandExecutor<TReq, TResp>` | Configuration mirroring unary, `Dictionary<Guid, handle>` and the set of running exchanges (Busy), under one lock. |
+| Public data types | As in the ADR appendix and §2: entries, metadata, `IResponseStream<T>`, `IExchangeHandle`, `LivenessMode`, `CompleteDeliveryAttribute`, five exceptions. |
+
+### Threading
+
+- **Receive callback** is synchronous and returns a completed task: the client awaits only the last handler's task, then reads `AutoAcknowledge` (proved). Steps: topic match, lookup under the endpoint lock, `handle.OnMessage`: decode, decide, then with no lock: restart 3×L, `TryWrite` (full → overflow), set `AutoAcknowledge`, start any status publish without awaiting it. No application code runs there: `CancelAsync()` runs callbacks off the caller (proved), every TCS uses `RunContinuationsAsynchronously` (proved), channel readers resume off the writer's thread (proved), the handler starts with the only `Task.Run`.
+- **Publishing**: every message passes the gate: acquire, ask the state machine, build, stamp `__ts` (data, `alive`, `last`) from `ApplicationHlc.UpdateNowAsync(maxClockDrift: TimeSpan.MaxValue)`, call `PublishAsync` (hand-over), count data into `c:N`, restart L, release, then await the PUBACK outside the gate. The produce loop pulls the next entry only after the data PUBACK. Publishes use the deadline token. The gate releases waiters FIFO (proved).
+- **Ending order**: (1) state machine terminal; its callback, after the lock: (2) production refused by the gate check, (3) public CTS `CancelAsync()` (also the produced enumerator's token), (4) channel `TryComplete(error)`, or no error when the peer's `last` already closed it (proved: buffered items are delivered first, then the same exception instance), (5) stop 3×L and L, ack-all, free the Busy slot, start 2×T, (6) resolve `Completion`.
+- **Locks** nest endpoint → handle → state machine; none is held across an await or a callback.
+- **Lifetimes**: handlers attached once under the endpoint lock (invoker: first invocation; executor: `StartAsync`), detached on dispose; registration checks `_disposed` under that lock; session loss snapshots handles under it and fails them outside. The only long-running work is the produce loop (invoker: after the first PUBACK, forced to yield so the call returns; executor: inside the handler's `Task.Run`).
+
+### Touch points in existing code
+
+1. New public `IMqttSessionMonitor` (`Azure.Iot.Operations.Protocol`); `MqttSessionClient` implements it, and `FinalizeSessionAsync` (MqttSessionClient.cs:864) invokes each `SessionLostAsync` handler in isolation (proved: a throwing handler stops the rest of a multicast).
+2. `AkriSystemProperties.Stream` (public, the integration tests use it), added to `IsReservedUserProperty`.
+3. Unary `CommandInvoker` (sets `AutoAcknowledge` at :235) and `CommandExecutor` (:124) return first when `__stream` is present.
+4. Reused, not copied: `ExtendedResponse<T>.ApplicationError*UserDataKey`, `ProtocolVersion`, `GuidExtensions`, `MqttTopicProcessor`, `AttributeRetriever`, `CommandTopicAttribute`, `ServiceGroupIdAttribute`. The unary topic helpers are private, so their ~80 lines are mirrored.
+
+### Spec gaps and questions (proposal in bold)
+
+1. Tests need to inject `ManualTimeProvider`: **public `TimeProvider TimeProvider { get; init; } = TimeProvider.System` on both endpoints** (new public API). An internal setter would be a test-only member.
+2. Error kinds: **Overflow, Incomplete → `StateInvalid`; NoAvailableStreaming{Executor,Invoker} (Busy included), session lost, publish rejected or thrown → `MqttError`; unknown status → `UnknownError`; application and execution failure → `ExecutionException`; 400/415/505 as vanilla**, so our 400/415 replies carry `__propName`/`__propVal` like vanilla.
+3. Unary features with no ADR counterpart, **not carried**: `ExecutionTimeout`, the dispatcher (so `StartAsync(CancellationToken)`, without `preferredDispatchConcurrency`), HLC `UpdateWithOtherAsync` on receive, `__invId`, cloud events, re-subscribing after a session loss. `ExecutorId` only feeds unary's cache (CommandExecutor.cs:151); in streaming it would be dead: **drop it**.
+4. A request-direction message without a usable `timeout_length` (malformed first message) still gets a reply and a tombstone: **use the default exchange timeout (10 s)**. A received `timeout_length` or `liveness_interval` of `0` is an invalid value: **400**.
+5. `DisposeAsync` with live exchanges: **end each locally with `Cancellation`, sending nothing**, as unary cancels pending calls.
+6. `InvokeStreamingCommandAsync`'s token: **covers the call until it returns**; afterwards `IExchangeHandle.CancelAsync`. A shortcut's token cancels its exchange.
+7. `CancelAsync`: **completes when the exchange has ended, whatever the outcome; the outcome is on `Completion`**.
+8. A non-positive manual `MessageExpiry`: **fails the producing stream (`ConfigurationInvalid`, `Failed` sent)**.
+9. Batched shortcut: **factory arguments `(batchIndex, batchSize)`; requires `1 ≤ batchSize ≤ StreamBufferLimit`**. Setting `LivenessMode` on an invoker's handle throws.
+
+### Size estimate
+
+About 4,200 lines under `Streaming/` with docs (public types 550, codec 450, errors 200, deduplicator 90, ack tracker 110, state machine 550, handle 750, invoker 650, executor 600); shared edits ~60.
+
+## Traceability (skeleton)
+
+| ADR rule | Code | Test |
+| --- | --- | --- |
+| Requirements: ≥1 request (empty fails locally), empty response stream, index exposed, concurrent exchanges | | |
+| Exchange completion: graceful only when both streams closed | | |
+| Invoker: subscribe first, return after first PUBACK, later send errors → `Failed` | | |
+| Executor: handler once per exchange; `MaxConcurrentExchanges` → 503 + tombstone; invoker reports `NoAvailableStreamingExecutor` (remote) | | |
+| `__stream` grammar, canonical `<uint>`, direction fields | | |
+| Message properties: `__protVer` (missing → 505), expiry, `__ts`, response topic + `$partition`, payload only on data, no `__apErr`/`$high_priority` | | |
+| Exchange lifetime: terminal ignores all but `Canceled` re-answer; tombstone 2×T | | |
+| Unknown correlation (invoker discards; executor data/takeover, `last` 0 → 400, `last` > 0 → 412, `Canceled`, others) | | |
+| De-duplication, takeover reclaimed watermark (TLA+ fix 4) | | |
+| Acknowledgement: auto on buffer entry, manual executor-only, ack-all at end, redeliveries | | |
+| `last` receipt: not surfaced, new data after `last` → 400, repeated `last` ignored | | |
+| Publishing order, `c:N`, only data waits for PUBACK; executor replies to the latest response topic | | |
+| Flow control: pacing, rejected PUBACK → `Failed`, buffer limit, overflow 429, batch pull | | |
+| Strict completeness, `[CompleteDelivery]`, `alive` gated by timestamp (TLA+ fix 1), takeover rejected | | |
+| Exchange timeout: default, rounding, 4,294,967 s limit, start points, `timeout_length` | | |
+| Message expiry: data default and cap, `last`/status remaining T, `alive` L, never 0, nothing after T | | |
+| Liveness: heartbeats by state, 3×L → 408, reported-progress mode | | |
+| Cancellation: sending, canceling, receiving (all states), user properties (TLA+ fix 5) | | |
+| Error handling: violations, `Failed` (application/execution), status table, unknown code | | |
+| Reporting errors: every row of the table | | |
+| Disconnection: takeover, `no matching subscribers` both directions, session loss | | |
+| TLA+ repro traces 1, 2, 3, 4, 5a, 5b | | |
+| §2: `IMqttSessionMonitor`, unary `__stream` guards, `__ts` under the gate, shortcuts end early → cancel | | |
+
+## Commits
+
+| Commit | Summary |
+| --- | --- |
+| `bd969311a` | ADR 25 spec and TLA+ validation copied from `maxim/dotnet-rpc-streaming`. |
+| (step 0) | Design note, traceability skeleton. |
