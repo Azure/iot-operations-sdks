@@ -9,8 +9,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 {
     internal enum ExchangeState
     {
-        // Executor only: before the message that begins the exchange.
-        New,
         Active,
         Canceling,
         Completed,
@@ -62,7 +60,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             _strict = strict;
             _terminated = terminated;
             _deduplicator = new HlcDeduplicator(reclaimsAfterTakeover: isExecutor);
-            _state = isExecutor ? ExchangeState.New : ExchangeState.Active;
         }
 
         internal Task Completion => _completion.Task;
@@ -118,14 +115,14 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
         }
 
-        // Executor: applies the unknown-correlation rules to the message that may begin the exchange. No reply and no effect means
-        // discard; a reply without Deliver leaves a tombstone.
+        // Executor: applies the unknown-correlation rules to the message that may begin the exchange, on a new state machine. No
+        // reply and no effect means discard; a reply without Deliver leaves a tombstone.
         internal Decision Begin<T>(StreamPacket<T> packet, bool atCapacity)
             where T : class
         {
             return Decide(() =>
             {
-                if (_state != ExchangeState.New || packet.ResponseTopic == null)
+                if (packet.ResponseTopic == null)
                 {
                     return default;
                 }
@@ -147,7 +144,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 }
 
                 // Strict completeness rejects a takeover here: the first entry must be index 0.
-                _state = ExchangeState.Active;
                 Decision decision = OnData(packet);
                 if (decision.Effect == Effect.Deliver && atCapacity)
                 {
@@ -282,44 +278,27 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
         internal Decision ExchangeTimedOut(TimeSpan exchangeTimeout)
         {
-            return Decide(() => _state switch
-            {
-                ExchangeState.Active => Terminate(ExchangeState.TimedOut, StreamingErrors.ExchangeTimeout(exchangeTimeout)),
-                ExchangeState.Canceling => Terminate(ExchangeState.Canceled, StreamingErrors.Canceled(isRemote: false)),
-                _ => default,
-            });
+            return Decide(() => EndActive(ExchangeState.TimedOut, StreamingErrors.ExchangeTimeout(exchangeTimeout)));
         }
 
         // Nothing heard from the peer for 3 × the liveness interval. A canceling side has already announced its cancellation.
         internal Decision LivenessTimedOut(TimeSpan livenessInterval)
         {
-            return Decide(() =>
-            {
-                if (_state != ExchangeState.Active)
-                {
-                    return _state == ExchangeState.Canceling ? Terminate(ExchangeState.Canceled, StreamingErrors.Canceled(isRemote: false)) : default;
-                }
-
-                AkriMqttException error = StreamingErrors.LivenessTimeout(livenessInterval);
-                return Terminate(ExchangeState.TimedOut, error, new StatusReply(StreamHeaderCodec.Unresponsive, 0, error.Message));
-            });
+            AkriMqttException error = StreamingErrors.LivenessTimeout(livenessInterval);
+            return Decide(() => EndActive(ExchangeState.TimedOut, error, new StatusReply(StreamHeaderCodec.Unresponsive, 0, error.Message)));
         }
 
         // The broker answered `no matching subscribers`: no peer is left, including one that could answer a cancellation.
         internal Decision PeerUnreachable(AkriMqttException error)
         {
-            return Decide(() => _state switch
-            {
-                ExchangeState.Active => Terminate(ExchangeState.Failed, error),
-                ExchangeState.Canceling => Terminate(ExchangeState.Canceled, StreamingErrors.Canceled(isRemote: false)),
-                _ => default,
-            });
+            return Decide(() => EndActive(ExchangeState.Failed, error));
         }
 
-        // A local failure: this side's stream or publish failed, or its session was lost. The reply, if any, is best effort.
+        // A local failure: this side's stream or publish failed, or its session was lost. The reply, if any, is best effort, and is
+        // dropped after this side's last, whose result is final.
         internal Decision Failed(AkriMqttException error, StatusReply? reply = null)
         {
-            return Decide(() => Fail(error, reply));
+            return Decide(() => Fail(error, _producedClosed ? null : reply));
         }
 
         // Ends the exchange locally as canceled, sending nothing.
@@ -420,6 +399,17 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         private Decision Fail(AkriMqttException error, StatusReply? reply)
         {
             return _state < ExchangeState.Completed ? Terminate(ExchangeState.Failed, error, reply) : default;
+        }
+
+        // A timeout or a lost peer ends an active exchange as given, and a canceling one as canceled without confirmation.
+        private Decision EndActive(ExchangeState state, AkriMqttException error, StatusReply? reply = null)
+        {
+            return _state switch
+            {
+                ExchangeState.Active => Terminate(state, error, reply),
+                ExchangeState.Canceling => Terminate(ExchangeState.Canceled, StreamingErrors.Canceled(isRemote: false)),
+                _ => default,
+            };
         }
 
         private Decision Violation(StatusReply reply)

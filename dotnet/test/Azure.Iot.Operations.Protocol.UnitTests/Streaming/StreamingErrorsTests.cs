@@ -19,7 +19,6 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             { 415, 2, ["__propName=Content Type", "__propVal=text/plain"], typeof(AkriMqttException), AkriMqttErrorKind.HeaderInvalid },
             { 505, 0, ["__supProtMajVer=1 2", "__requestProtVer=3.0"], typeof(AkriMqttException), AkriMqttErrorKind.UnsupportedVersion },
             { 429, 7, [], typeof(StreamOverflowException), AkriMqttErrorKind.StateInvalid },
-            { 499, 0, ["reason=done"], typeof(AkriMqttException), AkriMqttErrorKind.Cancellation },
             { 412, 1, ["__stMsg=lost"], typeof(StreamIncompleteException), AkriMqttErrorKind.StateInvalid },
             { 408, 0, [], typeof(AkriMqttException), AkriMqttErrorKind.Timeout },
             { 503, 0, [], typeof(NoAvailableStreamingExecutorException), AkriMqttErrorKind.MqttError },

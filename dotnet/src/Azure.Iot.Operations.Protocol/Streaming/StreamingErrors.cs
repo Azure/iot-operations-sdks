@@ -14,7 +14,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         internal const string ExchangeTimeoutName = "ExchangeTimeout";
         internal const string LivenessIntervalName = "LivenessInterval";
 
-        // The error a received status reports, for every status except Canceled while this side is canceling.
+        // The error a received status reports. Canceled is decided by the state machine, which knows who canceled first.
         internal static AkriMqttException FromStatus(int code, uint index, MqttApplicationMessage message)
         {
             string? text = StreamHeaderCodec.Property(message, AkriSystemProperties.StatusMessage);
@@ -26,7 +26,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 StreamHeaderCodec.BadRequest or StreamHeaderCodec.UnsupportedMediaType or StreamHeaderCodec.VersionNotSupported =>
                     ProtocolViolation(code, text, name => StreamHeaderCodec.Property(message, name), isRemote: true),
                 StreamHeaderCodec.Overflow => Overflow(index, isRemote: true, text),
-                StreamHeaderCodec.Canceled => Canceled(isRemote: true),
                 StreamHeaderCodec.Incomplete => IncompleteReceived(index, text),
                 StreamHeaderCodec.Unresponsive => Unresponsive(text),
                 StreamHeaderCodec.Busy => Busy(text),

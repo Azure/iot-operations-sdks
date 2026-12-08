@@ -14,7 +14,8 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
     // HlcDeduplicatorTests); s<code>[+<reason>] is a peer status, with an optional cancellation reason; bad<i> is data with an
     // unsupported version; noresp is data without a response topic. On the executor the first message goes through Begin, and a
     // "busy:" prefix marks the executor as at capacity. Local events: cancel, closed (this side's last was sent), ovf<i>, T
-    // (exchange timeout), L (liveness timeout), nms (no matching subscribers), fail, abort, hb (next heartbeat).
+    // (exchange timeout), L (liveness timeout), nms (no matching subscribers), fail (no reply), failr (with a Failed reply), abort,
+    // hb (next heartbeat).
     //
     // Outcomes: deliver, close, - (nothing), <code>/<index> (status reply), and for hb: Alive, Last, Cancel or None.
     public class ExchangeStateMachineTests
@@ -77,6 +78,8 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         [InlineData("inv", false, "bad3", "505/3", "Failed")]
         [InlineData("inv", false, "nms", "-", "Failed")]
         [InlineData("inv", false, "fail", "-", "Failed")]
+        [InlineData("inv", false, "failr", "500/0", "Failed")]
+        [InlineData("inv", false, "closed failr", "- -", "Failed")]
         [InlineData("inv", false, "d0@E1 abort", "deliver -", "Canceled")]
         [InlineData("inv", false, "T d0@E1 last1@E2 s500 bad1 L", "- - - - - -", "TimedOut")]
         // Executor: the message that may begin an exchange.
@@ -84,9 +87,9 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         [InlineData("exe", false, "d1@I2", "deliver", "Active")]
         [InlineData("exe", false, "bad3", "505/3", "Failed")]
         [InlineData("exe", false, "last0@I1", "400/0", "Failed")]
-        [InlineData("exe", false, "alive0@I1", "-", "New")]
-        [InlineData("exe", false, "s500", "-", "New")]
-        [InlineData("exe", false, "noresp", "-", "New")]
+        [InlineData("exe", false, "alive0@I1", "-", "Active")]
+        [InlineData("exe", false, "s500", "-", "Active")]
+        [InlineData("exe", false, "noresp", "-", "Active")]
         [InlineData("exe", false, "s499 s499", "499/0 499/0", "Canceled")]
         [InlineData("exe", false, "busy:d0@I1 d1@I2", "503/0 -", "Failed")]
         [InlineData("exe", false, "busy:bad3", "505/3", "Failed")]
@@ -246,7 +249,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
                 TaskStatus.RanToCompletion => "Completed",
                 TaskStatus.Canceled => "Canceled",
                 TaskStatus.Faulted => Machine.HasTimedOut ? "TimedOut" : "Failed",
-                _ => Machine.NextHeartbeat().Kind switch { Heartbeat.Cancel => "Canceling", Heartbeat.None => "New", _ => "Active" },
+                _ => Machine.NextHeartbeat().Kind == Heartbeat.Cancel ? "Canceling" : "Active",
             };
 
             internal string Step(string step)
@@ -259,6 +262,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
                     case "L": return Format(Machine.LivenessTimedOut(TimeSpan.FromSeconds(1)));
                     case "nms": return Format(Machine.PeerUnreachable(StreamingErrors.NoExecutor()));
                     case "fail": return Format(Machine.Failed(StreamingErrors.StreamFailed(new InvalidOperationException("boom"))));
+                    case "failr": return Format(Machine.Failed(StreamingErrors.PublishFailed(MqttClientPublishReasonCode.NotAuthorized, null), new StatusReply(500, 0, "rejected")));
                     case "abort": return Format(Machine.Abort());
                     case "hb": return Machine.NextHeartbeat().Kind.ToString();
                 }
