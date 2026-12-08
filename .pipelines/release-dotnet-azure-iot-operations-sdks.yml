@@ -79,10 +79,10 @@ extends:
                       artifactName: dotnet-${{ package }}-package
                 steps:
                   - checkout: self
-                    displayName: Checkout package version discovery source
+                    displayName: Checkout release source
                     clean: true
                     fetchDepth: 0
-                    fetchTags: true
+                    fetchTags: false
                     path: s/iot-operations-sdks
 
                   - task: UseDotNet@2
@@ -106,8 +106,6 @@ extends:
                         throw "Unknown package: $env:PACKAGE_SHORT_NAME"
                       }
 
-                      $discoveryCommit = git rev-parse HEAD
-                      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
                       $propertiesJson = dotnet msbuild $project -nologo -property:Configuration=Release -getProperty:PackageId,PackageVersion,IsPackable
                       if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
                       $properties = ($propertiesJson -join "`n" | ConvertFrom-Json).Properties
@@ -118,74 +116,21 @@ extends:
                       if ($version -cnotmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$') {
                         throw "Unsupported package version '$version' in $project."
                       }
-                      $tag = "dotnet/$env:PACKAGE_SHORT_NAME/$version"
-
-                      Write-Host "Version discovery branch: $env:BUILD_SOURCEBRANCH"
-                      Write-Host "Version discovery commit: $discoveryCommit"
-                      Write-Host "Project: $project"
-                      Write-Host "Version: $version"
-                      Write-Host "Derived release tag: $tag"
-
-                      $tagCommit = git rev-parse --verify --end-of-options "refs/tags/$tag^{commit}"
-                      if ($LASTEXITCODE -ne 0) {
-                        throw "Release tag '$tag' does not exist or does not resolve to a commit. Create it before running this pipeline."
-                      }
-                      git checkout --detach $tagCommit
-                      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-                      Write-Host "##vso[task.setvariable variable=projectToRelease]$project"
-                      Write-Host "##vso[task.setvariable variable=expectedPackageId]$($properties.PackageId)"
-                      Write-Host "##vso[task.setvariable variable=packageVersion]$version"
-                      Write-Host "##vso[task.setvariable variable=releaseTag]$tag"
-                    name: deriveTag
-                    displayName: Derive release tag from project version and checkout tag
-                    workingDirectory: $(Pipeline.Workspace)\s\iot-operations-sdks
-                    env:
-                      PACKAGE_SHORT_NAME: ${{ package }}
-
-                  - pwsh: |
-                      $ErrorActionPreference = 'Stop'
 
                       $releaseMode = if ([bool]::Parse($env:DRY_RUN)) { 'dry-run' } else { 'publish' }
                       $sdkCommit = git rev-parse HEAD
                       if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
                       Write-Host "Release mode: $releaseMode"
-                      Write-Host "Project: $env:PROJECT_TO_RELEASE"
-                      Write-Host "Package version: $env:RELEASE_VERSION"
-                      Write-Host "Derived release tag: $env:RELEASE_TAG"
+                      Write-Host "Project: $project"
+                      Write-Host "Package version: $version"
                       Write-Host "Pipeline YAML source: $env:BUILD_SOURCEBRANCH"
                       Write-Host "Pipeline YAML commit: $env:BUILD_SOURCEVERSION"
                       Write-Host "Checked-out source commit: $sdkCommit"
 
-                      $tagCommit = git rev-parse --verify --end-of-options "refs/tags/$env:RELEASE_TAG^{commit}"
-                      if ($LASTEXITCODE -ne 0) {
-                        Write-Host "##vso[task.logissue type=error]Could not resolve release tag '$env:RELEASE_TAG' to a commit."
-                        exit 1
-                      }
-
-                      Write-Host "Requested tag commit: $tagCommit"
-                      if ($sdkCommit -cne $tagCommit) {
-                        Write-Host "##vso[task.logissue type=error]Checkout commit '$sdkCommit' does not match release tag '$env:RELEASE_TAG' commit '$tagCommit'."
-                        exit 1
-                      }
-
-                      $propertiesJson = dotnet msbuild $env:PROJECT_TO_RELEASE -nologo -property:Configuration=Release -getProperty:PackageId,PackageVersion,IsPackable
-                      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-                      $properties = ($propertiesJson -join "`n" | ConvertFrom-Json).Properties
-                      if ($properties.IsPackable -ine 'true') {
-                        throw "Selected project is not packable: $env:PROJECT_TO_RELEASE"
-                      }
-                      if ($properties.PackageId -cne $env:EXPECTED_PACKAGE_ID) {
-                        throw "Tagged project package ID '$($properties.PackageId)' does not match discovered package ID '$env:EXPECTED_PACKAGE_ID'."
-                      }
-                      if ($properties.PackageVersion -cne $env:RELEASE_VERSION) {
-                        throw "Tag version '$env:RELEASE_VERSION' does not match $($properties.PackageId) project version '$($properties.PackageVersion)'."
-                      }
-
                       $releaseDir = Join-Path $env:BUILD_ARTIFACTSTAGINGDIRECTORY 'esrp-release'
                       New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
-                      dotnet pack $env:PROJECT_TO_RELEASE --configuration Release --output $releaseDir -p:ContinuousIntegrationBuild=true
+                      dotnet pack $project --configuration Release --output $releaseDir -p:ContinuousIntegrationBuild=true
                       if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
                       $packages = @(Get-ChildItem -LiteralPath $releaseDir -Filter '*.nupkg' -File)
@@ -206,8 +151,8 @@ extends:
                           $reader.Dispose()
                         }
                         if ($nuspec.package.metadata.id -cne $properties.PackageId -or
-                            $nuspec.package.metadata.version -cne $env:RELEASE_VERSION) {
-                          throw 'NuGet package identity does not match the selected project and release tag.'
+                            $nuspec.package.metadata.version -cne $version) {
+                          throw 'NuGet package identity does not match the selected project.'
                         }
                       } finally {
                         $archive.Dispose()
@@ -217,10 +162,7 @@ extends:
                     displayName: Log release sources, validate version, and pack project
                     workingDirectory: $(Pipeline.Workspace)\s\iot-operations-sdks
                     env:
-                      PROJECT_TO_RELEASE: $(projectToRelease)
-                      EXPECTED_PACKAGE_ID: $(expectedPackageId)
-                      RELEASE_VERSION: $(packageVersion)
-                      RELEASE_TAG: $(releaseTag)
+                      PACKAGE_SHORT_NAME: ${{ package }}
                       DRY_RUN: ${{ parameters.dry_run }}
 
                   - ${{ if not(parameters.dry_run) }}:

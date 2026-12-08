@@ -54,11 +54,9 @@ with certificate profile `CP-401405` and for NuGet package distribution.
 
 1. Update each package's project version as needed and merge the changes.
 
-1. For each package to release, create a tag using `dotnet/{package}/{version}`.
-   The version must match that project's evaluated `PackageVersion`, including
-   any prerelease suffix, on the branch or commit selected when queuing the
-   pipeline. Tags may point to different commits, and packages may have different
-   versions. The pipeline derives existing tag names; it does not create tags.
+1. Choose the packages to release. Each package uses its project's evaluated
+   `PackageVersion` on the branch or commit selected when queuing the pipeline.
+   Packages may have different versions. No GitHub release tags are required.
 
    | Package | Project |
    | --- | --- |
@@ -69,29 +67,26 @@ with certificate profile `CP-401405` and for NuGet package distribution.
    | `templates` | `dotnet/templates/Azure.Iot.Operations.Templates.csproj` |
    | `protocolcompiler` | `wot-codegen/src/Azure.Iot.Operations.ProtocolCompiler/Azure.Iot.Operations.ProtocolCompiler.csproj` |
 
-   For example: `dotnet/mqtt/1.2.1`. The DTDL-based compiler under `codegen/`,
-   samples, tests, and internal tooling are not release targets. Project references
-   are built as needed but are not published as separate packages.
+   The DTDL-based compiler under `codegen/`, samples, tests, and internal tooling
+   are not release targets. Project references are built as needed but are not
+   published as separate packages.
 
 1. Queue the pipeline with **Branch/tag** selecting the pipeline YAML revision
-   and package version discovery source (`main` normally). In **Packages to release**
+   and release source (`main` normally). In **Packages to release**
    (`packages`), select any subset
    of the packages above. At least one must be selected; none are selected by
-   default. There are no release-tag inputs.
+   default.
 
    Each selected package has an isolated build job that evaluates its project's
-   `PackageVersion` using MSBuild on the selected pipeline source commit, derives
-   `dotnet/{package}/{version}`, and checks out that tag before packaging.
-   For example, an MQTT `PackageVersion` of `1.2.1` selects
-   `dotnet/mqtt/1.2.1`. Prerelease suffixes and the templates project's explicit
+   `PackageVersion` using MSBuild and builds from the selected pipeline source
+   commit. Prerelease suffixes and the templates project's explicit
    `PackageVersion` are respected. To release an older version, choose a pipeline
    source revision whose project files declare that version.
 
    **Dry run** (`dry_run`) defaults to `true`: build and package without signing
    or publishing. Both modes reject an empty selection and, for each selected
-   package, require its derived tag to exist, verify the checkout matches that
-   tag's commit, validate the tagged project's package ID and version against
-   the discovery source, and inspect the resulting package identity. Run names
+   package, validate that the project is packable and its version is supported,
+   and inspect the resulting package identity against the project. Run names
    identify the selected packages and mode; each package's log records its
    version, source commit, and pipeline YAML revision.
 
