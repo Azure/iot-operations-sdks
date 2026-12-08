@@ -288,7 +288,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             return new StatusReply(Failed, 0, error.Message, properties);
         }
 
-        private static StatusReply HeaderViolation(int code, uint index, string message, string? name, string? value)
+        internal static StatusReply HeaderViolation(int code, uint index, string message, string? name, string? value)
         {
             Dictionary<string, string> properties = [];
             if (name != null)
