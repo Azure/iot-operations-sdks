@@ -442,18 +442,22 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.Equal((AkriMqttErrorKind.Timeout, "ExchangeTimeout"), (error.Kind, error.TimeoutName));
         }
 
-        // A call's topic tokens take precedence over the invoker's defaults.
+        // A call's topic tokens take precedence over the invoker's defaults, and its responses still arrive.
         [Fact]
         public async Task CallTopicTokensOverrideTheDefaults()
         {
             InMemoryMqttBroker broker = new();
             WireTap tap = await WireTap.CreateAsync(broker, "tokens/#");
+            await using TokenExecutor executor = new(new(), await broker.ConnectClientAsync("executor")) { OnStreamingCommandReceived = (requests, _, _) => Echo(requests) };
+            await executor.StartAsync();
             await using TokenInvoker invoker = new(new(), await broker.ConnectClientAsync("invoker"));
             invoker.TopicTokenMap["ex:site"] = "default";
 
-            await invoker.InvokeStreamingCommandAsync(Requests("a"), additionalTopicTokenMap: new() { ["ex:site"] = "call" });
-            await broker.WaitForIdleAsync();
+            var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(Requests("a"), additionalTopicTokenMap: new() { ["ex:site"] = "call" });
 
+            Assert.Equal(["echo a"], (await ReadAllAsync(responses.Entries).WaitAsync(Wait)).Select(r => r.Payload));
+            await exchange.Completion.WaitAsync(Wait);
+            await broker.WaitForIdleAsync();
             Assert.All(tap.Messages, m => Assert.Equal("tokens/call", m.Topic));
             Assert.NotEmpty(tap.Messages);
         }
@@ -755,6 +759,9 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
 
         [CommandTopic("tokens/{ex:site}")]
         private sealed class TokenInvoker(ApplicationContext context, IMqttPubSubClient client) : StreamingCommandInvoker<string, string>(context, client, "tokens", Serializer);
+
+        [CommandTopic("tokens/{ex:site}")]
+        private sealed class TokenExecutor(ApplicationContext context, IMqttPubSubClient client) : StreamingCommandExecutor<string, string>(context, client, "tokens", Serializer);
 
         // Never acknowledges a publish, and completes it inline when its token is canceled.
         private sealed class UnackedClient(IMqttPubSubClient inner) : IMqttPubSubClient

@@ -150,9 +150,13 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             (TimeSpan timeout, TimeSpan? liveness) = Durations(exchangeTimeout, livenessInterval);
             Guid id = correlationId ?? Guid.NewGuid();
             Dictionary<string, string> tokens = new(TopicTokenMap);
+
+            // The response subscription leaves the tokens this call overrides as wildcards, so it matches this call's response topic.
+            Dictionary<string, string> subscribedTokens = new(TopicTokenMap);
             foreach (KeyValuePair<string, string> token in additionalTopicTokenMap ?? [])
             {
                 tokens[token.Key] = token.Value;
+                subscribedTokens.Remove(token.Key);
             }
 
             ThrowIfInvalid(RequestTopicPattern, nameof(RequestTopicPattern), tokens);
@@ -167,7 +171,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             Attach();
             try
             {
-                await SubscribeAsNeededAsync(GetTopic(responsePattern, TopicTokenMap), cancellationToken).ConfigureAwait(false);
+                await SubscribeAsNeededAsync(GetTopic(responsePattern, subscribedTokens), cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
