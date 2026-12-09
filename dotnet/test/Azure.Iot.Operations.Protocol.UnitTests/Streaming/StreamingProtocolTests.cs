@@ -443,12 +443,13 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         }
 
         // A call's topic tokens take precedence over the invoker's defaults, and its responses still arrive, also for a value spanning several levels.
+        // The response subscription wildcards each level, so it also serves another value with as many levels.
         [Theory]
-        [InlineData("default", "call")]
-        [InlineData("west/building22", "west/building22")]
-        [InlineData("default", "west/building22")]
-        [InlineData(null, "west/building22")]
-        public async Task CallTopicTokensOverrideTheDefaults(string? defaultValue, string callValue)
+        [InlineData("default", "call", "other")]
+        [InlineData("west/building22", "west/building22", "east/b2")]
+        [InlineData("default", "west/building22", "east/b2")]
+        [InlineData(null, "west/building22", "east/b2")]
+        public async Task CallTopicTokensOverrideTheDefaults(string? defaultValue, string callValue, string sameDepthValue)
         {
             InMemoryMqttBroker broker = new();
             WireTap tap = await WireTap.CreateAsync(broker, "tokens/#");
@@ -470,6 +471,10 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             await broker.WaitForIdleAsync();
             Assert.All(tap.Messages, m => Assert.Equal($"tokens/{callValue}", m.Topic));
             Assert.NotEmpty(tap.Messages);
+
+            InMemoryMqttClient probe = await broker.ConnectClientAsync("probe");
+            MqttClientPublishResult reach = await probe.PublishAsync(new MqttApplicationMessage($"clients/invoker/tokens/{sameDepthValue}", MqttQualityOfServiceLevel.AtLeastOnce));
+            Assert.Equal(MqttClientPublishReasonCode.Success, reach.ReasonCode);
         }
 
         // The exchange timeout runs on the monotonic clock: a step of the wall clock neither stops sending nor shortens the exchange.

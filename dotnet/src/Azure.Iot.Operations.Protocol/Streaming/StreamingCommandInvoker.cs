@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading;
@@ -153,20 +154,13 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             Guid id = correlationId ?? Guid.NewGuid();
             Dictionary<string, string> tokens = new(TopicTokenMap);
 
-            // The response subscription leaves the tokens this call overrides as wildcards, so it matches this call's response topic.
-            // '+' matches exactly one topic level, so a value spanning several levels stays concrete.
+            // The response subscription turns each level of a value this call supplies into '+', so it matches this call's
+            // response topic and one subscription serves every call whose values have the same number of levels.
             Dictionary<string, string> subscribedTokens = new(TopicTokenMap);
             foreach (KeyValuePair<string, string> token in additionalTopicTokenMap ?? [])
             {
                 tokens[token.Key] = token.Value;
-                if (token.Value.Contains('/'))
-                {
-                    subscribedTokens[token.Key] = token.Value;
-                }
-                else
-                {
-                    subscribedTokens.Remove(token.Key);
-                }
+                subscribedTokens[token.Key] = string.Join('/', Enumerable.Repeat("+", token.Value.Split('/').Length));
             }
 
             ThrowIfInvalid(RequestTopicPattern, nameof(RequestTopicPattern), tokens);
