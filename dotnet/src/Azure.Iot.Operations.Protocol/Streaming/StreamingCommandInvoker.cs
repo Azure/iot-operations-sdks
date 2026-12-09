@@ -464,7 +464,8 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             bool finished = false;
             try
             {
-                await using IAsyncEnumerator<StreamingExtendedResponse<TResp>> entries = responses.Entries.GetAsyncEnumerator(cancellationToken);
+                IAsyncEnumerator<StreamingExtendedResponse<TResp>> entries = responses.Entries.GetAsyncEnumerator(cancellationToken);
+                await using ConfiguredAsyncDisposable disposeEntries = entries.ConfigureAwait(false);
                 for (int taken = 1; await NextAsync(entries, cancellationToken).ConfigureAwait(false); taken++)
                 {
                     yield return entries.Current.Payload;
