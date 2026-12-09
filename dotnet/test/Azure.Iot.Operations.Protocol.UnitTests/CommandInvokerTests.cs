@@ -106,6 +106,9 @@ namespace Azure.Iot.Operations.Protocol.UnitTests
 
             stub.TopicTokenMap["invokerClientId"] = "mockClient";
 
+            // A default the call overrides: the call's executorId must win, and the response subscription must still match it.
+            stub.TopicTokenMap["executorId"] = "default";
+
             var invokeTask = stub.InvokeCommandAsync("req Payload", additionalTopicTokenMap: new Dictionary<string, string> { { "executorId", "stubServer" } });
             Assert.Equal("not-uns/prefix/mockClient/command/+/mockCommand", mock.SubscribedTopicReceived);
             Assert.Equal("command/stubServer/mockCommand", mock.MessagePublished.Topic);
