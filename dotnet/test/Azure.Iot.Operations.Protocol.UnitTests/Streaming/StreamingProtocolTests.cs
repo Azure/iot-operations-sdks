@@ -442,23 +442,33 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.Equal((AkriMqttErrorKind.Timeout, "ExchangeTimeout"), (error.Kind, error.TimeoutName));
         }
 
-        // A call's topic tokens take precedence over the invoker's defaults, and its responses still arrive.
-        [Fact]
-        public async Task CallTopicTokensOverrideTheDefaults()
+        // A call's topic tokens take precedence over the invoker's defaults, and its responses still arrive, also for a value spanning several levels.
+        [Theory]
+        [InlineData("default", "call")]
+        [InlineData("west/building22", "west/building22")]
+        [InlineData("default", "west/building22")]
+        [InlineData(null, "west/building22")]
+        public async Task CallTopicTokensOverrideTheDefaults(string? defaultValue, string callValue)
         {
             InMemoryMqttBroker broker = new();
             WireTap tap = await WireTap.CreateAsync(broker, "tokens/#");
             await using TokenExecutor executor = new(new(), await broker.ConnectClientAsync("executor")) { OnStreamingCommandReceived = (requests, _, _) => Echo(requests) };
+
+            // '+' in the executor's filter matches one level only.
+            executor.TopicTokenMap["ex:site"] = callValue;
             await executor.StartAsync();
             await using TokenInvoker invoker = new(new(), await broker.ConnectClientAsync("invoker"));
-            invoker.TopicTokenMap["ex:site"] = "default";
+            if (defaultValue != null)
+            {
+                invoker.TopicTokenMap["ex:site"] = defaultValue;
+            }
 
-            var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(Requests("a"), additionalTopicTokenMap: new() { ["ex:site"] = "call" });
+            var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(Requests("a"), additionalTopicTokenMap: new() { ["ex:site"] = callValue });
 
             Assert.Equal(["echo a"], (await ReadAllAsync(responses.Entries).WaitAsync(Wait)).Select(r => r.Payload));
             await exchange.Completion.WaitAsync(Wait);
             await broker.WaitForIdleAsync();
-            Assert.All(tap.Messages, m => Assert.Equal("tokens/call", m.Topic));
+            Assert.All(tap.Messages, m => Assert.Equal($"tokens/{callValue}", m.Topic));
             Assert.NotEmpty(tap.Messages);
         }
 

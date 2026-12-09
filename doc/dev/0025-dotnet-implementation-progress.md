@@ -84,11 +84,11 @@ Code: `SM` ExchangeStateMachine, `Codec` StreamHeaderCodec, `Dedup` HlcDeduplica
 
 ## Open items
 
-- Unary `CommandInvoker.InvokeCommandAsync` documents that `additionalTopicTokenMap` takes precedence over `TopicTokenMap`, but merges with `TryAdd`, so the default wins (`CommandInvoker.cs:518-524`). Failing test and fix on their own branch `maxim/dotnet-invoker-token-precedence` (b767d6848 and 4d215c7a2, which also widens the response subscription for an overridden token; pushed, no PR). The streaming invoker does not depend on it.
+- Unary `CommandInvoker.InvokeCommandAsync` documents that `additionalTopicTokenMap` takes precedence over `TopicTokenMap`, but merges with `TryAdd`, so the default wins (`CommandInvoker.cs:518-524`). Fix and failing tests in #1563 (draft), which also widens the response subscription for an overridden token, and keeps a multi-level value concrete in it because `+` matches one level. The streaming invoker does not depend on it. Pre-existing and out of scope: every endpoint wildcards an unresolved token as one `+`, and `MqttTopicProcessor.GetReplacementMap` reads tokens back by position, so a multi-level value only works where it is substituted (Go rejects `/` in token values).
 - ADR 25: "a producer whose stream would need a larger index ends it with a `Failed` status". Landed in `ExchangeHandle.Build` without a test, by decision: reaching 4,294,967,295 entries needs a test-only seam or reflection.
 - Step 5 simplicity review proposed attaching event handlers in the constructors, as unary does; rejected because §4 forbids it (a throwing `init` setter would leak them).
 - Final bugs review proposed a shared endpoint base class (about 110 lines); rejected because a public class cannot derive from an internal one, so it would add public API outside §2.
-- `HybridLogicalClock.DecodeFromString` lets `ArgumentOutOfRangeException` escape for an out-of-range timestamp segment (for example `__ts = 1e300:0:node`), so `StreamHeaderCodec.Decode` can throw from the receive callback instead of answering 400. Fix and failing test on their own branch `maxim/dotnet-hlc-decode-range`; decided: rebase onto `main` once it merges, then add a codec test for an out-of-range `__ts`.
+- `HybridLogicalClock.DecodeFromString` lets `ArgumentOutOfRangeException` escape for an out-of-range timestamp segment (for example `__ts = 1e300:0:node`), so `StreamHeaderCodec.Decode` can throw from the receive callback instead of answering 400. Fix and failing test in #1564 (draft); decided: rebase onto `main` once it merges, then add a codec test for an out-of-range `__ts`.
 
 ## Closing checks (step 7)
 
@@ -98,11 +98,11 @@ At 7faf493cb: the build, Protocol.UnitTests, the three streaming integration run
 - Protocol.UnitTests 586 passed (2 skipped), Mqtt.UnitTests 172 (1 skipped), Protocol.MetlTests 346 (1 skipped); skips are existing `Skip` attributes.
 - Live brokers (Mosquitto on 1883, faultable broker on 1884): Protocol.IntegrationTests 72 passed (2 skipped), both `RPCFaultInjectionTests` passed; Mqtt.IntegrationTests 10 passed; the 44 streaming integration tests passed three runs in a row.
 - Under `Streaming/`: no `DateTime.UtcNow` or `DateTimeOffset.UtcNow` (and no `GetUtcNow`; time is `TimeProvider` timers and timestamps, stamps the application HLC); no `.Cancel()`; one `Task.Run` (`ExchangeHandle.Run`, the executor's handler); status codes defined once (`StreamHeaderCodec.cs:55-63`); both `TaskCompletionSource`s use `RunContinuationsAsynchronously`; every `await` has `ConfigureAwait(false)`; no internal member is referenced only by tests (86 names scanned).
-- Size: 3,317 lines under `Streaming/` with docs (budget about 4,500; no file over 1,000):
+- Size: 3,325 lines under `Streaming/` with docs (budget about 4,500; no file over 1,000):
 
 | File | Lines |
 | --- | ---: |
-| StreamingCommandInvoker.cs | 669 |
+| StreamingCommandInvoker.cs | 677 |
 | ExchangeHandle.cs | 540 |
 | ExchangeStateMachine.cs | 457 |
 | StreamingCommandExecutor.cs | 419 |
@@ -165,3 +165,4 @@ Subjects, in order (hashes change on rebase).
 | Read [CompleteDelivery] where it is needed instead of copying it | Final review (simplicity): one fact, one place. |
 | Configure the await of the shortcut's enumerator disposal | Step 7 check: ConfigureAwait on every await. |
 | Docs: record step 7 | Progress doc: closing checks and size report. |
+| Keep multi-level token values concrete in the response filter | Review of #1563: `+` matches one level; same fix as unary. |

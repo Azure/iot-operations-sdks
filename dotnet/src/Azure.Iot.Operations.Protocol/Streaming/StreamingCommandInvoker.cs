@@ -154,11 +154,19 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             Dictionary<string, string> tokens = new(TopicTokenMap);
 
             // The response subscription leaves the tokens this call overrides as wildcards, so it matches this call's response topic.
+            // '+' matches exactly one topic level, so a value spanning several levels stays concrete.
             Dictionary<string, string> subscribedTokens = new(TopicTokenMap);
             foreach (KeyValuePair<string, string> token in additionalTopicTokenMap ?? [])
             {
                 tokens[token.Key] = token.Value;
-                subscribedTokens.Remove(token.Key);
+                if (token.Value.Contains('/'))
+                {
+                    subscribedTokens[token.Key] = token.Value;
+                }
+                else
+                {
+                    subscribedTokens.Remove(token.Key);
+                }
             }
 
             ThrowIfInvalid(RequestTopicPattern, nameof(RequestTopicPattern), tokens);
