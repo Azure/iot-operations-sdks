@@ -79,7 +79,7 @@ Code: `SM` ExchangeStateMachine, `Codec` StreamHeaderCodec, `Dedup` HlcDeduplica
 | TLA+ repro traces 1, 2, 3, 4, 5a, 5b | `SM`, `Dedup` | SMT "TLA+ repro 1"–"5b"; end to end: L.RedeliveredAliveDoesNotFailAStrictStream (1), P.OrphanedLastIsAnsweredWithIncomplete (2), P.ReplacementExecutorTakesOverOrRejects (3), A.ReclaimedEntryReachesTheTakeoverExecutorOnce (4), C.PeerLastAfterOwnLastCompletesACancelingExchange (5a), C.SimultaneousCancellationIsNotAnswered and UnansweredCancellationEndsCanceledAtTheExchangeTimeout (5b) |
 | §2: `IMqttSessionMonitor`, unary `__stream` guards, `__ts` under the gate, shortcuts end early → cancel | `MqttSessionClient`, `CommandInvoker`/`CommandExecutor`, `H.SendAsync`, `Inv.ExecuteStreamingAsync`/`ExecuteStreamingBatchedAsync` | MqttSessionClient_SessionLostNotifiesEveryHandlerOnceWhenOthersFail, StreamPropertyIsNotUserData, StreamingMessageIsIgnoredWithoutTouchingAutoAcknowledge, StreamingMessageWithMatchingCorrelationIsIgnored; P.UnaryAndStreamingEndpointsShareAClientAndTopic, InvokerAndExecutorShareAClient; S.SingleRequestReturnsThePayloads, EndingEarlyCancelsTheExchange, CallerCancellationEndsWithACancellationError, ArgumentsAreCheckedWhenCalled |
 | Q5 dispose; receive callback never runs application code | `Inv`/`Exe.DisposeAsyncCore`, `H.OnEnded` (`CancelAsync`) | P.DisposeEndsExchangesLocally, DisposeDuringAnInvocationFailsIt, SlowCancellationCallbackDoesNotBlockTheReceiveLoop, ExecutorHoldsNoLockWhileAnExchangeEnds |
-| Live broker: the whole public API against Mosquitto | — | Protocol.IntegrationTests Streaming*.cs (44), three runs in a row |
+| Live broker: the whole public API against Mosquitto | — | Protocol.IntegrationTests Streaming*.cs (45), three runs in a row |
 | Decision 6: a tombstone keeps only its deadline and 2×T timers | `H.Start`, `H.OnEnded` | L.EndedExchangesKeepNoLivenessTimers; P.TombstoneIsForgottenAfterTwiceTheExchangeTimeout |
 
 ## Open items
@@ -168,3 +168,4 @@ Subjects, in order (hashes change on rebase).
 | Keep multi-level token values concrete in the response filter | Review of #1563: `+` matches one level; same fix as unary. |
 | Wildcard each level of a call's token value in the response filter | #1563: one subscription per depth instead of per value. |
 | Keep tokens with a default concrete in the response filter | #1563: never wider than the invoker's defaults (generated clients subscribed to `clients/+`). |
+| Add a live-broker test for exchanges sharing a multi-level wildcard | `+/+` on Mosquitto; times out with a single `+`. |

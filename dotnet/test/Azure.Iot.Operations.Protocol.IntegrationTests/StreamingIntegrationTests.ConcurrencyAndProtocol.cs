@@ -74,6 +74,14 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
         internal sealed class CoexistStreamingExecutor(ApplicationContext applicationContext, IMqttPubSubClient mqttClient)
             : StreamingCommandExecutor<string, string>(applicationContext, mqttClient, "coexistStreaming", new Utf8JsonSerializer());
 
+        [CommandTopic("rpc/streaming/it/levels/{site}")]
+        internal sealed class MultiLevelStreamingInvoker(ApplicationContext applicationContext, IMqttPubSubClient mqttClient)
+            : StreamingCommandInvoker<string, string>(applicationContext, mqttClient, "multiLevel", new Utf8JsonSerializer());
+
+        [CommandTopic("rpc/streaming/it/levels/{site}")]
+        internal sealed class MultiLevelStreamingExecutor(ApplicationContext applicationContext, IMqttPubSubClient mqttClient)
+            : StreamingCommandExecutor<string, string>(applicationContext, mqttClient, "multiLevel", new Utf8JsonSerializer());
+
         private sealed record CpPlan(int Ordinal, string Tenant, string Device, int RequestCount, int ResponseCount, Guid CorrelationId)
         {
             public string Key => $"{Tenant}/{Device}";
@@ -622,6 +630,46 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             Assert.Equal(
                 Enumerable.Range(0, streamingExchanges).SelectMany(i => Enumerable.Range(0, requestsPerExchange).Select(j => $"s{i}:req{j}")).OrderBy(s => s, StringComparer.Ordinal),
                 streamingSeen.OrderBy(s => s, StringComparer.Ordinal));
+        }
+
+        // ---------------------------------------------------------------------------------------------------------------------
+        // 6. Concurrent exchanges whose call-only token values span two levels share the invoker's "+/+" response subscription
+        // ---------------------------------------------------------------------------------------------------------------------
+
+        [Fact]
+        public async Task MultiLevelTopicTokens_ConcurrentExchangesShareOneWildcardSubscription()
+        {
+            string testId = Guid.NewGuid().ToString("N");
+            string west = $"west-{testId}/building22";
+            string east = $"east-{testId}/building7";
+
+            await using MqttSessionClient invokerMqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
+            await using MqttSessionClient westMqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
+            await using MqttSessionClient eastMqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
+
+            // Each executor subscribes to its concrete site, since a '+' in its filter would match one level only.
+            await using MultiLevelStreamingExecutor westExecutor = new(new(), westMqttClient) { OnStreamingCommandReceived = (requests, _, _) => CpEcho(requests, "west:") };
+            westExecutor.TopicTokenMap["site"] = west;
+            await using MultiLevelStreamingExecutor eastExecutor = new(new(), eastMqttClient) { OnStreamingCommandReceived = (requests, _, _) => CpEcho(requests, "east:") };
+            eastExecutor.TopicTokenMap["site"] = east;
+            await westExecutor.StartAsync();
+            await eastExecutor.StartAsync();
+
+            // No default for {site}: it comes only from the calls, so both exchanges' responses match the invoker's one "+/+" subscription.
+            await using MultiLevelStreamingInvoker invoker = new(new(), invokerMqttClient);
+
+            async Task<List<string>> RunAsync(string site, string prefix)
+            {
+                var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(CpRequests(prefix, 3), new Dictionary<string, string> { ["site"] = site }, exchangeTimeout: TimeSpan.FromSeconds(30));
+                List<StreamingExtendedResponse<string>> received = await ReadAllAsync(responses.Entries);
+                await exchange.Completion.WaitAsync(Wait);
+                return received.Select(r => r.Payload).ToList();
+            }
+
+            List<string>[] results = await Task.WhenAll(RunAsync(west, "w"), RunAsync(east, "e")).WaitAsync(Wait);
+
+            Assert.Equal(["west:w:req0", "west:w:req1", "west:w:req2"], results[0]);
+            Assert.Equal(["east:e:req0", "east:e:req1", "east:e:req2"], results[1]);
         }
 
         // ---------------------------------------------------------------------------------------------------------------------
