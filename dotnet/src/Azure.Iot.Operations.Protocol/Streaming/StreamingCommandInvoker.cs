@@ -154,13 +154,15 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             Guid id = correlationId ?? Guid.NewGuid();
             Dictionary<string, string> tokens = new(TopicTokenMap);
 
-            // The response subscription turns each level of a value this call supplies into '+', so it matches this call's
-            // response topic and one subscription serves every call whose values have the same number of levels.
+            // The response subscription keeps every token the invoker has a default for, so it is never wider than the invoker's
+            // own topics, and turns each level of a value only this call supplies into '+', so one subscription serves every such call.
             Dictionary<string, string> subscribedTokens = new(TopicTokenMap);
             foreach (KeyValuePair<string, string> token in additionalTopicTokenMap ?? [])
             {
                 tokens[token.Key] = token.Value;
-                subscribedTokens[token.Key] = string.Join('/', Enumerable.Repeat("+", token.Value.Split('/').Length));
+                subscribedTokens[token.Key] = TopicTokenMap.ContainsKey(token.Key)
+                    ? token.Value
+                    : string.Join('/', Enumerable.Repeat("+", token.Value.Split('/').Length));
             }
 
             ThrowIfInvalid(RequestTopicPattern, nameof(RequestTopicPattern), tokens);

@@ -443,13 +443,15 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         }
 
         // A call's topic tokens take precedence over the invoker's defaults, and its responses still arrive, also for a value spanning several levels.
-        // The response subscription wildcards each level, so it also serves another value with as many levels.
+        // The response subscription keeps a token with a default concrete and wildcards each level of a token only the call supplies,
+        // so it also serves another value with as many levels only in the latter case.
         [Theory]
-        [InlineData("default", "call", "other")]
-        [InlineData("west/building22", "west/building22", "east/b2")]
-        [InlineData("default", "west/building22", "east/b2")]
-        [InlineData(null, "west/building22", "east/b2")]
-        public async Task CallTopicTokensOverrideTheDefaults(string? defaultValue, string callValue, string sameDepthValue)
+        [InlineData("default", "call", "other", MqttClientPublishReasonCode.NoMatchingSubscribers)]
+        [InlineData("west/building22", "west/building22", "east/b2", MqttClientPublishReasonCode.NoMatchingSubscribers)]
+        [InlineData("default", "west/building22", "east/b2", MqttClientPublishReasonCode.NoMatchingSubscribers)]
+        [InlineData(null, "call", "other", MqttClientPublishReasonCode.Success)]
+        [InlineData(null, "west/building22", "east/b2", MqttClientPublishReasonCode.Success)]
+        public async Task CallTopicTokensOverrideTheDefaults(string? defaultValue, string callValue, string sameDepthValue, MqttClientPublishReasonCode sameDepthReach)
         {
             InMemoryMqttBroker broker = new();
             WireTap tap = await WireTap.CreateAsync(broker, "tokens/#");
@@ -474,7 +476,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
 
             InMemoryMqttClient probe = await broker.ConnectClientAsync("probe");
             MqttClientPublishResult reach = await probe.PublishAsync(new MqttApplicationMessage($"clients/invoker/tokens/{sameDepthValue}", MqttQualityOfServiceLevel.AtLeastOnce));
-            Assert.Equal(MqttClientPublishReasonCode.Success, reach.ReasonCode);
+            Assert.Equal(sameDepthReach, reach.ReasonCode);
         }
 
         // The exchange timeout runs on the monotonic clock: a step of the wall clock neither stops sending nor shortens the exchange.
