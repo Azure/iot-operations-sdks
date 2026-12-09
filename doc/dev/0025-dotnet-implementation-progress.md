@@ -88,15 +88,16 @@ Code: `SM` ExchangeStateMachine, `Codec` StreamHeaderCodec, `Dedup` HlcDeduplica
 - ADR 25: "a producer whose stream would need a larger index ends it with a `Failed` status". Landed in `ExchangeHandle.Build` without a test, by decision: reaching 4,294,967,295 entries needs a test-only seam or reflection.
 - Step 5 simplicity review proposed attaching event handlers in the constructors, as unary does; rejected because §4 forbids it (a throwing `init` setter would leak them).
 - Final bugs review proposed a shared endpoint base class (about 110 lines); rejected because a public class cannot derive from an internal one, so it would add public API outside §2.
-- `HybridLogicalClock.DecodeFromString` lets `ArgumentOutOfRangeException` escape for an out-of-range timestamp segment (for example `__ts = 1e300:0:node`), so `StreamHeaderCodec.Decode` can throw from the receive callback instead of answering 400. Fix and failing test merged to `main` in #1564 (4233b71f3); pending: rebase onto `main`, then add a codec test for an out-of-range `__ts`.
+- `HybridLogicalClock.DecodeFromString` let `ArgumentOutOfRangeException` escape for an out-of-range timestamp segment (for example `__ts = 1e300:0:node`), so `StreamHeaderCodec.Decode` could throw from the receive callback instead of answering 400. Resolved: fixed on `main` in #1564 (4233b71f3); this branch is rebased onto it, and `DataAndControlNeedAValidTimestamp` has out-of-range rows, which throw `ArgumentOutOfRangeException` with the `HybridLogicalClock.cs` from before #1564.
 
 ## Closing checks (step 7)
 
-At 7faf493cb: the build, Protocol.UnitTests, the three streaming integration runs and the source checks. At 68d6847ba, which differs only in the shortcut's enumerator-disposal await: Mqtt.UnitTests, Protocol.MetlTests and the full Protocol and Mqtt integration runs.
+At f80e83d30: the build, Protocol.UnitTests, the three streaming integration runs and the source checks. At e1f5cbdad, which differs only in the shortcut's enumerator-disposal await: Mqtt.UnitTests, Protocol.MetlTests and the full Protocol and Mqtt integration runs. (Hashes after the rebase onto `main`; the commits are unchanged.)
 
 - `dotnet build dotnet/Azure.Iot.Operations.sln`: 0 warnings, 0 errors.
 - Protocol.UnitTests 586 passed (2 skipped), Mqtt.UnitTests 172 (1 skipped), Protocol.MetlTests 346 (1 skipped); skips are existing `Skip` attributes.
 - Live brokers (Mosquitto on 1883, faultable broker on 1884): Protocol.IntegrationTests 72 passed (2 skipped), both `RPCFaultInjectionTests` passed; Mqtt.IntegrationTests 10 passed; the 44 streaming integration tests passed three runs in a row.
+- After the rebase onto `main` (4233b71f3) and the out-of-range `__ts` rows: build 0 warnings; Protocol.UnitTests 597 (2 skipped), Mqtt.UnitTests 172 (1 skipped), Protocol.MetlTests 346 (1 skipped); on Mosquitto, the non-streaming Protocol integration tests 26 (2 skipped; fault injection not run) and the 45 streaming integration tests three runs in a row. `CounterEnvoyTests.StopRpcClientsWithCancellationTokenThrows` failed once in the first non-streaming run (39 s, message not captured) and passed in three runs alone and three full-suite runs after.
 - Under `Streaming/`: no `DateTime.UtcNow` or `DateTimeOffset.UtcNow` (and no `GetUtcNow`; time is `TimeProvider` timers and timestamps, stamps the application HLC); no `.Cancel()`; one `Task.Run` (`ExchangeHandle.Run`, the executor's handler); status codes defined once (`StreamHeaderCodec.cs:55-63`); both `TaskCompletionSource`s use `RunContinuationsAsynchronously`; every `await` has `ConfigureAwait(false)`; no internal member is referenced only by tests (86 names scanned).
 - Size: 3,321 lines under `Streaming/` with docs (budget about 4,500; no file over 1,000):
 
@@ -169,3 +170,4 @@ Subjects, in order (hashes change on rebase).
 | Wildcard each level of a call's token value in the response filter | #1563: one subscription per depth instead of per value. |
 | Keep tokens with a default concrete in the response filter | #1563: never wider than the invoker's defaults (generated clients subscribed to `clients/+`). |
 | Add a live-broker test for exchanges sharing a multi-level wildcard | `+/+` on Mosquitto; times out with a single `+`. |
+| Test that an out-of-range __ts is a bad request | After the rebase onto #1564: closes the HLC open item. |

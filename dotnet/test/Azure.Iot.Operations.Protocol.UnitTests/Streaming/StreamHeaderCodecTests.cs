@@ -136,6 +136,8 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         [InlineData("c:1:alive", null)]
         [InlineData("d:1", "not-a-timestamp")]
         [InlineData("c:1:alive", "1:2")]
+        [InlineData("d:1", "1e300:00000:node")]
+        [InlineData("c:1:last", "253402300800000:00000:node")]
         public void DataAndControlNeedAValidTimestamp(string stream, string? timestamp)
         {
             StreamPacket<string> packet = Decode(stream, fromInvoker: false, m => Replace(m, AkriSystemProperties.Timestamp, timestamp));
