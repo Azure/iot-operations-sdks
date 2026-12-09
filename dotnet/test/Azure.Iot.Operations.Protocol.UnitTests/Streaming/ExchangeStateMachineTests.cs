@@ -17,7 +17,8 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
     // (exchange timeout), L (liveness timeout), nms (no matching subscribers), fail (no reply), failr (with a Failed reply), abort,
     // hb (next heartbeat).
     //
-    // Outcomes: deliver, close, - (nothing), <code>/<index> (status reply), and for hb: Alive, Last, Cancel or None.
+    // Outcomes: deliver, close, - (nothing), <code>/<index> (status reply), and for hb: Alive, RepeatedLast, Status (a re-issued
+    // Canceled) or Heartbeat (nothing to send).
     public class ExchangeStateMachineTests
     {
         private static readonly Utf8JsonSerializer Serializer = new();
@@ -68,7 +69,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         // Timeouts and liveness.
         [InlineData("inv", false, "T", "-", "TimedOut")]
         [InlineData("inv", false, "L", "408/0", "TimedOut")]
-        [InlineData("inv", false, "hb closed hb cancel hb T hb", "Alive - Last 499/0 Cancel - None", "Canceled")]
+        [InlineData("inv", false, "hb closed hb cancel hb T hb", "Alive - RepeatedLast 499/0 Status - Heartbeat", "Canceled")]
         // Statuses from the peer, failures, overflow and violations; a terminal exchange ignores everything else.
         [InlineData("inv", false, "d0@E1 s500", "deliver -", "Failed")]
         [InlineData("inv", false, "s408", "-", "TimedOut")]
@@ -196,12 +197,12 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
 
             StatusReply first = machine.Cancel(reason).Reply!;
             StatusReply again = machine.Cancel(null).Reply!;
-            (Heartbeat kind, StatusReply? heartbeat) = machine.NextHeartbeat();
+            (Outgoing kind, StatusReply? heartbeat) = machine.NextHeartbeat();
 
             Assert.Equal((499, 0u), (first.Code, first.Index));
             Assert.Same(reason, first.Properties);
             Assert.Same(reason, again.Properties);
-            Assert.Equal(Heartbeat.Cancel, kind);
+            Assert.Equal(Outgoing.Status, kind);
             Assert.Same(reason, heartbeat!.Properties);
         }
 
@@ -274,7 +275,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
                 TaskStatus.RanToCompletion => "Completed",
                 TaskStatus.Canceled => "Canceled",
                 TaskStatus.Faulted => Machine.HasTimedOut ? "TimedOut" : "Failed",
-                _ => Machine.NextHeartbeat().Kind == Heartbeat.Cancel ? "Canceling" : "Active",
+                _ => Machine.NextHeartbeat().Kind == Outgoing.Status ? "Canceling" : "Active",
             };
 
             internal string Step(string step)

@@ -24,12 +24,17 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         CloseConsumed,
     }
 
-    internal enum Heartbeat
+    // What a side hands to its MQTT client.
+    internal enum Outgoing
     {
-        None,
-        Alive,
+        Data,
         Last,
-        Cancel,
+        Status,
+        Alive,
+        RepeatedLast,
+
+        // A heartbeat still to be decided under the gate; left as is, nothing is sent.
+        Heartbeat,
     }
 
     internal readonly record struct Decision(Effect Effect, StatusReply? Reply = null);
@@ -263,15 +268,15 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         }
 
         // What this side sends when it has sent nothing for the liveness interval; Cancel comes with the Canceled to re-issue.
-        internal (Heartbeat Kind, StatusReply? Cancel) NextHeartbeat()
+        internal (Outgoing Kind, StatusReply? Cancel) NextHeartbeat()
         {
             lock (_lock)
             {
                 return _state switch
                 {
-                    ExchangeState.Active => (_producedClosed ? Heartbeat.Last : Heartbeat.Alive, null),
-                    ExchangeState.Canceling => (Heartbeat.Cancel, CanceledReply(_ownCancelProperties)),
-                    _ => (Heartbeat.None, null),
+                    ExchangeState.Active => (_producedClosed ? Outgoing.RepeatedLast : Outgoing.Alive, null),
+                    ExchangeState.Canceling => (Outgoing.Status, CanceledReply(_ownCancelProperties)),
+                    _ => (Outgoing.Heartbeat, null),
                 };
             }
         }

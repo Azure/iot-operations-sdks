@@ -320,14 +320,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             {
                 if (kind == Outgoing.Heartbeat)
                 {
-                    (Heartbeat beat, reply) = _machine.NextHeartbeat();
-                    kind = beat switch
-                    {
-                        Heartbeat.Alive => Outgoing.Alive,
-                        Heartbeat.Last => Outgoing.RepeatedLast,
-                        Heartbeat.Cancel => Outgoing.Status,
-                        _ => Outgoing.Heartbeat,
-                    };
+                    (kind, reply) = _machine.NextHeartbeat();
                 }
 
                 string? timestamp = kind is Outgoing.Status or Outgoing.Heartbeat ? null : await _owner.Clock.UpdateNowAsync(maxClockDrift: TimeSpan.MaxValue).ConfigureAwait(false);
@@ -489,7 +482,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             bool send;
             lock (_lock)
             {
-                send = _livenessMode == LivenessMode.Automatic || _progressReported || _machine.NextHeartbeat().Kind != Heartbeat.Alive;
+                send = _livenessMode == LivenessMode.Automatic || _progressReported || _machine.NextHeartbeat().Kind != Outgoing.Alive;
                 _heartbeatDue = !send;
             }
 
@@ -542,18 +535,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
 
             _owner.Forget(_correlationId, this);
-        }
-
-        private enum Outgoing
-        {
-            Data,
-            Last,
-            Status,
-            Alive,
-            RepeatedLast,
-
-            // A heartbeat still to be decided under the gate; left as is, nothing is sent.
-            Heartbeat,
         }
     }
 }
