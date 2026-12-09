@@ -79,11 +79,11 @@ namespace Azure.Iot.Operations.Protocol.UnitTests
         }
 
         [Theory]
-        [InlineData("default", "call")]
-        [InlineData("west/building22", "west/building22")]
-        [InlineData("default", "west/building22")]
-        [InlineData(null, "west/building22")]
-        public async Task AdditionalTopicTokensTakePrecedenceAndTheSubscriptionMatches(string? defaultValue, string callValue)
+        [InlineData("default", "call", "+")]
+        [InlineData("west/building22", "west/building22", "+/+")]
+        [InlineData("default", "west/building22", "+/+")]
+        [InlineData(null, "west/building22", "+/+")]
+        public async Task AdditionalTopicTokensTakePrecedenceAndTheSubscriptionMatches(string? defaultValue, string callValue, string subscribedLevels)
         {
             MockMqttPubSubClient mock = new("mockClient");
             InvokerStub stub = new(new ApplicationContext(), mock) { RequestTopicPattern = "command/{executorId}/mockCommand" };
@@ -97,6 +97,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests
             Task invokeTask = stub.InvokeCommandAsync("req Payload", additionalTopicTokenMap: new Dictionary<string, string> { { "executorId", callValue } }, cancellationToken: cts.Token);
 
             Assert.Equal($"command/{callValue}/mockCommand", mock.MessagePublished.Topic);
+            Assert.Equal($"clients/mockClient/command/{subscribedLevels}/mockCommand", mock.SubscribedTopicReceived);
             Assert.True(MqttTopicProcessor.DoesTopicMatchFilter(mock.MessagePublished.ResponseTopic!, mock.SubscribedTopicReceived!), $"{mock.SubscribedTopicReceived} does not match {mock.MessagePublished.ResponseTopic}");
             await cts.CancelAsync();
             await Assert.ThrowsAnyAsync<Exception>(() => invokeTask);
