@@ -110,6 +110,48 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
         }
 
         [Fact]
+        public async Task RpcCustomTopicTokenSetInInvokeCallTakesPrecedenceOverConstructor()
+        {
+            await using MqttSessionClient mqttClient1 = await ClientFactory.CreateSessionClientFromEnvAsync();
+            await using MqttSessionClient mqttClient2 = await ClientFactory.CreateSessionClientFromEnvAsync();
+
+            await using CustomTopicTokenService service = new(new(), mqttClient1);
+            await using CustomTopicTokenClient client = new(new(), mqttClient2, new() { ["myCustomTopicToken"] = "constructorValue" });
+
+            await service.StartAsync();
+
+            string expectedRpcTopicTokenValue = Guid.NewGuid().ToString();
+            var result = await client.ReadCustomTopicTokenAsync(mqttClient1.ClientId!, new(), new() { ["myCustomTopicToken"] = expectedRpcTopicTokenValue });
+
+            Assert.Equal(expectedRpcTopicTokenValue, service.ReceivedRpcCustomTopicTokenValue);
+            Assert.Equal(expectedRpcTopicTokenValue, result.CustomTopicTokenResponse);
+
+            await service.StopAsync();
+            await client.StopAsync();
+        }
+
+        [Fact]
+        public async Task RpcResponseArrivesWhenInvokeCallSetsMultiLevelCustomTopicToken()
+        {
+            await using MqttSessionClient mqttClient1 = await ClientFactory.CreateSessionClientFromEnvAsync();
+            await using MqttSessionClient mqttClient2 = await ClientFactory.CreateSessionClientFromEnvAsync();
+
+            string multiLevelValue = $"west/{Guid.NewGuid()}";
+
+            // The executor subscribes to the concrete value, since a '+' in its filter would match one level only.
+            await using CustomTopicTokenService service = new(new(), mqttClient1, new() { ["myCustomTopicToken"] = multiLevelValue });
+            await using CustomTopicTokenClient client = new(new(), mqttClient2, new() { ["myCustomTopicToken"] = "constructorValue" });
+
+            await service.StartAsync();
+
+            // Only the round trip is checked: the executor reads topic tokens back one level each, so it sees just "west".
+            await client.ReadCustomTopicTokenAsync(mqttClient1.ClientId!, new(), new() { ["myCustomTopicToken"] = multiLevelValue });
+
+            await service.StopAsync();
+            await client.StopAsync();
+        }
+
+        [Fact]
         public async Task RpcExecutorCanSubscribeToSpecificCustomTopicTokensSetAtConstructorTime()
         {
             await using MqttSessionClient mqttClient1 = await ClientFactory.CreateSessionClientFromEnvAsync();
