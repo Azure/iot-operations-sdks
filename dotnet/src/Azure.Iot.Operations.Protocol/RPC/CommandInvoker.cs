@@ -512,8 +512,8 @@ namespace Azure.Iot.Operations.Protocol.RPC
 
             Dictionary<string, string> combinedTopicTokenMap = new(TopicTokenMap);
 
-            // The response subscription turns each level of a value this call supplies into '+', so it matches this call's
-            // response topic and one subscription serves every call whose values have the same number of levels.
+            // The response subscription keeps every token the invoker has a default for, so it is never wider than the invoker's
+            // own topics, and turns each level of a value only this call supplies into '+', so one subscription serves every such call.
             Dictionary<string, string> subscribedTopicTokenMap = new(TopicTokenMap);
 
             additionalTopicTokenMap ??= new();
@@ -521,7 +521,9 @@ namespace Azure.Iot.Operations.Protocol.RPC
             {
                 string topicTokenValue = additionalTopicTokenMap[topicTokenKey];
                 combinedTopicTokenMap[topicTokenKey] = topicTokenValue;
-                subscribedTopicTokenMap[topicTokenKey] = string.Join('/', Enumerable.Repeat("+", topicTokenValue.Split('/').Length));
+                subscribedTopicTokenMap[topicTokenKey] = TopicTokenMap.ContainsKey(topicTokenKey)
+                    ? topicTokenValue
+                    : string.Join('/', Enumerable.Repeat("+", topicTokenValue.Split('/').Length));
             }
 
             PatternValidity patternValidity = MqttTopicProcessor.ValidateTopicPattern(RequestTopicPattern, combinedTopicTokenMap, requireReplacement: true, out string errMsg, out string? errToken, out string? errReplacement);

@@ -79,11 +79,12 @@ namespace Azure.Iot.Operations.Protocol.UnitTests
         }
 
         [Theory]
-        [InlineData("default", "call", "+")]
-        [InlineData("west/building22", "west/building22", "+/+")]
-        [InlineData("default", "west/building22", "+/+")]
+        [InlineData("default", "call", "call")]
+        [InlineData("west/building22", "west/building22", "west/building22")]
+        [InlineData("default", "west/building22", "west/building22")]
+        [InlineData(null, "call", "+")]
         [InlineData(null, "west/building22", "+/+")]
-        public async Task AdditionalTopicTokensTakePrecedenceAndTheSubscriptionMatches(string? defaultValue, string callValue, string subscribedLevels)
+        public async Task AdditionalTopicTokensTakePrecedenceAndTheSubscriptionMatches(string? defaultValue, string callValue, string subscribedValue)
         {
             MockMqttPubSubClient mock = new("mockClient");
             InvokerStub stub = new(new ApplicationContext(), mock) { RequestTopicPattern = "command/{executorId}/mockCommand" };
@@ -97,7 +98,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests
             Task invokeTask = stub.InvokeCommandAsync("req Payload", additionalTopicTokenMap: new Dictionary<string, string> { { "executorId", callValue } }, cancellationToken: cts.Token);
 
             Assert.Equal($"command/{callValue}/mockCommand", mock.MessagePublished.Topic);
-            Assert.Equal($"clients/mockClient/command/{subscribedLevels}/mockCommand", mock.SubscribedTopicReceived);
+            Assert.Equal($"clients/mockClient/command/{subscribedValue}/mockCommand", mock.SubscribedTopicReceived);
             Assert.True(MqttTopicProcessor.DoesTopicMatchFilter(mock.MessagePublished.ResponseTopic!, mock.SubscribedTopicReceived!), $"{mock.SubscribedTopicReceived} does not match {mock.MessagePublished.ResponseTopic}");
             await cts.CancelAsync();
             await Assert.ThrowsAnyAsync<Exception>(() => invokeTask);
@@ -118,8 +119,9 @@ namespace Azure.Iot.Operations.Protocol.UnitTests
             // A default the call overrides: the call's executorId must win, and the response subscription must still match it.
             stub.TopicTokenMap["executorId"] = "default";
 
-            var invokeTask = stub.InvokeCommandAsync("req Payload", additionalTopicTokenMap: new Dictionary<string, string> { { "executorId", "stubServer" } });
-            Assert.Equal("not-uns/prefix/mockClient/command/+/mockCommand", mock.SubscribedTopicReceived);
+            // Generated clients also pass invokerClientId on every call, equal to the default; the subscription must stay this client's own.
+            var invokeTask = stub.InvokeCommandAsync("req Payload", additionalTopicTokenMap: new Dictionary<string, string> { { "executorId", "stubServer" }, { "invokerClientId", "mockClient" } });
+            Assert.Equal("not-uns/prefix/mockClient/command/stubServer/mockCommand", mock.SubscribedTopicReceived);
             Assert.Equal("command/stubServer/mockCommand", mock.MessagePublished.Topic);
 
             var responseMsg = new MqttApplicationMessage("not-uns/prefix/mockClient/command/stubServer/mockCommand")
