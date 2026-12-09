@@ -130,7 +130,9 @@ extends:
 
                       $releaseDir = Join-Path $env:BUILD_ARTIFACTSTAGINGDIRECTORY 'esrp-release'
                       New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
-                      dotnet pack $project --configuration Release --output $releaseDir -p:ContinuousIntegrationBuild=true
+                      dotnet restore $project --source https://packagefeedproxy.microsoft.io/nuget/v3/index.json -p:Configuration=Release -p:ContinuousIntegrationBuild=true
+                      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                      dotnet pack $project --no-restore --configuration Release --output $releaseDir -p:ContinuousIntegrationBuild=true
                       if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
                       $packages = @(Get-ChildItem -LiteralPath $releaseDir -Filter '*.nupkg' -File)
