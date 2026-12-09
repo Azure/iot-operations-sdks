@@ -22,7 +22,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         private readonly IMqttPubSubClient _mqttClient;
         private readonly string _commandName;
         private readonly IPayloadSerializer _serializer;
-        private readonly bool _completeDelivery;
         private readonly Dictionary<Guid, ExchangeHandle<TReq, TResp, ReceivedStreamingExtendedRequest<TReq>>> _exchanges = [];
         private readonly bool _requireCompleteStream;
         private int _streamBufferLimit = 1000;
@@ -52,8 +51,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             _mqttClient = mqttClient ?? throw AkriMqttException.GetArgumentInvalidException(commandName, nameof(mqttClient), string.Empty);
             _commandName = commandName;
             _serializer = serializer ?? throw AkriMqttException.GetArgumentInvalidException(commandName, nameof(serializer), string.Empty);
-            _completeDelivery = AttributeRetriever.HasAttribute<CompleteDeliveryAttribute>(this);
-            _requireCompleteStream = _completeDelivery;
+            _requireCompleteStream = AttributeRetriever.HasAttribute<CompleteDeliveryAttribute>(this);
             ServiceGroupId = AttributeRetriever.GetAttribute<ServiceGroupIdAttribute>(this)?.Id ?? string.Empty;
             RequestTopicPattern = AttributeRetriever.GetAttribute<CommandTopicAttribute>(this)?.RequestTopic ?? string.Empty;
             TopicTokenMap = new();
@@ -132,7 +130,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         public bool RequireCompleteStream
         {
             get => _requireCompleteStream;
-            init => _requireCompleteStream = value || !_completeDelivery ? value : throw AkriMqttException.GetConfigurationInvalidException(nameof(RequireCompleteStream), value, "A command marked [CompleteDelivery] always requires a complete stream", commandName: _commandName);
+            init => _requireCompleteStream = value || !AttributeRetriever.HasAttribute<CompleteDeliveryAttribute>(this) ? value : throw AkriMqttException.GetConfigurationInvalidException(nameof(RequireCompleteStream), value, "A command marked [CompleteDelivery] always requires a complete stream", commandName: _commandName);
         }
 
         /// <summary>

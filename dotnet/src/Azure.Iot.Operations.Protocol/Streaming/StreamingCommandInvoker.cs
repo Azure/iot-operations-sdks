@@ -26,7 +26,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         private readonly IMqttPubSubClient _mqttClient;
         private readonly string _commandName;
         private readonly IPayloadSerializer _serializer;
-        private readonly bool _completeDelivery;
         private readonly HashSet<string> _subscribedTopics = [];
         private readonly Dictionary<Guid, ExchangeHandle<TResp, TReq, StreamingExtendedResponse<TResp>>> _exchanges = [];
         private readonly bool _requireCompleteStream;
@@ -52,8 +51,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             _mqttClient = mqttClient ?? throw AkriMqttException.GetConfigurationInvalidException(commandName, nameof(mqttClient), string.Empty);
             _commandName = commandName;
             _serializer = serializer ?? throw AkriMqttException.GetConfigurationInvalidException(commandName, nameof(serializer), string.Empty);
-            _completeDelivery = AttributeRetriever.HasAttribute<CompleteDeliveryAttribute>(this);
-            _requireCompleteStream = _completeDelivery;
+            _requireCompleteStream = AttributeRetriever.HasAttribute<CompleteDeliveryAttribute>(this);
             RequestTopicPattern = AttributeRetriever.GetAttribute<CommandTopicAttribute>(this)?.RequestTopic ?? string.Empty;
             TopicTokenMap = new();
         }
@@ -106,7 +104,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         public bool RequireCompleteStream
         {
             get => _requireCompleteStream;
-            init => _requireCompleteStream = value || !_completeDelivery ? value : throw AkriMqttException.GetConfigurationInvalidException(nameof(RequireCompleteStream), value, "A command marked [CompleteDelivery] always requires a complete stream", commandName: _commandName);
+            init => _requireCompleteStream = value || !AttributeRetriever.HasAttribute<CompleteDeliveryAttribute>(this) ? value : throw AkriMqttException.GetConfigurationInvalidException(nameof(RequireCompleteStream), value, "A command marked [CompleteDelivery] always requires a complete stream", commandName: _commandName);
         }
 
         /// <summary>
