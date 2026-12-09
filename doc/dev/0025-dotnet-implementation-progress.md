@@ -57,7 +57,7 @@ Code: `SM` ExchangeStateMachine, `Codec` StreamHeaderCodec, `Dedup` HlcDeduplica
 | --- | --- | --- |
 | Requirements: ≥1 request (empty fails locally), empty response stream, index exposed, concurrent exchanges | `Inv.InvokeStreamingCommandAsync`, `H.ProduceAsync`, `StreamMessageMetadata.Index` | E.EmptyRequestStreamFailsTheInvocationLocally, EmptyResponseStreamCompletes, RequestsAndResponsesFlowWithIndexTimestampsAndMetadata, ConcurrentExchangesStayIndependent |
 | Exchange completion: graceful only when both streams closed | `SM` | SMT "Exchange completion"; SM GracefulCompletionReportsNoError, CompletionResolvesByOutcome |
-| Invoker: subscribe first, return after first PUBACK, later send errors → `Failed` | `Inv.InvokeStreamingCommandAsync`, `H.SendAsync` | E.RequestsCanReactToResponses, InvocationDoesNotWaitForTheNextRequest, RequestStreamFailureReachesTheExecutor, RejectedPublishFailsTheExchange; P.NoExecutorFailsTheFirstRequest, CallerTokenCancelsTheCall (Q6: subscribe, first request), CanceledCallLeavesNothingBehind, CallTopicTokensOverrideTheDefaults |
+| Invoker: subscribe first, return after first PUBACK, later send errors → `Failed` | `Inv.InvokeStreamingCommandAsync`, `H.SendAsync` | E.RequestsCanReactToResponses, InvocationDoesNotWaitForTheNextRequest, RequestStreamFailureReachesTheExecutor, RejectedPublishFailsTheExchange; P.NoExecutorFailsTheFirstRequest, CallerTokenCancelsTheCall (Q6: before, subscribe, first request), CallerTokenDuringTheFirstPubackCancelsTheExecutor, CanceledCallLeavesNothingBehind, CallTopicTokensOverrideTheDefaults |
 | Executor: handler once per exchange; `MaxConcurrentExchanges` → 503 + tombstone; invoker reports `NoAvailableStreamingExecutor` (remote) | `Exe.OnMessageReceivedAsync`, `H.Run`, `H.HoldSlot` | P.ExecutorAnswersUnknownCorrelations (handler count); SMT "busy:" rows; E.BusyExecutorAnswersWithBusyAndFreesTheSlotWhenAnExchangeEnds |
 | `__stream` grammar, canonical `<uint>`, direction fields; 32-bit index limit → `Failed` | `Codec.Decode`; `H.Build` (index limit) | CT.DecodesEachForm, MalformedStreamIsBadRequestAboutIndexZero, DirectionFieldsMustMatchTheDirection, FormatsStreamValues; index limit: by inspection, decided (4,294,967,295 entries need a test-only seam) |
 | Message properties: `__protVer` (missing → 505), expiry, `__ts`, response topic + `$partition`, payload only on data, no `__apErr`/`$high_priority` | `Codec`, `H.Build` | CT.UnsupportedOrMissingVersionIs505, DataAndControlNeedAValidTimestamp, StatusNeedsNoTimestamp, ControlAndStatusCarryNoPayload, RequestDirectionNeedsAValidResponseTopic, ApplicationErrorFlagIsIgnored; P.MessagesCarryTheRequiredProperties, ExecutorAnswersUnknownCorrelations (statuses carry no `__ts`) |
@@ -69,7 +69,7 @@ Code: `SM` ExchangeStateMachine, `Codec` StreamHeaderCodec, `Dedup` HlcDeduplica
 | Publishing order, `c:N`, only data waits for PUBACK; executor replies to the latest response topic | `H.SendAsync` (gate), `H.OnMessage` | P.MessagesCarryTheRequiredProperties, ExecutorRepliesToTheLatestResponseTopic; E.ProducerTakesTheNextEntryOnlyAfterThePuback |
 | Flow control: pacing, rejected PUBACK → `Failed`, buffer limit, overflow 429, batch pull | `H.ProduceAsync`, `H.Apply`, `SM.Overflow`, `Inv.ExecuteStreamingBatchedAsync` | E.ProducerTakesTheNextEntryOnlyAfterThePuback, RejectedPublishFailsTheExchange, InvokerBufferOverflowEndsTheExchange, ExecutorBufferOverflowEndsTheExchange; S.BatchPullAsksForEachBatchOnceTheCallerTookThePrevious |
 | Strict completeness, `[CompleteDelivery]`, `alive` gated by timestamp (TLA+ fix 1), takeover rejected | `SM`, `CompleteDeliveryAttribute` | SMT "Strict completeness", "TLA+ repro 1", "TLA+ repro 3"; P.ReplacementExecutorTakesOverOrRejects; L.RedeliveredAliveDoesNotFailAStrictStream; S.ShortcutAppliesStrictCompleteness |
-| Exchange timeout: default, rounding, 4,294,967 s limit, start points, `timeout_length` | `Inv.Durations`, `Exe.Received`, `Codec.Limit`, `H.Start`, `H.Build` | CT.WholeSecondsRoundsUpAndIsNeverZero; P.TimeoutAndExpiryCountDown, TimeoutsAreLimitedToWhatTimersSupport, ExchangeTimeoutEndsBothSidesSilently, TimeoutBeforeTheFirstPubackFailsTheCallWithTheTimeout, ExecutorAnswersUnknownCorrelations ("d:0:0", Q4) |
+| Exchange timeout: default, rounding, 4,294,967 s limit, start points, `timeout_length` | `Inv.Durations`, `Exe.Received`, `Codec.Limit`, `H.Start`, `H.Build` | CT.WholeSecondsRoundsUpAndIsNeverZero; P.TimeoutAndExpiryCountDown, TimeoutsAreLimitedToWhatTimersSupport, ExchangeTimeoutEndsBothSidesSilently, TimeoutBeforeTheFirstPubackFailsTheCallWithTheTimeout, WallClockStepDoesNotShortenTheExchange, ExecutorAnswersUnknownCorrelations ("d:0:0", Q4) |
 | Message expiry: data default and cap, `last`/status remaining T, `alive` L, never 0, nothing after T | `H.Build` | P.TimeoutAndExpiryCountDown, NonPositiveMessageExpiryFailsTheStream, ExchangeTimeoutEndsBothSidesSilently; L.HeartbeatsKeepAQuietExchangeAlive (`alive` expiry L) |
 | Liveness: heartbeats by state, 3×L → 408, reported-progress mode | `SM.NextHeartbeat`, `SM.LivenessTimedOut`, `H.Start`, `H.OnHeartbeatDue`, `H.RestartHeartbeat`, `H.ReportProgress`, `H.LivenessMode` | SMT "Timeouts and liveness"; L.HeartbeatsKeepAQuietExchangeAlive, SilentExecutorEndsTheExchangeWithUnresponsive, SilentInvokerEndsTheExchangeWithUnresponsive, ReportedProgressHoldsHeartbeatsUntilProgress, HeartbeatAfterOwnLastRepeatsItInEitherMode, CancelingReissuesCanceledAndEndsWithoutUnresponsive, LivenessSettingsAreValidated, ExecutorLimitsALongLivenessInterval |
 | Cancellation: sending, canceling, receiving (all states), user properties (TLA+ fix 5) | `SM.Cancel`, `SM.OnPacket`, `H.CancelAsync` | SMT "Receiving a cancellation", "Sending a cancellation", "TLA+ repro 5a/5b"; SM CancellationErrorAndReason, OwnCancellationReasonTravelsOnEveryReissue; C.EitherSideCancelsWithAReason, LostAnswerIsRecoveredByReissuing, CancellationTokenStopsOnlyTheWait, CancelingAnEndedExchangeSendsNothing, ReservedReasonIsRejected, NoSubscriberForCanceledEndsTheExchangeAtOnce |
@@ -78,16 +78,47 @@ Code: `SM` ExchangeStateMachine, `Codec` StreamHeaderCodec, `Dedup` HlcDeduplica
 | Disconnection: takeover, `no matching subscribers` both directions, session loss | `H.SendAsync`, `Inv`/`Exe.OnSessionLostAsync` | P.ReplacementExecutorTakesOverOrRejects, NoExecutorFailsTheFirstRequest, NoExecutorForALaterRequestEndsTheExchange, NoInvokerEndsTheExecutorsExchange, SessionLossEndsTheExchanges |
 | TLA+ repro traces 1, 2, 3, 4, 5a, 5b | `SM`, `Dedup` | SMT "TLA+ repro 1"–"5b"; end to end: L.RedeliveredAliveDoesNotFailAStrictStream (1), P.OrphanedLastIsAnsweredWithIncomplete (2), P.ReplacementExecutorTakesOverOrRejects (3), A.ReclaimedEntryReachesTheTakeoverExecutorOnce (4), C.PeerLastAfterOwnLastCompletesACancelingExchange (5a), C.SimultaneousCancellationIsNotAnswered and UnansweredCancellationEndsCanceledAtTheExchangeTimeout (5b) |
 | §2: `IMqttSessionMonitor`, unary `__stream` guards, `__ts` under the gate, shortcuts end early → cancel | `MqttSessionClient`, `CommandInvoker`/`CommandExecutor`, `H.SendAsync`, `Inv.ExecuteStreamingAsync`/`ExecuteStreamingBatchedAsync` | MqttSessionClient_SessionLostNotifiesEveryHandlerOnceWhenOthersFail, StreamPropertyIsNotUserData, StreamingMessageIsIgnoredWithoutTouchingAutoAcknowledge, StreamingMessageWithMatchingCorrelationIsIgnored; P.UnaryAndStreamingEndpointsShareAClientAndTopic, InvokerAndExecutorShareAClient; S.SingleRequestReturnsThePayloads, EndingEarlyCancelsTheExchange, CallerCancellationEndsWithACancellationError, ArgumentsAreCheckedWhenCalled |
-| Q5 dispose; receive callback never runs application code | `Inv`/`Exe.DisposeAsyncCore`, `H.OnEnded` (`CancelAsync`) | P.DisposeEndsExchangesLocally, DisposeDuringAnInvocationFailsIt, SlowCancellationCallbackDoesNotBlockTheReceiveLoop |
+| Q5 dispose; receive callback never runs application code | `Inv`/`Exe.DisposeAsyncCore`, `H.OnEnded` (`CancelAsync`) | P.DisposeEndsExchangesLocally, DisposeDuringAnInvocationFailsIt, SlowCancellationCallbackDoesNotBlockTheReceiveLoop, ExecutorHoldsNoLockWhileAnExchangeEnds |
 | Live broker: the whole public API against Mosquitto | — | Protocol.IntegrationTests Streaming*.cs (44), three runs in a row |
 | Decision 6: a tombstone keeps only its deadline and 2×T timers | `H.Start`, `H.OnEnded` | L.EndedExchangesKeepNoLivenessTimers; P.TombstoneIsForgottenAfterTwiceTheExchangeTimeout |
 
 ## Open items
 
-- Unary `CommandInvoker.InvokeCommandAsync` documents that `additionalTopicTokenMap` takes precedence over `TopicTokenMap`, but merges with `TryAdd`, so the default wins (`CommandInvoker.cs:518-524`). Failing test and one-line fix on their own branch `maxim/dotnet-invoker-token-precedence` (b767d6848, pushed; no PR). The streaming invoker does not depend on it.
+- Unary `CommandInvoker.InvokeCommandAsync` documents that `additionalTopicTokenMap` takes precedence over `TopicTokenMap`, but merges with `TryAdd`, so the default wins (`CommandInvoker.cs:518-524`). Failing test and fix on their own branch `maxim/dotnet-invoker-token-precedence` (b767d6848 and 4d215c7a2, which also widens the response subscription for an overridden token; pushed, no PR). The streaming invoker does not depend on it.
 - ADR 25: "a producer whose stream would need a larger index ends it with a `Failed` status". Landed in `ExchangeHandle.Build` without a test, by decision: reaching 4,294,967,295 entries needs a test-only seam or reflection.
 - Step 5 simplicity review proposed attaching event handlers in the constructors, as unary does; rejected because §4 forbids it (a throwing `init` setter would leak them).
+- Final bugs review proposed a shared endpoint base class (about 110 lines); rejected because a public class cannot derive from an internal one, so it would add public API outside §2.
 - `HybridLogicalClock.DecodeFromString` lets `ArgumentOutOfRangeException` escape for an out-of-range timestamp segment (for example `__ts = 1e300:0:node`), so `StreamHeaderCodec.Decode` can throw from the receive callback instead of answering 400. Fix and failing test on their own branch `maxim/dotnet-hlc-decode-range`; decided: rebase onto `main` once it merges, then add a codec test for an out-of-range `__ts`.
+
+## Closing checks (step 7)
+
+At 7faf493cb: the build, Protocol.UnitTests, the three streaming integration runs and the source checks. At 68d6847ba, which differs only in the shortcut's enumerator-disposal await: Mqtt.UnitTests, Protocol.MetlTests and the full Protocol and Mqtt integration runs.
+
+- `dotnet build dotnet/Azure.Iot.Operations.sln`: 0 warnings, 0 errors.
+- Protocol.UnitTests 586 passed (2 skipped), Mqtt.UnitTests 172 (1 skipped), Protocol.MetlTests 346 (1 skipped); skips are existing `Skip` attributes.
+- Live brokers (Mosquitto on 1883, faultable broker on 1884): Protocol.IntegrationTests 72 passed (2 skipped), both `RPCFaultInjectionTests` passed; Mqtt.IntegrationTests 10 passed; the 44 streaming integration tests passed three runs in a row.
+- Under `Streaming/`: no `DateTime.UtcNow` or `DateTimeOffset.UtcNow` (and no `GetUtcNow`; time is `TimeProvider` timers and timestamps, stamps the application HLC); no `.Cancel()`; one `Task.Run` (`ExchangeHandle.Run`, the executor's handler); status codes defined once (`StreamHeaderCodec.cs:55-63`); both `TaskCompletionSource`s use `RunContinuationsAsynchronously`; every `await` has `ConfigureAwait(false)`; no internal member is referenced only by tests (86 names scanned).
+- Size: 3,317 lines under `Streaming/` with docs (budget about 4,500; no file over 1,000):
+
+| File | Lines |
+| --- | ---: |
+| StreamingCommandInvoker.cs | 669 |
+| ExchangeHandle.cs | 540 |
+| ExchangeStateMachine.cs | 457 |
+| StreamingCommandExecutor.cs | 419 |
+| StreamHeaderCodec.cs | 378 |
+| StreamingErrors.cs | 215 |
+| StreamEntries.cs | 115 |
+| IExchangeHandle.cs | 101 |
+| ManualAckTracker.cs | 97 |
+| StreamMetadata.cs | 77 |
+| HlcDeduplicator.cs | 70 |
+| StreamingApplicationException.cs | 46 |
+| StreamIncompleteException.cs | 40 |
+| StreamOverflowException.cs | 28 |
+| NoAvailableStreamingExecutorException.cs | 27 |
+| NoAvailableStreamingInvokerException.cs | 22 |
+| CompleteDeliveryAttribute.cs | 16 |
 
 ## Commits
 
@@ -125,3 +156,12 @@ Subjects, in order (hashes change on rebase).
 | Fail a call canceled while it subscribes with Cancellation | Step 6: found by the first live run; Q6, decision 2. |
 | Add the RPC streaming live-broker integration tests | Step 6: 44 tests, unchanged but one (Q6); three clean runs on Mosquitto. |
 | Docs: record step 6 | Progress doc. |
+| Subscribe to responses for a call that overrides a default topic token | Final review (both): regression from the token-precedence fix. |
+| Measure the remaining exchange time on the monotonic clock | Final review (bugs): wall-clock step stopped sending. |
+| Send Canceled when the call is canceled after its first request went out | Final review (bugs): executor ran on until T. |
+| Keep a canceled or out-of-range invocation an AkriMqttException | Final review (bugs): decision 2. |
+| Run the executor's Begin and Start outside its endpoint lock | Final review (bugs): no callback under a lock. |
+| Let the state machine name the heartbeat as the message to send | Final review (simplicity): one enum. |
+| Read [CompleteDelivery] where it is needed instead of copying it | Final review (simplicity): one fact, one place. |
+| Configure the await of the shortcut's enumerator disposal | Step 7 check: ConfigureAwait on every await. |
+| Docs: record step 7 | Progress doc: closing checks and size report. |
