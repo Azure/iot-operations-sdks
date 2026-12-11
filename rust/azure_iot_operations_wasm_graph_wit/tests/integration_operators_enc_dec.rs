@@ -6,6 +6,7 @@ mod test_map {
     fn decode_input(_input: &DataModel) -> UserType {
         UserType {}
     }
+    #[allow(clippy::unnecessary_wraps)]
     fn encode_output(input: DataModel, _user_output: UserType) -> Result<DataModel, Error> {
         Ok(input)
     }
@@ -23,6 +24,7 @@ mod test_filter {
     fn decode_input(_input: &DataModel) -> UserType {
         UserType {}
     }
+    #[allow(clippy::unnecessary_wraps)]
     #[azure_iot_operations_wasm_graph_wit::filter_operator(decode = "decode_input")]
     fn test_filter(_input: UserType) -> Result<bool, Error> {
         Ok(true)
@@ -34,6 +36,7 @@ mod test_branch {
     fn decode_input(_input: &DataModel) -> UserType {
         UserType {}
     }
+    #[allow(clippy::unnecessary_wraps)]
     #[azure_iot_operations_wasm_graph_wit::branch_operator(decode = "decode_input")]
     fn test_branch(_timestamp: HybridLogicalClock, _message: UserType) -> Result<bool, Error> {
         Ok(false)

@@ -8,6 +8,7 @@ mod _gen {
     azure_iot_operations_wasm_graph_wit::wit_bindgen!("wasm-graph:processor/metrics-use");
 }
 #[cfg(test)]
+#[allow(clippy::missing_errors_doc)]
 mod _gen {
     // In testing case, mock the wasm_graph::processor::metrics interface
     azure_iot_operations_wasm_graph_wit::wit_bindgen!("wasm-graph:processor/test");

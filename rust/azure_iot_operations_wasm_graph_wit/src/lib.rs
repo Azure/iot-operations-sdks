@@ -150,6 +150,9 @@ fn get_default_wit_path() -> String {
 }
 
 /// Return the `api_version`, that is, the version of wit from processor.wit file
+///
+/// # Panics
+/// Panics during macro expansion if the bundled WIT package declaration is invalid.
 #[proc_macro]
 pub fn get_api_version(_input: TokenStream) -> TokenStream {
     let package = PROCESSOR_WIT.lines().next().unwrap_or_default().trim();
@@ -330,6 +333,11 @@ fn get_options(
     (init, destroy, decode, encode, path)
 }
 
+/// Defines a map operator.
+///
+/// # Panics
+/// Panics during macro expansion if encoding and decoding options are not supplied
+/// together, or the function signature is unsupported.
 #[proc_macro_attribute]
 pub fn map_operator(_attr: TokenStream, item: TokenStream) -> TokenStream {
     let args = parse_macro_input!(_attr as syn::AttributeArgs);
@@ -403,6 +411,10 @@ pub fn map_operator(_attr: TokenStream, item: TokenStream) -> TokenStream {
     .into()
 }
 
+/// Defines a filter operator.
+///
+/// # Panics
+/// Panics during macro expansion if unsupported encoding or decoding options are supplied.
 #[proc_macro_attribute]
 pub fn filter_operator(_attr: TokenStream, item: TokenStream) -> TokenStream {
     let args = parse_macro_input!(_attr as syn::AttributeArgs);
@@ -463,6 +475,10 @@ pub fn filter_operator(_attr: TokenStream, item: TokenStream) -> TokenStream {
     .into()
 }
 
+/// Defines a branch operator.
+///
+/// # Panics
+/// Panics during macro expansion if unsupported encoding or decoding options are supplied.
 #[proc_macro_attribute]
 pub fn branch_operator(_attr: TokenStream, item: TokenStream) -> TokenStream {
     let args = parse_macro_input!(_attr as syn::AttributeArgs);
@@ -522,6 +538,10 @@ pub fn branch_operator(_attr: TokenStream, item: TokenStream) -> TokenStream {
     .into()
 }
 
+/// Defines an accumulate operator.
+///
+/// # Panics
+/// Panics during macro expansion if encoding or decoding options are supplied.
 #[proc_macro_attribute]
 pub fn accumulate_operator(_attr: TokenStream, item: TokenStream) -> TokenStream {
     let args = parse_macro_input!(_attr as syn::AttributeArgs);
@@ -575,6 +595,10 @@ pub fn accumulate_operator(_attr: TokenStream, item: TokenStream) -> TokenStream
     .into()
 }
 
+/// Defines a delay operator.
+///
+/// # Panics
+/// Panics during macro expansion if encoding or decoding options are supplied.
 #[proc_macro_attribute]
 pub fn delay_operator(_attr: TokenStream, item: TokenStream) -> TokenStream {
     let args = parse_macro_input!(_attr as syn::AttributeArgs);
@@ -627,6 +651,11 @@ pub fn delay_operator(_attr: TokenStream, item: TokenStream) -> TokenStream {
     .into()
 }
 
+/// Defines a trigger-delay operator.
+///
+/// # Panics
+/// Panics during macro expansion if `reset` or `get_timeout_policy` is missing,
+/// or encoding or decoding options are supplied.
 #[proc_macro_attribute]
 pub fn trigger_delay_operator(_attr: TokenStream, item: TokenStream) -> TokenStream {
     let args = parse_macro_input!(_attr as syn::AttributeArgs);

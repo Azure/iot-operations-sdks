@@ -25,6 +25,9 @@ use _gen::wasm_graph::processor::file_store;
 ///
 /// # Returns
 /// The file contents on success, or a [`FileStoreError`] describing why the read failed.
+///
+/// # Errors
+/// Returns [`FileStoreError`] if the host cannot read the requested file.
 pub fn get(store_id: &str, reference_id: &str) -> Result<Vec<u8>, FileStoreError> {
     file_store::get(store_id, reference_id)
 }
@@ -38,6 +41,9 @@ pub fn get(store_id: &str, reference_id: &str) -> Result<Vec<u8>, FileStoreError
 ///
 /// # Returns
 /// `Ok(())` on success, or a [`FileStoreError`] describing why the write failed.
+///
+/// # Errors
+/// Returns [`FileStoreError`] if the host cannot write the requested file.
 pub fn set(store_id: &str, reference_id: &str, data: &[u8]) -> Result<(), FileStoreError> {
     file_store::set(store_id, reference_id, data)
 }
