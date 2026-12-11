@@ -49,7 +49,12 @@ To issue a release for the Rust SDK:
 
 1. Bump the selected crate's version as appropriate and merge the changes into main.
 
-1. Create the tag for the commit hash according to the pattern: `rust/{mqtt|protocol|services|connector}/v{version}`. The version must match the selected crate's `Cargo.toml`, including any prerelease suffix.
+1. Create the tag for the commit hash according to the pattern: `rust/{mqtt|protocol|services|connector|wasm_graph|wasm_graph_wit}/v{version}`. The version must match the selected crate's `Cargo.toml`, including any prerelease suffix.
+
+   For WASM graph releases, publish `azure_iot_operations_wasm_graph_wit` first
+   using `rust/wasm_graph_wit/v{version}`. Once that version is available on
+   crates.io, publish `azure_iot_operations_wasm_graph` using
+   `rust/wasm_graph/v{version}` so its renamed dependency can resolve.
 
 1. Queue the pipeline configured from [the Rust release YAML](../../.pipelines/release-rust-azure-iot-operations-sdks.yml) using the parameters:
     - Use the built-in **Branch/tag** selector to choose the pipeline YAML revision (`main` normally). This selects the pipeline logic, not the SDK source to release; other pipeline branches are allowed.

@@ -1,0 +1,39 @@
+interface command-invoker {
+    use hybrid-logical-clock.{hybrid-logical-clock};
+    use rpc-types.{rpc-error, serialized-payload, serialized-response-payload};
+
+    // Request data for an mRPC command invocation.
+    record command-request {
+        // Concrete MQTT request topic; wildcards are rejected.
+        topic: string,
+        // Remote mRPC command name.
+        command-name: string,
+        // Serialized request payload and its protocol metadata.
+        payload: serialized-payload,
+        // User properties sent with the request.
+        custom-user-data: list<tuple<string, string>>,
+        // Zero uses the host/graph default timeout, non-zero
+        // uses the specified value.
+        timeout-secs: u32,
+    }
+
+    // Response returned by the mRPC command responder.
+    record command-response {
+        // Serialized response payload and its protocol metadata.
+        payload: serialized-response-payload,
+        // User properties returned with the response.
+        custom-user-data: list<tuple<string, string>>,
+        // Response timestamp, when provided by the responder.
+        timestamp: option<hybrid-logical-clock>,
+        // Client ID of the executor, when provided by the responder.
+        executor-id: option<string>,
+    }
+
+    // Invokes a command and waits for its response. The host owns and reuses
+    // the underlying invoker.
+    invoke: func(request: command-request) -> result<command-response, rpc-error>;
+}
+
+world command-invoker-use {
+    import command-invoker;
+}

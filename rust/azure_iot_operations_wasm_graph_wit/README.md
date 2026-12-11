@@ -1,0 +1,41 @@
+# Azure IoT Operations WASM graph WIT
+
+WebAssembly Interface Types (WIT) definitions and procedural macros for Azure IoT
+Operations graph modules. Most module authors should depend on the
+[guest SDK](../azure_iot_operations_wasm_graph), which re-exports the operator and
+binding helpers.
+
+## Contents
+
+- [graph/](graph): the complete `wasm-graph:processor@1.8.0` interface package.
+- Operator attribute macros for map, filter, branch, accumulate, delay, and
+  trigger-delay modules.
+- `wit_bindgen!`, `wasmtime_bindgen!`, and `with_default_path`: helpers that invoke
+  the consumer's binding generator with this package's WIT directory.
+- `default_wit_path!` and `get_api_version!`: access to the bundled definitions'
+  location and interface version.
+
+Binding helpers use the packaged `graph/` directory by default. `SDK_WIT_PATH`
+can override the directory used for binding generation.
+
+The binding generators themselves must be dependencies of the consuming crate:
+`wit-bindgen` for guest bindings, or Wasmtime with component-model support for
+host bindings.
+
+## Compatibility and tests
+
+This crate was renamed from `wasm_graph_sdk_wit`, retaining version `1.8.0`.
+The WIT definitions, world names, and generated `wasm_graph::processor` namespace
+are unchanged. It contains no AIO runtime implementation.
+
+The host-binding integration test uses Wasmtime 38.0.4 to retain the SDK's Rust
+1.88 MSRV. Wasmtime is a development dependency only; `wasmtime_bindgen!` invokes
+the consuming host's own `wasmtime::component::bindgen!`. This does not select or
+downgrade the runtime deployed by AIO. Coverage against a newer Wasmtime and its
+required compiler is deferred to follow-up CI work.
+
+Run the existing native tests from the Rust workspace:
+
+```bash
+cargo test --package azure_iot_operations_wasm_graph_wit --all-features
+```

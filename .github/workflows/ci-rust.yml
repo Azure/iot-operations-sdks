@@ -131,7 +131,7 @@ jobs:
           ssh-key: ${{ secrets.ACTIONS_REPO_SSH_KEY }}
 
       - name: Install Rust ${{ matrix.rust }}
-        run: rustup toolchain install ${{ matrix.rust }} --profile minimal
+        run: rustup toolchain install ${{ matrix.rust }} --profile minimal --target wasm32-wasip2
 
       - name: Install system dependencies
         run: bash ./scripts/system-deps.sh
@@ -153,6 +153,11 @@ jobs:
           ENABLE_NETWORK_TESTS: "true"
           VERBOSE: "1"
         run: make test
+
+      - name: Build WASM graph module
+        env:
+          RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
+        run: cargo build --package azure_iot_operations_wasm_graph --example passthrough --target wasm32-wasip2
 
   # Coverage report on the pinned toolchain. Separate from `tests`
   # because LLVM instrumentation forces a different `target/` (cache

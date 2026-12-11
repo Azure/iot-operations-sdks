@@ -1,0 +1,63 @@
+// The interface of a trigger-delay operator.
+// A trigger-delay operator uses data-driven logic (provided by a WASM module)
+// to decide when to close the current window and start a new one.
+// The WASM module inspects each message and returns a trigger-action indicating
+// whether (and how) to close the window.
+interface trigger-delay {
+	use types.{data-model,error,module-configuration};
+
+	// The action the host should take after processing a message.
+	enum trigger-action {
+		// Keep buffering messages in the current window; do not flush yet.
+		keep-buffering,
+		// Close the current window. The triggering message is included
+		// in the closing window (e.g. accumulated value exceeding a threshold).
+		close-inclusive,
+		// Close the current window. The triggering message starts a new
+		// window (e.g. a new correlation-id arrived).
+		close-exclusive,
+	}
+
+	// A trigger-delay node takes data input and returns a trigger-action.
+	// The host runtime manages buffering and window progression.
+	process: func(data: data-model) -> result<trigger-action, error>;
+
+	// Called by the host after a timeout-triggered flush so the module can
+	// reset any accumulated state (e.g. running totals, window counters).
+	// This is NOT called for close-inclusive / close-exclusive flushes because
+	// those are initiated by the module itself via the return value of `process`.
+	reset: func();
+
+	// A processing-time timeout policy returned by the module.
+	//
+	// * `inactivity-ms` (when non-zero): flush after this many milliseconds
+	//   with no new incoming messages.
+	// * `window-ms` (when non-zero): flush after this many milliseconds from
+	//   the message that opened the current window (resets on flush).
+	// * Both non-zero: flush when EITHER condition fires
+	//   (bounds both buffering latency and quiet-period flushes).
+	//
+	// A value of 0 disables that condition.
+	//
+	// At least one of `inactivity-ms` / `window-ms` MUST be non-zero — the
+	// host requires a safety valve to bound buffer memory.
+	record timeout-policy {
+		inactivity-ms: u64,
+		window-ms: u64,
+	}
+
+	// Returns the timeout policy used by the host for this module.
+	// The host calls this once after `init`.
+	get-timeout-policy: func() -> timeout-policy;
+
+	// The init function called on module load
+	init: func(configuration: module-configuration) -> bool;
+}
+
+world trigger-delay-impl {
+	import state-store;
+	import logger;
+	import metrics;
+
+	export trigger-delay;
+}
