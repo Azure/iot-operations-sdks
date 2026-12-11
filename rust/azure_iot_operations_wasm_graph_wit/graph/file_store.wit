@@ -1,0 +1,20 @@
+interface file-store-types {
+    variant file-store-error {
+        access-denied(string),
+        not-found(string),
+        invalid-reference(string),
+        other(string),
+    }
+}
+
+interface file-store {
+    use file-store-types.{file-store-error};
+
+    get: func(store-id: string, reference-id: string) -> result<list<u8>, file-store-error>;
+
+    set: func(store-id: string, reference-id: string, data: list<u8>) -> result<_, file-store-error>;
+}
+
+world file-store-use {
+    import file-store;
+}

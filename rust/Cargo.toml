@@ -8,6 +8,8 @@ members = [
   "azure_iot_operations_mqtt",
   "azure_iot_operations_protocol",
   "azure_iot_operations_services",
+  "azure_iot_operations_wasm_graph",
+  "azure_iot_operations_wasm_graph_wit",
 
   # --- Sample applications ---
   "sample_applications/counter/envoy",
@@ -27,6 +29,8 @@ default-members = [
   "azure_iot_operations_mqtt",
   "azure_iot_operations_protocol",
   "azure_iot_operations_services",
+  "azure_iot_operations_wasm_graph",
+  "azure_iot_operations_wasm_graph_wit",
 ]
 
 # Resolver 3 prefers dependency versions compatible with `rust-version` (the MSRV) when
@@ -87,6 +91,7 @@ thiserror = "2.0.12"
 tokio = "1.41"            # No default features (tokio's `default = []`); each crate selects its own via `features`.
 tokio-util = "0.7.11"
 uuid = "1.8.0"
+wit-bindgen = "0.38"
 
 # --- dev dependencies ---
 env_logger = "0.11.3"

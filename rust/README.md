@@ -12,6 +12,8 @@ The following Azure IoT Operations crates are available:
 | [**azure_iot_operations_protocol**](azure_iot_operations_protocol) | [:link:](https://docs.rs/azure_iot_operations_protocol) | Utilities for using the Azure IoT Operations Protocol (RPC, Telemetry) |
 | [**azure_iot_operations_services**](azure_iot_operations_services) | [:link:](https://docs.rs/azure_iot_operations_services) | Clients for using services of Azure IoT Operations |
 | [**azure_iot_operations_connector**](azure_iot_operations_connector) | [:link:](https://docs.rs/azure_iot_operations_connector) | Library and Traits for building Azure IoT Operations Connectors |
+| [**azure_iot_operations_wasm_graph**](azure_iot_operations_wasm_graph) | - | Guest APIs and operator macros for Azure IoT Operations WebAssembly modules |
+| [**azure_iot_operations_wasm_graph_wit**](azure_iot_operations_wasm_graph_wit) | - | WIT interfaces and binding-generation macros for WebAssembly graph modules |
 
 ## Getting started
 
@@ -66,6 +68,13 @@ Take a dependency on the crates you wish to use in your applications `Cargo.toml
 > The samples and tutorials provided in this repository are for **demonstration purposed only**, and should not be deployed to a production system or included within an application without a full understanding of how they operate.
 >
 > Additionally some samples may use a username and password for authentication. This is used for sample simplicity and a production system should use a robust authentication mechanism such as certificates.
+
+### WebAssembly modules
+
+The [WASM graph SDK](azure_iot_operations_wasm_graph) builds guest modules for the
+compatible host provided by Azure IoT Operations, rather than native MQTT
+applications. See its README for unreleased Git dependency instructions and a
+pass-through operator example targeting `wasm32-wasip2`.
 
 ### Crate samples
 

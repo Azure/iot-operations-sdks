@@ -1,0 +1,364 @@
+interface edge-registry-types {
+    type secs = u64;
+    type nanos = u32;
+    type duration = tuple<secs, nanos>;
+
+    variant edge-registry-error {
+        /// The request was rejected as invalid. Re-issuing it unchanged fails identically.
+        request(string),
+        /// The host or the protocol contract failed in a way the request cannot influence.
+        internal(string),
+        /// The request did not complete within the supplied timeout.
+        timeout,
+        /// The registry was reached but could not serve the request at this moment.
+        not-available(string),
+        /// The registry has no entity matching the request.
+        not-found,
+    }
+
+    /// Selects the Group that owns a Resource for a request.
+    variant group-id {
+        /// Use the cloud default Group of the Group type.
+        cloud-default,
+        /// Use the Group with the specified identifier.
+        specified(string),
+    }
+
+    /// Selects which Groups to search within a fixed Group type.
+    variant group-selection {
+        /// Search all Groups of the Group type.
+        all,
+        /// Search the cloud default Group of the Group type.
+        default,
+        /// Search the Group with the specified identifier.
+        group-id(string),
+    }
+
+    /// A label key/value pair used to filter list queries.
+    record label {
+        key: string,
+        value: string,
+    }
+
+    /// Selects which Version to retrieve for a Resource whose Version identifiers are strings.
+    variant get-version-id-string {
+        /// Retrieve the default Version of the Resource.
+        resource-default,
+        /// Retrieve the Version with the specified identifier.
+        specified(string),
+    }
+
+    /// Selects which Version to retrieve for a Resource whose Version identifiers are `u64`.
+    variant get-version-id-u64 {
+        /// Retrieve the default Version of the Resource.
+        resource-default,
+        /// Retrieve the Version with the specified identifier.
+        specified(u64),
+    }
+
+    /// The XID components that identify a Resource.
+    record resource-xid {
+        group-type: string,
+        group-id: string,
+        resource-type: string,
+        resource-id: string,
+    }
+
+    /// Indicates whether validation was performed, and if not, the reason why not (e.g., "unsupported
+    /// format", "validation disabled").
+    variant validated {
+        /// Validation was performed and the entity adheres to the rules.
+        valid,
+        /// Validation was not performed, along with the reason why not.
+        invalid(string),
+    }
+
+    /// Format of a Schema Version document.
+    ///
+    /// The known variants mirror the formats defined by the xRegistry Schema extension; any other
+    /// identifier can be supplied via `custom`.
+    variant schema-format {
+        /// JSON Schema Draft-07 format.
+        json-schema-draft07,
+        /// Avro 1.11.0 format.
+        avro1110,
+        /// A format identifier not covered by the known variants.
+        custom(string),
+    }
+
+    /// Format of a Thing Description Version document.
+    ///
+    /// The known variants mirror the formats defined by the xRegistry Thing Description extension; any
+    /// other identifier can be supplied via `custom`.
+    variant thing-description-format {
+        /// JSON-LD 1.1 format.
+        json-ld11,
+        /// A format identifier not covered by the known variants.
+        custom(string),
+    }
+
+    /// Format of a Thing Model Version document.
+    ///
+    /// The known variants mirror the formats defined by the xRegistry Thing Model extension; any other
+    /// identifier can be supplied via `custom`.
+    variant thing-model-format {
+        /// JSON-LD 1.1 format.
+        json-ld11,
+        /// A format identifier not covered by the known variants.
+        custom(string),
+    }
+
+    /// A specific Version of a Resource.
+    record core-version-entity {
+        /// Resource identifier.
+        resource-id: string,
+        /// Version identifier.
+        version-id: string,
+        /// Full XID path.
+        xid: string,
+        /// A numeric value used to determine whether an entity has been modified.
+        epoch: u64,
+        /// Human-readable name.
+        name: option<string>,
+        /// Indicates whether this Version is the default Version of the owning Resource.
+        is-default: bool,
+        /// A human-readable summary of the purpose of the entity.
+        description: option<string>,
+        /// A URL to additional information about this entity.
+        documentation: option<string>,
+        /// A URL to a graphical icon for the owning entity.
+        icon: option<string>,
+        /// A mechanism in which additional metadata about the entity can be stored without changing the
+        /// model definition of the entity. Labels can be used for querying.
+        labels: list<tuple<string, string>>,
+        /// The date/time of when the entity was created.
+        created-at: u64,
+        /// The date/time of when the entity was last updated.
+        modified-at: u64,
+        /// The versionId of this Version's ancestor, or this Version's versionId if it has no ancestor.
+        ancestor: string,
+        /// The media type of the entity as defined by RFC9110.
+        content-type: option<string>,
+        /// Identifies what the Version represents (e.g. `JsonSchema/draft-07`, `JsonLD/1.1`).
+        format: option<string>,
+        /// When format validation is enabled, indicates whether the server has validated that the
+        /// Version conforms to the rules defined by its `format` attribute.
+        format-validated: option<validated>,
+        /// When compatibility validation is enabled, indicates whether the server has validated that
+        /// the Version conforms to the rules defined by its Resource's `meta.compatibility` attribute.
+        compatibility-validated: option<validated>,
+        /// The raw document content for this Version as base64-encoded bytes. The interpretation
+        /// (schema, thing description, thing model, …) is determined by the parent Resource's type.
+        document: option<list<u8>>,
+        /// The hash of the document content for this Version.
+        document-hash: option<string>,
+        /// Extension-specific attributes.
+        extensions: list<tuple<string, list<u8>>>,
+    }
+
+    /// A specific Version of a Schema Resource.
+    record schema-version-entity {
+        /// Resource identifier.
+        resource-id: string,
+        /// Version identifier.
+        version-id: u64,
+        /// Full XID path.
+        xid: string,
+        /// A numeric value used to determine whether an entity has been modified.
+        epoch: u64,
+        /// Human-readable name.
+        name: option<string>,
+        /// Indicates whether this Version is the default Version of the owning Resource.
+        is-default: bool,
+        /// A human-readable summary of the purpose of the entity.
+        description: option<string>,
+        /// A URL to additional information about this entity.
+        documentation: option<string>,
+        /// A URL to a graphical icon for the owning entity.
+        icon: option<string>,
+        /// A mechanism in which additional metadata about the entity can be stored without changing the
+        /// model definition of the entity. Labels can be used for querying.
+        labels: list<tuple<string, string>>,
+        /// The date/time of when the entity was created.
+        created-at: u64,
+        /// The date/time of when the entity was last updated.
+        modified-at: u64,
+        /// The versionId of this Version's ancestor, or this Version's versionId if it has no ancestor.
+        ancestor: u64,
+        /// The media type of the entity as defined by RFC9110.
+        content-type: option<string>,
+        /// Identifies what the Version represents.
+        format: schema-format,
+        /// When format validation is enabled, indicates whether the server has validated that the
+        /// Version conforms to the rules defined by its `format` attribute.
+        format-validated: option<validated>,
+        /// When compatibility validation is enabled, indicates whether the server has validated that
+        /// the Version conforms to the rules defined by its Resource's `meta.compatibility` attribute.
+        compatibility-validated: option<validated>,
+        /// The raw document content for this Version.
+        document: list<u8>,
+        /// The hash of the document content for this Version.
+        document-hash: string,
+        /// Extension-specific attributes.
+        extensions: list<tuple<string, list<u8>>>,
+    }
+
+    /// A specific Version of a Thing Description Resource.
+    record thing-description-version-entity {
+        /// Resource identifier.
+        resource-id: string,
+        /// Version identifier.
+        version-id: u64,
+        /// Full XID path.
+        xid: string,
+        /// A numeric value used to determine whether an entity has been modified.
+        epoch: u64,
+        /// Human-readable name.
+        name: option<string>,
+        /// Indicates whether this Version is the default Version of the owning Resource.
+        is-default: bool,
+        /// A human-readable summary of the purpose of the entity.
+        description: option<string>,
+        /// A URL to additional information about this entity.
+        documentation: option<string>,
+        /// A URL to a graphical icon for the owning entity.
+        icon: option<string>,
+        /// A mechanism in which additional metadata about the entity can be stored without changing the
+        /// model definition of the entity. Labels can be used for querying.
+        labels: list<tuple<string, string>>,
+        /// The date/time of when the entity was created.
+        created-at: u64,
+        /// The date/time of when the entity was last updated.
+        modified-at: u64,
+        /// The versionId of this Version's ancestor, or this Version's versionId if it has no ancestor.
+        ancestor: u64,
+        /// The media type of the entity as defined by RFC9110.
+        content-type: option<string>,
+        /// Identifies what the Version represents.
+        format: thing-description-format,
+        /// When format validation is enabled, indicates whether the server has validated that the
+        /// Version conforms to the rules defined by its `format` attribute.
+        format-validated: option<validated>,
+        /// When compatibility validation is enabled, indicates whether the server has validated that
+        /// the Version conforms to the rules defined by its Resource's `meta.compatibility` attribute.
+        compatibility-validated: option<validated>,
+        /// The raw document content for this Version.
+        document: list<u8>,
+        /// The hash of the document content for this Version.
+        document-hash: string,
+        /// Extension-specific attributes.
+        extensions: list<tuple<string, list<u8>>>,
+    }
+
+    /// A specific Version of a Thing Model Resource.
+    record thing-model-version-entity {
+        /// Resource identifier.
+        resource-id: string,
+        /// Version identifier.
+        version-id: u64,
+        /// Full XID path.
+        xid: string,
+        /// A numeric value used to determine whether an entity has been modified.
+        epoch: u64,
+        /// Human-readable name.
+        name: option<string>,
+        /// Indicates whether this Version is the default Version of the owning Resource.
+        is-default: bool,
+        /// A human-readable summary of the purpose of the entity.
+        description: option<string>,
+        /// A URL to additional information about this entity.
+        documentation: option<string>,
+        /// A URL to a graphical icon for the owning entity.
+        icon: option<string>,
+        /// A mechanism in which additional metadata about the entity can be stored without changing the
+        /// model definition of the entity. Labels can be used for querying.
+        labels: list<tuple<string, string>>,
+        /// The date/time of when the entity was created.
+        created-at: u64,
+        /// The date/time of when the entity was last updated.
+        modified-at: u64,
+        /// The versionId of this Version's ancestor, or this Version's versionId if it has no ancestor.
+        ancestor: u64,
+        /// The media type of the entity as defined by RFC9110.
+        content-type: option<string>,
+        /// Identifies what the Version represents.
+        format: thing-model-format,
+        /// When format validation is enabled, indicates whether the server has validated that the
+        /// Version conforms to the rules defined by its `format` attribute.
+        format-validated: option<validated>,
+        /// When compatibility validation is enabled, indicates whether the server has validated that
+        /// the Version conforms to the rules defined by its Resource's `meta.compatibility` attribute.
+        compatibility-validated: option<validated>,
+        /// The raw document content for this Version.
+        document: list<u8>,
+        /// The hash of the document content for this Version.
+        document-hash: string,
+        /// Extension-specific attributes.
+        extensions: list<tuple<string, list<u8>>>,
+    }
+}
+
+interface edge-registry {
+    use edge-registry-types.{duration, edge-registry-error, group-id, group-selection, label, get-version-id-string, get-version-id-u64, resource-xid, core-version-entity, schema-version-entity, thing-description-version-entity, thing-model-version-entity};
+
+    /// Retrieve an xRegistry `core-version-entity`.
+    ///
+    /// # Arguments
+    /// * `group-type` - The type of the Group that owns the Resource.
+    /// * `group-id` - Selects the Group that owns the Resource; `cloud-default` uses the default Group of the Group type.
+    /// * `resource-type` - The type of the Resource that owns the Version.
+    /// * `resource-id` - The identifier of the Resource that owns the Version.
+    /// * `version-id` - Selects which Version to retrieve; `resource-default` retrieves the default Version of the Resource.
+    /// * `timeout` - The duration until the client stops waiting for a response to the request, it is rounded up to the nearest second.
+    ///
+    /// Returns the requested `core-version-entity`.
+    get-version: func(group-type: string, group-id: group-id, resource-type: string, resource-id: string, version-id: get-version-id-string, timeout: duration) -> result<core-version-entity, edge-registry-error>;
+
+    /// Retrieve an xRegistry `schema-version-entity`.
+    ///
+    /// # Arguments
+    /// * `group-id` - Selects the Group that owns the Schema; `cloud-default` uses the default Group.
+    /// * `schema-id` - The identifier of the Schema that owns the Version.
+    /// * `version-id` - Selects which Version to retrieve; `resource-default` retrieves the default Version of the Resource.
+    /// * `timeout` - The duration until the client stops waiting for a response to the request, it is rounded up to the nearest second.
+    ///
+    /// Returns the requested `schema-version-entity`.
+    get-schema-version: func(group-id: group-id, schema-id: string, version-id: get-version-id-u64, timeout: duration) -> result<schema-version-entity, edge-registry-error>;
+
+    /// List the XIDs of Schemas matching the provided constraints.
+    list-schemas: func(groups: group-selection, label: option<label>, timeout: duration) -> result<list<resource-xid>, edge-registry-error>;
+
+    /// Retrieve an xRegistry `thing-description-version-entity`.
+    ///
+    /// # Arguments
+    /// * `group-id` - Selects the Group that owns the Thing Description; `cloud-default` uses the default Group.
+    /// * `thing-description-id` - The identifier of the Thing Description that owns the Version.
+    /// * `version-id` - Selects which Version to retrieve; `resource-default` retrieves the default Version of the Resource.
+    /// * `timeout` - The duration until the client stops waiting for a response to the request, it is rounded up to the nearest second.
+    ///
+    /// Returns the requested `thing-description-version-entity`.
+    get-thing-description-version: func(group-id: group-id, thing-description-id: string, version-id: get-version-id-u64, timeout: duration) -> result<thing-description-version-entity, edge-registry-error>;
+
+    /// List the XIDs of Thing Descriptions matching the provided constraints.
+    list-thing-descriptions: func(groups: group-selection, label: option<label>, timeout: duration) -> result<list<resource-xid>, edge-registry-error>;
+
+    /// Retrieve an xRegistry `thing-model-version-entity`.
+    ///
+    /// # Arguments
+    /// * `group-id` - Selects the Group that owns the Thing Model; `cloud-default` uses the default Group.
+    /// * `thing-model-id` - The identifier of the Thing Model that owns the Version.
+    /// * `version-id` - Selects which Version to retrieve; `resource-default` retrieves the default Version of the Resource.
+    /// * `timeout` - The duration until the client stops waiting for a response to the request, it is rounded up to the nearest second.
+    ///
+    /// Returns the requested `thing-model-version-entity`.
+    get-thing-model-version: func(group-id: group-id, thing-model-id: string, version-id: get-version-id-u64, timeout: duration) -> result<thing-model-version-entity, edge-registry-error>;
+
+    /// List the XIDs of Thing Models matching the provided constraints.
+    list-thing-models: func(groups: group-selection, label: option<label>, timeout: duration) -> result<list<resource-xid>, edge-registry-error>;
+
+}
+
+world edge-registry-use {
+    import edge-registry;
+    import edge-registry-types;
+}

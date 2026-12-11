@@ -66,7 +66,7 @@ extends:
                   $tag = $env:RELEASE_TAG
                   Write-Host "Validating tag: $tag"
 
-                  if ($tag -cmatch '^rust/(mqtt|protocol|services|connector)/v(.+)$') {
+                  if ($tag -cmatch '^rust/(mqtt|protocol|services|connector|wasm_graph|wasm_graph_wit)/v(.+)$') {
                     $crateShortName = $Matches[1]
                     $version = $Matches[2]
                     $fullCrateName = "azure_iot_operations_$crateShortName"
@@ -80,7 +80,7 @@ extends:
                   } else {
                     Write-Host "##vso[task.logissue type=error]Invalid tag format: $tag"
                     Write-Host "Expected format: rust/{crate}/v{version}"
-                    Write-Host "Valid crates: mqtt, protocol, services, connector"
+                    Write-Host "Valid crates: mqtt, protocol, services, connector, wasm_graph, wasm_graph_wit"
                     Write-Host "Example: rust/mqtt/v1.0.0"
                     exit 1
                   }

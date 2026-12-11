@@ -1,0 +1,49 @@
+interface rpc-types {
+    // MQTT payload format indicator.
+    enum format-indicator {
+        unspecified-bytes,
+        utf8-encoded-character-data,
+    }
+
+    // Serialized request payload and its protocol metadata.
+    record serialized-payload {
+        payload: list<u8>,
+        content-type: string,
+        format-indicator: format-indicator,
+    }
+
+    // Serialized response payload and its protocol metadata.
+    record serialized-response-payload {
+        payload: list<u8>,
+        content-type: option<string>,
+        format-indicator: format-indicator,
+    }
+
+    // Error returned when an mRPC command invocation fails.
+    variant rpc-error {
+        // The invoker configuration derived from the request is invalid.
+        configuration-invalid,
+        // The request or response payload is invalid.
+        payload-invalid,
+
+        // The command did not complete within the effective timeout.
+        timeout,
+        // The underlying protocol client returned an error.
+        client-error,
+        // The invocation was cancelled before completion.
+        cancellation,
+
+        // A response header was present but invalid.
+        header-invalid,
+        // A required response header was missing.
+        header-missing,
+        // An unclassified protocol error occurred.
+        unknown-error,
+        // The responder reported an error while executing the command.
+        execution-exception,
+        // An internal protocol error occurred.
+        internal-logic-error,
+        // The invoker was used from an invalid state.
+        state-invalid,
+    }
+}
