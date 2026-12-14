@@ -1,4 +1,4 @@
-# Azure IoT Operations WASM graph SDK
+# WebAssembly graph modules for Azure IoT Operations
 
 Guest-side APIs and operator macros for building WebAssembly modules for Azure
 IoT Operations. This crate does not include a WebAssembly runtime or a graph
@@ -7,7 +7,7 @@ Operations.
 
 ## Building a module
 
-For an unreleased SDK build, reference a reviewed commit:
+To use an unreleased version of the crate, reference a reviewed commit:
 
 ```toml
 [lib]

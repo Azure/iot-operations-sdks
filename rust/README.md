@@ -71,9 +71,9 @@ Take a dependency on the crates you wish to use in your applications `Cargo.toml
 
 ### WebAssembly modules
 
-The [WASM graph SDK](azure_iot_operations_wasm_graph) builds guest modules for the
-compatible host provided by Azure IoT Operations, rather than native MQTT
-applications. See its README for unreleased Git dependency instructions and a
+Use the [WASM graph crate](azure_iot_operations_wasm_graph) to build guest modules
+for the Azure IoT Operations host rather than native MQTT applications.
+See its README for unreleased Git dependency instructions and a
 pass-through operator example targeting `wasm32-wasip2`.
 
 ### Crate samples

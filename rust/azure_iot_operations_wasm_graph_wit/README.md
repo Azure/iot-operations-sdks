@@ -2,7 +2,7 @@
 
 WebAssembly Interface Types (WIT) definitions and procedural macros for Azure IoT
 Operations graph modules. Most module authors should depend on the
-[guest SDK](../azure_iot_operations_wasm_graph), which re-exports the operator and
+[guest crate](../azure_iot_operations_wasm_graph), which re-exports the operator and
 binding helpers.
 
 ## Contents
