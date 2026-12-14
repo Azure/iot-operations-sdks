@@ -3,7 +3,7 @@
 
 [package]
 name = "azure_iot_operations_wasm_graph_wit"
-version = "1.8.0"
+version = "1.6.7"
 edition = "2021"
 rust-version.workspace = true
 license = "MIT"
@@ -23,7 +23,7 @@ quote = "1"
 [dev-dependencies]
 wit-bindgen.workspace = true
 # Allow both the MSRV-compatible release and the AIO host version selected in CI.
-wasmtime = { version = ">=38.0.4, <=48.0.9", default-features = false, features = [
+wasmtime = { version = ">=38.0.4, <=48.0.8", default-features = false, features = [
     "component-model",
     "cranelift",
     "debug-builtins",

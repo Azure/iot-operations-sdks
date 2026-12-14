@@ -7,7 +7,7 @@ binding helpers.
 
 ## Contents
 
-- [graph/](graph): the complete `wasm-graph:processor@1.8.0` interface package.
+- [graph/](graph): the complete `wasm-graph:processor@1.6.2` interface package.
 - Operator attribute macros for map, filter, branch, accumulate, delay, and
   trigger-delay modules.
 - `wit_bindgen!`, `wasmtime_bindgen!`, and `with_default_path`: helpers that invoke
@@ -24,12 +24,13 @@ host bindings.
 
 ## Compatibility and tests
 
-This crate was renamed from `wasm_graph_sdk_wit`, retaining version `1.8.0`.
-The WIT definitions, world names, and generated `wasm_graph::processor` namespace
-are unchanged. It contains no AIO runtime implementation.
+This crate was renamed from `wasm_graph_sdk_wit`. Crate version `1.6.7` bundles
+the generally available processor contract. `get_api_version!()` returns the
+WIT version (`1.6.2`), not the crate version. The generated `wasm_graph::processor`
+namespace is unchanged.
 
 The host-binding integration test uses Wasmtime 38.0.4 on Rust 1.88 (the SDK's
-MSRV). On stable Rust, CI selects Wasmtime 48.0.9 to match the AIO host. Both
+MSRV). On stable Rust, CI selects Wasmtime 48.0.8 to match the AIO host. Both
 configurations generate host bindings without executing a WebAssembly module.
 
 Wasmtime is a development dependency only; `wasmtime_bindgen!` invokes the

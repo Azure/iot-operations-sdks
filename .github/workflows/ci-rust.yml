@@ -150,7 +150,7 @@ jobs:
       # with its own runtime and toolchain matrix.
       - name: Select AIO Wasmtime for host binding tests
         if: matrix.rust == 'stable'
-        run: cargo +stable update -p wasmtime --precise 48.0.9
+        run: cargo +stable update -p wasmtime --precise 48.0.8
 
       # `RUSTUP_TOOLCHAIN` overrides `rust-toolchain.toml` for the
       # duration of the step, so we don't have to delete the pin file.

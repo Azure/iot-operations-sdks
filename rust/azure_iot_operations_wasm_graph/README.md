@@ -75,10 +75,9 @@ The example component is written to
 ## APIs
 
 - `macros`: map, filter, branch, accumulate, delay, and trigger-delay operators.
-- `command_invoker`, `state_store`, `edge_registry`, `file_store`, `logger`, and
-  `metrics`: guest access to services exposed by the AIO host.
+- `command_invoker`, `state_store`, `schema_registry`, `logger`, and `metrics`:
+  access to services exposed by the AIO host.
 - `wit`: binding-generation helpers and the bundled interface version.
-- `schema_registry`: deprecated compatibility API; use `edge_registry` instead.
 
 ## Migration from `wasm_graph_sdk`
 
@@ -87,10 +86,10 @@ Replace the dependency and Rust import name with
 this dependency; publication of the renamed packages is separate from the source
 migration.
 
-The version remains `1.8.0`. The
-[bundled WIT definitions](../azure_iot_operations_wasm_graph_wit/graph) retain the
-`wasm-graph:processor@1.8.0` contract and generated `wasm_graph::processor`
-namespace. Do not rename those interface identifiers when updating Cargo imports.
+Crate version `1.6.7` targets the generally available
+[`wasm-graph:processor@1.6.2` contract](../azure_iot_operations_wasm_graph_wit/graph).
+The generated `wasm_graph::processor` namespace is unchanged. Do not rename
+those interface identifiers when updating Cargo imports.
 
 Wasmtime is only a development dependency of the companion
 [WIT crate](../azure_iot_operations_wasm_graph_wit). Its test version does not
