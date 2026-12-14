@@ -145,6 +145,13 @@ jobs:
       - name: Create ADR resources
         run: kubectl apply -f ../eng/test/test-adr-resources
 
+      # Cargo prefers the MSRV-compatible Wasmtime even on stable Rust.
+      # TODO: Expand host binding checks into a distinct interop test category
+      # with its own runtime and toolchain matrix.
+      - name: Select AIO Wasmtime for host binding tests
+        if: matrix.rust == 'stable'
+        run: cargo +stable update -p wasmtime --precise 48.0.9
+
       # `RUSTUP_TOOLCHAIN` overrides `rust-toolchain.toml` for the
       # duration of the step, so we don't have to delete the pin file.
       - name: Run tests

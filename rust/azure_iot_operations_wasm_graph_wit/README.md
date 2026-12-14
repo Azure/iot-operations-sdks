@@ -28,11 +28,13 @@ This crate was renamed from `wasm_graph_sdk_wit`, retaining version `1.8.0`.
 The WIT definitions, world names, and generated `wasm_graph::processor` namespace
 are unchanged. It contains no AIO runtime implementation.
 
-The host-binding integration test uses Wasmtime 38.0.4 to retain the SDK's Rust
-1.88 MSRV. Wasmtime is a development dependency only; `wasmtime_bindgen!` invokes
-the consuming host's own `wasmtime::component::bindgen!`. This does not select or
-downgrade the runtime deployed by AIO. Coverage against a newer Wasmtime and its
-required compiler is deferred to follow-up CI work.
+The host-binding integration test uses Wasmtime 38.0.4 on Rust 1.88 (the SDK's
+MSRV). On stable Rust, CI selects Wasmtime 48.0.9 to match the AIO host. Both
+configurations generate host bindings without executing a WebAssembly module.
+
+Wasmtime is a development dependency only; `wasmtime_bindgen!` invokes the
+consuming host's own `wasmtime::component::bindgen!`. The test dependency does
+not select or downgrade the runtime deployed by AIO.
 
 Run the existing native tests from the Rust workspace:
 

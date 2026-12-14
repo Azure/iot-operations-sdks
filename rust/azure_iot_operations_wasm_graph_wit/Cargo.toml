@@ -23,7 +23,8 @@ quote = "1"
 
 [dev-dependencies]
 wit-bindgen.workspace = true
-wasmtime = { version = "38.0.4", default-features = false, features = [
+# Allow both the MSRV-compatible release and the AIO host version selected in CI.
+wasmtime = { version = ">=38.0.4, <=48.0.9", default-features = false, features = [
     "component-model",
     "cranelift",
     "debug-builtins",
