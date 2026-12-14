@@ -5,6 +5,10 @@ IoT Operations. This crate does not include a WebAssembly runtime or a graph
 host. The resulting modules require the compatible host provided by Azure IoT
 Operations.
 
+> [!NOTE]
+> This preview includes Edge Registry and File Store. Modules that use these
+> interfaces require a host that supports the preview contract.
+
 ## Building a module
 
 To use an unreleased version of the crate, reference a reviewed commit:
@@ -75,9 +79,10 @@ The example component is written to
 ## APIs
 
 - `macros`: map, filter, branch, accumulate, delay, and trigger-delay operators.
-- `command_invoker`, `state_store`, `schema_registry`, `logger`, and `metrics`:
+- `command_invoker`, `state_store`, `edge_registry`, `file_store`, `logger`, and `metrics`:
   access to services exposed by the AIO host.
 - `wit`: binding-generation helpers and the bundled interface version.
+- `schema_registry`: deprecated compatibility API; use `edge_registry` instead.
 
 ## Migration from `wasm_graph_sdk`
 
@@ -86,8 +91,8 @@ Replace the dependency and Rust import name with
 this dependency; publication of the renamed packages is separate from the source
 migration.
 
-Crate version `1.6.7` targets the generally available
-[`wasm-graph:processor@1.6.2` contract](../azure_iot_operations_wasm_graph_wit/graph).
+Crate version `1.7.7` targets the preview
+[`wasm-graph:processor@1.7.2` contract](../azure_iot_operations_wasm_graph_wit/graph).
 The generated `wasm_graph::processor` namespace is unchanged. Do not rename
 those interface identifiers when updating Cargo imports.
 

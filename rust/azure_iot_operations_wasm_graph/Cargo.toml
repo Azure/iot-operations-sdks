@@ -3,7 +3,7 @@
 
 [package]
 name = "azure_iot_operations_wasm_graph"
-version = "1.6.7"
+version = "1.7.7"
 edition = "2021"
 rust-version.workspace = true
 license = "MIT"
@@ -19,7 +19,7 @@ ignored = ["wit-bindgen"]
 [dependencies]
 wit-bindgen.workspace = true
 # New WIT minor versions can require a newer processor than this release supports.
-azure_iot_operations_wasm_graph_wit = { version = "~1.6.7", path = "../azure_iot_operations_wasm_graph_wit" }
+azure_iot_operations_wasm_graph_wit = { version = "~1.7.7", path = "../azure_iot_operations_wasm_graph_wit" }
 
 [dev-dependencies]
 serde_json.workspace = true

@@ -14,6 +14,6 @@ mod mod2 {
 fn test_integration_wasmtime_bindgen() {
     assert_eq!(
         azure_iot_operations_wasm_graph_wit::get_api_version!(),
-        "1.6.2"
+        "1.7.2"
     );
 }

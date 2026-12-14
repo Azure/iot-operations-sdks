@@ -1,9 +1,10 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! APIs and operator macros for the generally available WebAssembly graph contract.
+//! APIs and operator macros for the preview WebAssembly graph contract.
 
 pub mod command_invoker;
+pub mod file_store;
 pub mod logger;
 pub mod metrics;
 pub mod state_store;
@@ -22,4 +23,8 @@ pub mod wit {
     pub use azure_iot_operations_wasm_graph_wit::wit_bindgen;
     pub use azure_iot_operations_wasm_graph_wit::with_default_path;
 }
+pub mod edge_registry;
+#[deprecated(
+    note = "use `edge_registry` instead; the host serves `schema_registry` from Edge Registry"
+)]
 pub mod schema_registry;

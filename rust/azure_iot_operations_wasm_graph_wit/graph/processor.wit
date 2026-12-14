@@ -1,4 +1,4 @@
-package wasm-graph:processor@1.6.2;
+package wasm-graph:processor@1.7.2;
 
 interface types {
 	use hybrid-logical-clock.{timespec};
@@ -114,8 +114,11 @@ world host {
 	import state-store;
 	import logger;
 	import metrics;
+	// Deprecated: use edge-registry instead.
 	import schema-registry;
+	import edge-registry;
 	import command-invoker;
+	import file-store;
 }
 
 world test {
