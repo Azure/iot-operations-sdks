@@ -131,7 +131,7 @@ jobs:
           ssh-key: ${{ secrets.ACTIONS_REPO_SSH_KEY }}
 
       - name: Install Rust ${{ matrix.rust }}
-        run: rustup toolchain install ${{ matrix.rust }} --profile minimal
+        run: rustup toolchain install ${{ matrix.rust }} --profile minimal --target wasm32-wasip2
 
       - name: Install system dependencies
         run: bash ./scripts/system-deps.sh
@@ -145,6 +145,13 @@ jobs:
       - name: Create ADR resources
         run: kubectl apply -f ../eng/test/test-adr-resources
 
+      # Cargo prefers the MSRV-compatible Wasmtime even on stable Rust.
+      # TODO: Expand host binding checks into a distinct interop test category
+      # with its own runtime and toolchain matrix.
+      - name: Select AIO Wasmtime for host binding tests
+        if: matrix.rust == 'stable'
+        run: cargo +stable update -p wasmtime --precise 48.0.8
+
       # `RUSTUP_TOOLCHAIN` overrides `rust-toolchain.toml` for the
       # duration of the step, so we don't have to delete the pin file.
       - name: Run tests
@@ -153,6 +160,11 @@ jobs:
           ENABLE_NETWORK_TESTS: "true"
           VERBOSE: "1"
         run: make test
+
+      - name: Build WASM temperature example
+        env:
+          RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
+        run: cargo build --package azure_iot_operations_wasm_graph --example temperature --target wasm32-wasip2
 
   # Coverage report on the pinned toolchain. Separate from `tests`
   # because LLVM instrumentation forces a different `target/` (cache
