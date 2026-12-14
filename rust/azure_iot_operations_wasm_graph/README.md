@@ -38,16 +38,39 @@ rustup target add wasm32-wasip2
 cargo build --release --target wasm32-wasip2
 ```
 
-From the SDK's Rust workspace, build the included
-[pass-through example](examples/passthrough.rs):
+## Example: Convert Fahrenheit to Celsius
+
+The [temperature map operator](examples/temperature.rs) reads an MQTT message's
+JSON payload and converts the temperature from Fahrenheit to Celsius. It preserves
+other JSON fields and the message's topic, timestamp, and properties.
+
+Input:
+
+```json
+{"temperature": {"value": 77, "unit": "F"}, "humidity": 60}
+```
+
+Output:
+
+```json
+{"temperature": {"value": 25.0, "unit": "C"}, "humidity": 60}
+```
+
+The operator returns an error if the input isn't a message or the payload isn't
+valid JSON with a numeric `temperature.value` and `temperature.unit` set to `"F"`.
+If you copy this example into your own module, add `serde_json = "1"` to its
+dependencies.
+
+From the SDK's Rust workspace, run the tests natively and build the component:
 
 ```bash
+cargo test --package azure_iot_operations_wasm_graph --example temperature
 cargo build --release --package azure_iot_operations_wasm_graph \
-    --example passthrough --target wasm32-wasip2
+    --example temperature --target wasm32-wasip2
 ```
 
 The example component is written to
-`target/wasm32-wasip2/release/examples/passthrough.wasm`.
+`target/wasm32-wasip2/release/examples/temperature.wasm`.
 
 ## APIs
 

@@ -74,7 +74,8 @@ Take a dependency on the crates you wish to use in your applications `Cargo.toml
 Use the [WASM graph crate](azure_iot_operations_wasm_graph) to build guest modules
 for the Azure IoT Operations host rather than native MQTT applications.
 See its README for unreleased Git dependency instructions and a
-pass-through operator example targeting `wasm32-wasip2`.
+[temperature conversion example](azure_iot_operations_wasm_graph/README.md#example-convert-fahrenheit-to-celsius)
+targeting `wasm32-wasip2`.
 
 ### Crate samples
 

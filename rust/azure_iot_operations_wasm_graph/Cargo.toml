@@ -20,9 +20,12 @@ ignored = ["wit-bindgen"]
 wit-bindgen.workspace = true
 azure_iot_operations_wasm_graph_wit = { version = "1.8.0", path = "../azure_iot_operations_wasm_graph_wit" }
 
+[dev-dependencies]
+serde_json.workspace = true
+
 [lints]
 workspace = true
 
 [[example]]
-name = "passthrough"
+name = "temperature"
 crate-type = ["cdylib"]
