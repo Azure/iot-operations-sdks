@@ -4,7 +4,7 @@
 [package]
 name = "azure_iot_operations_wasm_graph_wit"
 version = "1.6.7"
-edition = "2021"
+edition = "2024"
 rust-version.workspace = true
 license = "MIT"
 description = "WIT definitions and procedural macros for Azure IoT Operations WebAssembly graph modules"
@@ -31,6 +31,7 @@ wasmtime = { version = ">=38.0.4, <=48.0.8", default-features = false, features 
     "wat",
 ] }
 serial_test = "3.2.0"
+temp-env.workspace = true
 
 [lints]
 workspace = true
