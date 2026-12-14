@@ -4,7 +4,7 @@
 [package]
 name = "azure_iot_operations_wasm_graph"
 version = "1.7.7"
-edition = "2021"
+edition = "2024"
 rust-version.workspace = true
 license = "MIT"
 description = "APIs and operator macros for building WebAssembly graph modules for Azure IoT Operations"

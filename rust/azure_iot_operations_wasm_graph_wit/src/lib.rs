@@ -3,9 +3,9 @@
 
 use proc_macro::TokenStream;
 use proc_macro2::{Delimiter, Group, TokenStream as TokenStream2};
-use quote::{quote, ToTokens};
+use quote::{ToTokens, quote};
 use syn::parse::{Parse, ParseStream, Result};
-use syn::{parse_macro_input, Ident, ItemFn};
+use syn::{Ident, ItemFn, parse_macro_input};
 
 use std::{env, path::PathBuf};
 
@@ -40,24 +40,15 @@ fn with_default_path2(_attr: TokenStream2, item: TokenStream2) -> TokenStream2 {
                 return quote!(#item);
             }
 
-            // Check if the macro token is just only `"world_name"`, if so add the default wit path to the macro
-            if let proc_macro2::TokenTree::Literal(lit) =
-                &new_mac.tokens.clone().into_iter().next().unwrap()
-            {
-                let tokens = quote!(#lit in #wit_path);
-                let tokens = syn::parse2(tokens).unwrap();
-                new_mac.tokens = tokens;
-            }
-            // Check if the macro is `wasmtime::component::bindgen!({world: "world_name", with: {...}});`,
-            // if so add the path field and valued by default wit path
-            else if let proc_macro2::TokenTree::Group(group) =
-                &new_mac.tokens.clone().into_iter().next().unwrap()
-            {
-                if group.delimiter() == Delimiter::Brace {
+            match new_mac.tokens.clone().into_iter().next().unwrap() {
+                proc_macro2::TokenTree::Literal(lit) => {
+                    new_mac.tokens = quote!(#lit in #wit_path);
+                }
+                proc_macro2::TokenTree::Group(group) if group.delimiter() == Delimiter::Brace => {
                     let mut new_tokens = Vec::new();
                     let mut path_added = false;
                     let mut end_with_comma = false;
-                    for token in group.clone().stream() {
+                    for token in group.stream() {
                         end_with_comma = false;
                         if let proc_macro2::TokenTree::Punct(punct) = &token {
                             if punct.to_string() == "," {
@@ -81,9 +72,8 @@ fn with_default_path2(_attr: TokenStream2, item: TokenStream2) -> TokenStream2 {
                         Group::new(Delimiter::Brace, TokenStream2::from_iter(new_tokens))
                             .into_token_stream();
                 }
+                _ => {}
             }
-
-            // otheriwse return the item as it is
 
             syn::Item::Macro(syn::ItemMacro {
                 attrs: item.attrs,
@@ -711,13 +701,17 @@ pub fn trigger_delay_operator(_attr: TokenStream, item: TokenStream) -> TokenStr
     let reset_code = if let Some(ref r) = reset_fn {
         quote!(#r())
     } else {
-        panic!("trigger_delay_operator requires a reset attribute, e.g. #[trigger_delay_operator(reset = \"my_reset_fn\", get_timeout_policy = \"my_get_timeout_policy_fn\")]");
+        panic!(
+            "trigger_delay_operator requires a reset attribute, e.g. #[trigger_delay_operator(reset = \"my_reset_fn\", get_timeout_policy = \"my_get_timeout_policy_fn\")]"
+        );
     };
 
     let get_timeout_policy_code = if let Some(ref gtp) = get_timeout_policy_fn {
         quote!(#gtp())
     } else {
-        panic!("trigger_delay_operator requires a get_timeout_policy attribute, e.g. #[trigger_delay_operator(reset = \"my_reset_fn\", get_timeout_policy = \"my_get_timeout_policy_fn\")]");
+        panic!(
+            "trigger_delay_operator requires a get_timeout_policy attribute, e.g. #[trigger_delay_operator(reset = \"my_reset_fn\", get_timeout_policy = \"my_get_timeout_policy_fn\")]"
+        );
     };
 
     let wit_path = syn::LitStr::new(&wit_path, proc_macro::Span::call_site().into());
@@ -917,20 +911,15 @@ mod tests {
     #[test]
     #[serial]
     fn test_get_default_path() {
-        let path = get_default_wit_path();
-        assert_eq!(path, format!("{CARGO_MANIFEST_DIR}/graph"));
-        // Store existing env path
-        let existing_env = std::env::var("SDK_WIT_PATH");
-        // Set new env path for test
-        std::env::set_var("SDK_WIT_PATH", "/path/to/wit");
-        let path = get_default_wit_path();
-        assert_eq!(path, "/path/to/wit");
-        // Reset the env path
-        if let Ok(val) = existing_env {
-            std::env::set_var("SDK_WIT_PATH", val);
-        } else {
-            std::env::remove_var("SDK_WIT_PATH");
-        }
+        temp_env::with_var_unset("SDK_WIT_PATH", || {
+            assert_eq!(
+                get_default_wit_path(),
+                format!("{CARGO_MANIFEST_DIR}/graph")
+            );
+        });
+        temp_env::with_var("SDK_WIT_PATH", Some("/path/to/wit"), || {
+            assert_eq!(get_default_wit_path(), "/path/to/wit");
+        });
     }
     #[test]
     #[serial]
@@ -1017,17 +1006,23 @@ mod tests {
     fn test_with_default_path_wasmtime_bindgen_group() {
         let input = "wasmtime::component::bindgen!({world: \"world_name\"});";
         let output = with_default_path2(quote!(), input.parse().unwrap()).to_string();
-        let expected = format!("wasmtime :: component :: bindgen ! ({{ world : \"world_name\" , path : \"{CARGO_MANIFEST_DIR}/graph\" }}) ;");
+        let expected = format!(
+            "wasmtime :: component :: bindgen ! ({{ world : \"world_name\" , path : \"{CARGO_MANIFEST_DIR}/graph\" }}) ;"
+        );
         assert_eq!(output, expected);
 
         let input = "wasmtime::component::bindgen!({world: \"world_name\", });";
         let output = with_default_path2(quote!(), input.parse().unwrap()).to_string();
-        let expected = format!("wasmtime :: component :: bindgen ! ({{ world : \"world_name\" , path : \"{CARGO_MANIFEST_DIR}/graph\" }}) ;");
+        let expected = format!(
+            "wasmtime :: component :: bindgen ! ({{ world : \"world_name\" , path : \"{CARGO_MANIFEST_DIR}/graph\" }}) ;"
+        );
         assert_eq!(output, expected);
 
         let input = "wasmtime::component::bindgen!({world: \"world_name\", with:{}});";
         let output = with_default_path2(quote!(), input.parse().unwrap()).to_string();
-        let expected = format!("wasmtime :: component :: bindgen ! ({{ world : \"world_name\" , with : {{ }} , path : \"{CARGO_MANIFEST_DIR}/graph\" }}) ;");
+        let expected = format!(
+            "wasmtime :: component :: bindgen ! ({{ world : \"world_name\" , with : {{ }} , path : \"{CARGO_MANIFEST_DIR}/graph\" }}) ;"
+        );
         assert_eq!(output, expected);
     }
 }

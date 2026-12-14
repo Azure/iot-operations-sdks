@@ -36,7 +36,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 azure_iot_operations_wasm_graph = { git = "https://github.com/Azure/iot-operations-sdks.git", rev = "<commit SHA>" }
-wit-bindgen = "0.38"
+wit-bindgen = "0.41"
 ```
 
 The `cdylib` crate type lets you build a component that the host can load.

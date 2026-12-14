@@ -79,7 +79,7 @@ mod tests {
 
     #[test]
     fn test_metrics_add_to_counter() {
-        use crate::metrics::{add_to_counter, CounterValue, Label};
+        use crate::metrics::{CounterValue, Label, add_to_counter};
         let labels = vec![Label {
             key: "module".to_owned(),
             value: "module1/filter".to_owned(),
@@ -99,7 +99,7 @@ mod tests {
 
     #[test]
     fn test_metrics_record_gauge() {
-        use crate::metrics::{record_to_histogram, HistogramValue, Label};
+        use crate::metrics::{HistogramValue, Label, record_to_histogram};
         let labels = vec![Label {
             key: "module".to_owned(),
             value: "module1/filter".to_owned(),
