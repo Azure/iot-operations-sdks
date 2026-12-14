@@ -1,6 +1,10 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+//! This WebAssembly map operator converts Fahrenheit readings to Celsius in MQTT
+//! messages. It updates `temperature.value` and `temperature.unit` in the JSON
+//! payload, leaving other fields and message metadata unchanged.
+
 // Native tests call the operator directly, but only WebAssembly can link its component exports.
 #[cfg(any(target_arch = "wasm32", test))]
 #[azure_iot_operations_wasm_graph::macros::map_operator]
