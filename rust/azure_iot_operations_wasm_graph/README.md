@@ -1,13 +1,27 @@
-# WebAssembly graph modules for Azure IoT Operations
+# Azure IoT Operations - WebAssembly Graph Modules
 
-APIs and operator macros for building WebAssembly graph modules for Azure
-IoT Operations. This crate does not include a WebAssembly runtime or a graph
-host. The resulting modules require the compatible host provided by Azure IoT
-Operations.
+Use `azure_iot_operations_wasm_graph` to transform, filter, and route telemetry
+in Azure IoT Operations data flow graphs.
+
+[Examples](examples) |
+[Interface definitions](../azure_iot_operations_wasm_graph_wit/graph)
+
+## Overview
+
+Azure IoT Operations loads your WebAssembly module and calls the operators you
+define. Your module doesn't need a `main` function.
+
+- Use `macros` to define map, filter, branch, accumulate, delay, and trigger-delay operators.
+- Use `state_store`, `schema_registry`, and `command_invoker` to access stored
+  state, look up schemas, and call services.
+- Use `logger` and `metrics` to monitor your module.
+- Use `wit` to generate bindings or check the interface version.
 
 ## Building a module
 
-To use an unreleased version of the crate, reference a reviewed commit:
+Start with a Rust library project. To use an unreleased build, add the following
+settings to `Cargo.toml`, replacing `<commit SHA>` with the revision of this
+repository you want to use:
 
 ```toml
 [lib]
@@ -18,10 +32,10 @@ azure_iot_operations_wasm_graph = { git = "https://github.com/Azure/iot-operatio
 wit-bindgen = "0.38"
 ```
 
-The operator macros generate calls to `wit-bindgen`, so the module must declare
-that dependency directly.
+The `cdylib` crate type lets you build a component that the host can load.
+Declare `wit-bindgen` directly because the operator macros generate calls to it.
 
-Create a pass-through map operator:
+In `src/lib.rs`, define a map operator. This one returns each input unchanged:
 
 ```rust
 #[azure_iot_operations_wasm_graph::macros::map_operator]
@@ -61,10 +75,9 @@ valid JSON with a numeric `temperature.value` and `temperature.unit` set to `"F"
 If you copy this example into your own module, add `serde_json = "1"` to its
 dependencies.
 
-From the SDK's Rust workspace, run the tests natively and build the component:
+To build the included example, run this command from the SDK's `rust` directory:
 
 ```bash
-cargo test --package azure_iot_operations_wasm_graph --example temperature
 cargo build --release --package azure_iot_operations_wasm_graph \
     --example temperature --target wasm32-wasip2
 ```
@@ -72,18 +85,7 @@ cargo build --release --package azure_iot_operations_wasm_graph \
 The example component is written to
 `target/wasm32-wasip2/release/examples/temperature.wasm`.
 
-## APIs
-
-- `macros`: map, filter, branch, accumulate, delay, and trigger-delay operators.
-- `command_invoker`, `state_store`, `schema_registry`, `logger`, and `metrics`:
-  access to services exposed by the AIO host.
-- `wit`: binding-generation helpers and the bundled interface version.
-
 ## Host compatibility
 
-Crate version `1.6.7` targets the generally available
+Modules built with crate version `1.6.7` require a host that supports the generally available
 [`wasm-graph:processor@1.6.2` contract](../azure_iot_operations_wasm_graph_wit/graph).
-
-Wasmtime is only a development dependency of the companion
-[WIT crate](../azure_iot_operations_wasm_graph_wit). Its test version does not
-change the runtime deployed by AIO or add a runtime dependency to guest modules.

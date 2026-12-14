@@ -1,6 +1,6 @@
 # Azure IoT Operations Rust SDK
 
-This directory contains the source code, examples and tests for the Azure IoT Operations Rust SDK.
+Use these crates to build edge applications, connectors, and WebAssembly modules for Azure IoT Operations.
 
 ## Overview
 
@@ -71,15 +71,14 @@ Take a dependency on the crates you wish to use in your applications `Cargo.toml
 
 ### WebAssembly modules
 
-Use the [WASM graph crate](azure_iot_operations_wasm_graph) to build guest modules
-for the Azure IoT Operations host rather than native MQTT applications.
-See its README for unreleased Git dependency instructions and a
+Use the [WASM graph crate](azure_iot_operations_wasm_graph) to process telemetry
+in a data flow graph. Follow the
 [temperature conversion example](azure_iot_operations_wasm_graph/README.md#example-convert-fahrenheit-to-celsius)
-targeting `wasm32-wasip2`.
+to build a `.wasm` component that Azure IoT Operations loads and runs.
 
 ### Crate samples
 
-Each crate contains an examples directory containing samples demonstrating the usage of its API:
+The following crates include native applications you can run with Cargo:
 
 1. [MQTT samples](/rust/azure_iot_operations_mqtt/examples)
 1. [Protocol samples](/rust/azure_iot_operations_protocol/examples)
