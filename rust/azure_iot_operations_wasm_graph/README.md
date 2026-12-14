@@ -87,5 +87,8 @@ The example component is written to
 
 ## Host compatibility
 
-Modules built with crate version `1.6.7` require a host that supports the generally available
-[`wasm-graph:processor@1.6.2` contract](../azure_iot_operations_wasm_graph_wit/graph).
+The Azure IoT Operations host must support the interfaces your module imports.
+Use `azure_iot_operations_wasm_graph::wit::get_api_version!()` to read the
+`wasm-graph:processor` version declared in the bundled
+[processor.wit](../azure_iot_operations_wasm_graph_wit/graph/processor.wit).
+The macro runs at compile time and doesn't query the deployed host.

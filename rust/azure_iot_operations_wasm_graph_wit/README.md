@@ -26,6 +26,8 @@ selected path.
 
 ## Host compatibility
 
-Crate version `1.6.7` bundles the generally available `wasm-graph:processor@1.6.2`
-contract. `get_api_version!()` returns the bundled WIT version (`1.6.2`), not
-the crate version.
+[processor.wit](graph/processor.wit) declares the `wasm-graph:processor` package
+version and lists the interfaces the host provides under `world host`.
+
+`get_api_version!()` always reads the bundled package version. If you set
+`SDK_WIT_PATH`, check the package declaration in your custom WIT files instead.
