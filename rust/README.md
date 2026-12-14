@@ -12,7 +12,7 @@ The following Azure IoT Operations crates are available:
 | [**azure_iot_operations_protocol**](azure_iot_operations_protocol) | [:link:](https://docs.rs/azure_iot_operations_protocol) | Utilities for using the Azure IoT Operations Protocol (RPC, Telemetry) |
 | [**azure_iot_operations_services**](azure_iot_operations_services) | [:link:](https://docs.rs/azure_iot_operations_services) | Clients for using services of Azure IoT Operations |
 | [**azure_iot_operations_connector**](azure_iot_operations_connector) | [:link:](https://docs.rs/azure_iot_operations_connector) | Library and Traits for building Azure IoT Operations Connectors |
-| [**azure_iot_operations_wasm_graph**](azure_iot_operations_wasm_graph) | - | Guest APIs and operator macros for Azure IoT Operations WebAssembly modules |
+| [**azure_iot_operations_wasm_graph**](azure_iot_operations_wasm_graph) | - | APIs and operator macros for building WebAssembly graph modules for Azure IoT Operations |
 | [**azure_iot_operations_wasm_graph_wit**](azure_iot_operations_wasm_graph_wit) | - | WIT interfaces and binding-generation macros for WebAssembly graph modules |
 
 ## Getting started

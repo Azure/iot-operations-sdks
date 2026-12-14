@@ -1,6 +1,6 @@
 # WebAssembly graph modules for Azure IoT Operations
 
-Guest-side APIs and operator macros for building WebAssembly modules for Azure
+APIs and operator macros for building WebAssembly graph modules for Azure
 IoT Operations. This crate does not include a WebAssembly runtime or a graph
 host. The resulting modules require the compatible host provided by Azure IoT
 Operations.
