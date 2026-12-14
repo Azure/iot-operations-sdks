@@ -74,5 +74,3 @@ For each crate you need to release:
 
    Both dry runs and publication verify that the SDK checkout matches the requested
    tag's commit and version.
-
-1. During the run of the pipeline you will require someone other than yourself with a SAW to approve the release using the link provided from the `ApprovalService` in the final stage of the pipeline.
