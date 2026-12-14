@@ -79,17 +79,10 @@ The example component is written to
   access to services exposed by the AIO host.
 - `wit`: binding-generation helpers and the bundled interface version.
 
-## Migration from `wasm_graph_sdk`
-
-Replace the dependency and Rust import name with
-`azure_iot_operations_wasm_graph`. Remove the old feed's `registry` field from
-this dependency; publication of the renamed packages is separate from the source
-migration.
+## Host compatibility
 
 Crate version `1.6.7` targets the generally available
 [`wasm-graph:processor@1.6.2` contract](../azure_iot_operations_wasm_graph_wit/graph).
-The generated `wasm_graph::processor` namespace is unchanged. Do not rename
-those interface identifiers when updating Cargo imports.
 
 Wasmtime is only a development dependency of the companion
 [WIT crate](../azure_iot_operations_wasm_graph_wit). Its test version does not

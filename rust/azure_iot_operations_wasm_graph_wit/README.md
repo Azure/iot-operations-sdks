@@ -24,10 +24,8 @@ host bindings.
 
 ## Compatibility and tests
 
-This crate was renamed from `wasm_graph_sdk_wit`. Crate version `1.6.7` bundles
-the generally available processor contract. `get_api_version!()` returns the
-WIT version (`1.6.2`), not the crate version. The generated `wasm_graph::processor`
-namespace is unchanged.
+Crate version `1.6.7` bundles the generally available processor contract.
+`get_api_version!()` returns the WIT version (`1.6.2`), not the crate version.
 
 The host-binding integration test uses Wasmtime 38.0.4 on Rust 1.88 (the SDK's
 MSRV). On stable Rust, CI selects Wasmtime 48.0.8 to match the AIO host. Both
