@@ -26,6 +26,10 @@ selected path.
 
 ## Host compatibility
 
-Crate version `1.7.7` bundles the preview `wasm-graph:processor@1.7.2` contract,
-including Edge Registry and File Store. `get_api_version!()` returns the
-bundled WIT version (`1.7.2`), not the crate version.
+[processor.wit](graph/processor.wit) declares the `wasm-graph:processor` package
+version and lists the interfaces the host provides under `world host`.
+This preview includes [Edge Registry](graph/edge_registry.wit) and
+[File Store](graph/file_store.wit).
+
+`get_api_version!()` always reads the bundled package version. If you set
+`SDK_WIT_PATH`, check the package declaration in your custom WIT files instead.
