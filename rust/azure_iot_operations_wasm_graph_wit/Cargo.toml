@@ -3,7 +3,7 @@
 
 [package]
 name = "azure_iot_operations_wasm_graph_wit"
-version = "1.7.7"
+version = "1.7.7-beta1"
 edition = "2024"
 rust-version.workspace = true
 license = "MIT"
