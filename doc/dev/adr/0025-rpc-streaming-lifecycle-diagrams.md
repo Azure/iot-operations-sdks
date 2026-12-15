@@ -384,10 +384,10 @@ flowchart TD
     RC -- "Yes" --> RA["Re-send Canceled"]
     RC -- "No" --> AI["Acknowledge and ignore"]
     T -- "No" --> TAG{"__stream tag"}
-    TAG -- "c : alive" --> SA{"Strict completeness on and<br/>producer changed, or newer than<br/>seen data with wrong index?"}
+    TAG -- "c : alive" --> SA{"Completeness check on and<br/>producer changed, or newer than<br/>seen data with wrong index?"}
     SA -- "Yes" --> IN
     SA -- "No" --> AL["Liveness timer restarted<br/>nothing surfaced to the app"]
-    TAG -- "c : last" --> SL{"Strict completeness on and index<br/>or producer not the expected one?"}
+    TAG -- "c : last" --> SL{"Completeness check on and index<br/>or producer not the expected one?"}
     SL -- "Yes" --> IN["Send Incomplete 412 about this message<br/>report incomplete stream to the app, enter Failed"]
     SL -- "No" --> HC["Ignore if already closed<br/>else close this data stream"]
     HC --> BC{"Both streams closed?"}
@@ -404,7 +404,7 @@ flowchart TD
     ST -- "400, 415, or 505" --> PE["Protocol error<br/>surface to app, end the exchange"]
     ST -- "Unrecognized code" --> UK["Report an unknown error from the peer<br/>stop production, enter Failed"]
     TAG -- "d data" --> D["Deduplicate by correlation, index, and timestamp"]
-    D --> SD{"Strict completeness on and index<br/>or producer not the expected one?"}
+    D --> SD{"Completeness check on and index<br/>or producer not the expected one?"}
     SD -- "Yes" --> IN
     SD -- "No" --> BF{"Consumer buffer full?"}
     BF -- "No" --> DE["Deliver data entry"]
@@ -515,6 +515,6 @@ stops producing, and reports the liveness timeout to its application.
 | Executor cancellation | Cancellation after stream-close, invoker's answering `Canceled` on the command topic |
 | Protocol error | Terminal status about a violating message, ends the exchange for both sides |
 | Stream failure | `Failed` (`500`) status for an application error (ADR 21 headers) or an execution failure; entries before it still delivered; not answered |
-| Packet classification | `__stream` tag routing, terminal precedence, late packets, `Canceling` answer vs. re-answer, `alive` heartbeats, strict completeness checks and `Incomplete` (`412`), `Unresponsive` (`408`), bounded consumer buffer and `Overflow` (`429`) |
+| Packet classification | `__stream` tag routing, terminal precedence, late packets, `Canceling` answer vs. re-answer, `alive` heartbeats, completeness checks and `Incomplete` (`412`), `Unresponsive` (`408`), bounded consumer buffer and `Overflow` (`429`) |
 | `__stream` anatomy | The three tagged value forms, data messages take indexes and control messages carry the count, `last` and `alive` control words, status `__stat`, request-direction-only timeout and liveness interval |
 | Liveness | Liveness interval separate from the exchange timeout, `alive` heartbeats, 3× silence window, best-effort `Unresponsive` (`408`), dead executor detected in seconds |

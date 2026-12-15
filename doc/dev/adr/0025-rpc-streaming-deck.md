@@ -565,7 +565,7 @@ A **protocol violation** is a correlation-matched message that breaks the wire c
 - incompatible or missing streaming protocol version (`505`)
 - published at **QoS 0**
 - **sequencing break** — new data after `last`, or a request `last` at index 0 (an index going back is a
-  restarted producer, not a violation — strict completeness turns it into `Incomplete`)
+  restarted producer, not a violation — the completeness check turns it into `Incomplete`)
 
 Any of these is **terminal**: recipient returns `s:<index>` + `__stat` (index is diagnostic only),
 both sides end the exchange. A message for a terminal exchange is ignored. One for **no** exchange: the
@@ -619,15 +619,15 @@ what the scenario paper's AK7R6 comment asked for.
 -->
 ---
 
-## Strict completeness: required for complete delivery
+## Completeness check: required for complete delivery
 
 - **Default:** entries surface as they arrive; `last` completes the stream even if an entry was lost
   or another producer took over — the app can see index and timestamp and decide
 - **Required:** a command whose result is treated as the complete set (e.g. a backfill) declares
-  **complete delivery** in its definition → strict on both sides, every exchange, shortcut included;
+  **complete delivery** in its definition → checked on both sides, every exchange, shortcut included;
   can't be turned off for a call. Other commands may opt in per consumer (checks only that consumer's
   received stream; multi-request end-to-end completeness requires both sides)
-- **Strict:** the consumer expects indexes `0, 1, 2…`
+- **Check:** the consumer expects indexes `0, 1, 2…`
   from **one** producer (node ID in the HLC timestamp of the first message, even an `alive` — stale
   QoS 1 redelivered `alive`s are filtered by timestamp), and
   `c:N:last` right after entry `N−1`, from that same producer
@@ -641,7 +641,7 @@ what the scenario paper's AK7R6 comment asked for.
 <!--
 Default stays permissive because takeover is legitimate for some uses (July 21/28 reviews). A complete-delivery
 command can't skip the check (Alex's follow-up). Declared on the command, not flagged on the wire: the `last`
-rule applies to every stream, so the executor needs no per-exchange signal. Executor-side strict rejects a
+rule applies to every stream, so the executor needs no per-exchange signal. The executor-side check rejects a
 takeover (first request index > 0) before the handler runs.
 -->
 ---
@@ -664,9 +664,9 @@ takeover (first request index > 0) before the handler runs.
   timestamp: a redelivery repeats both, a restart reuses an index with a **new** timestamp (its node ID
   differs, which also shows the app the producer changed)
 - **Invoker crash is not survivable** — its response topic is unique to it, there is no load balancing
-- **Keep the executor count stable during long exchanges** — MQ hashes `$partition` over the group's
-  *current* members, so an executor joining or leaving can move in-flight exchanges, even off a healthy
-  executor (behaves like a takeover; with liveness on, ends the exchange within `L`). Strict completeness
+- **Keep the executor count stable during long exchanges** — an executor joining or leaving the
+  group can move in-flight exchanges, even off a healthy
+  executor (behaves like a takeover; with liveness on, ends the exchange within `L`). The completeness check
   turns it into a clean `Incomplete`
 - `no matching subscribers` PUBACK → surfaced as **`NoAvailableStreamingExecutor`**, exchange ends —
   on the first request or any later one; the executor does the same on the response topic
@@ -754,6 +754,10 @@ feasible. This is a core reason the patterns are separate.
 
 **"What if two executors both take the exchange?"** They cannot — `$partition` pins every
 command-topic packet of an exchange to one executor in the shared-subscription group.
+
+**"Can the request stream be empty?"** Yes, as in gRPC. A gRPC call is opened by its request headers, not by a
+message, and each stream carries zero or more messages ([gRPC over HTTP/2](https://github.com/grpc/grpc/blob/master/doc/PROTOCOL-HTTP2.md#outline));
+a client can stream nothing and simply close its side.
 
 **"Why does the timeout only travel one way?"** The invoker owns the budget. The executor derives its
 own from the first request it sees, so a replacement executor gets the true remaining time.

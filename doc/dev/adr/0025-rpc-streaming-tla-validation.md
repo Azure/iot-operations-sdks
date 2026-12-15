@@ -21,7 +21,7 @@ Model checking the initial ADR 25 rules uncovered five protocol issues, each wit
 ### Finding 1 (High) — QoS 1 redelivery of `c:N:alive` falsely aborts healthy `[CompleteDelivery]` exchanges on persistent reconnect
 
 - **Reproducer**: [`Repro_1_AliveReconnect.cfg`](./0025-rpc-streaming-tla/Repro_1_AliveReconnect.cfg) on `Adr25Completeness.tla` (violates `HealthyPersistentReconnectNeverFails` in 12 states, with zero crashes and zero message loss).
-- **Root cause**: Every streaming message is published at QoS 1, and ADR 25 originally stated that `alive` is never de-duplicated and under strict completeness is *"checked like `last`"* (`msg.index == expectedIndex`).
+- **Root cause**: Every streaming message is published at QoS 1, and ADR 25 originally stated that `alive` is never de-duplicated and under the completeness check is *"checked like `last`"* (`msg.index == expectedIndex`).
 - **Counterexample trace**:
   1. A `[CompleteDelivery]` exchange runs with liveness enabled.
   2. `E1` publishes `c:0:alive` (`ts = 1`), then yields `d:0` (`ts = 2`).
@@ -46,7 +46,7 @@ Model checking the initial ADR 25 rules uncovered five protocol issues, each wit
 ### Finding 3 (Medium) — Invoker-only `RequireCompleteStream` on multi-request streams does not detect pre-response executor crash
 
 - **Reproducer**: [`Repro_3_MultiReqOneSidedStrict.cfg`](./0025-rpc-streaming-tla/Repro_3_MultiReqOneSidedStrict.cfg) on `Adr25Completeness.tla` (violates `StrictInvokerCompletionIsComplete` in 10 states when `MaxReq = 2`, `InvStrict = TRUE`, `ExecStrict = FALSE`).
-- **Root cause**: Strict completeness checks only the stream that consumer receives. If an invoker sends multiple requests (`req[0]`, `req[1]`) with `RequireCompleteStream = true` while the executor is permissive (`false`), and `E1` consumes `req[0]` then crashes before emitting any response, permissive `E2` takes over on `req[1]` and emits a contiguous response stream starting at `d:0` (`nodeId = E2`). Because Invoker never observed a message from `E1`, it binds `expectedProducer = E2` at index `0` and completes with only `req[1]`'s results.
+- **Root cause**: The completeness check covers only the stream that consumer receives. If an invoker sends multiple requests (`req[0]`, `req[1]`) with `RequireCompleteStream = true` while the executor is permissive (`false`), and `E1` consumes `req[0]` then crashes before emitting any response, permissive `E2` takes over on `req[1]` and emits a contiguous response stream starting at `d:0` (`nodeId = E2`). Because Invoker never observed a message from `E1`, it binds `expectedProducer = E2` at index `0` and completes with only `req[1]`'s results.
 
 ### Finding 4 (Medium) — Manual-ack shared-subscription redelivery dropped by single HLC high-water mark
 
@@ -64,12 +64,12 @@ Model checking the initial ADR 25 rules uncovered five protocol issues, each wit
 
 ## 3. Applied Fixes
 
-1. **Timestamp-gated `alive` completeness check** ([ADR 25 — Strict completeness](./0025-rpc-streaming.md#strict-completeness), [Liveness](./0025-rpc-streaming.md#liveness)):
-   - Under strict completeness, after verifying `nodeId == expectedProducer`, `c:N:alive` is checked for `N == expectedIndex` only when its HLC timestamp is newer than every data entry already received from that producer (`ts > latestTs`); older QoS 1 redelivered `alive` heartbeats (`ts <= latestTs`) ignore the stale count.
+1. **Timestamp-gated `alive` completeness check** ([ADR 25 — Completeness check](./0025-rpc-streaming.md#completeness-check), [Liveness](./0025-rpc-streaming.md#liveness)):
+   - Under the completeness check, after verifying `nodeId == expectedProducer`, `c:N:alive` is checked for `N == expectedIndex` only when its HLC timestamp is newer than every data entry already received from that producer (`ts > latestTs`); older QoS 1 redelivered `alive` heartbeats (`ts <= latestTs`) ignore the stale count.
 2. **Reject unknown-correlation `last` at the executor** ([ADR 25 — Exchange lifetime](./0025-rpc-streaming.md#exchange-lifetime), [Producing and consuming](./0025-rpc-streaming.md#producing-and-consuming), [Disconnection and recovery](./0025-rpc-streaming.md#disconnection-and-recovery)):
    - `last` never begins an exchange at an executor: index `0` remains a `400` protocol violation, and index `> 0` for an unknown correlation is rejected with `Incomplete` (`412`) plus a tombstone without invoking the handler. This both prevents silent `c:0:last` truncation on post-`last` heartbeats and lets liveness detect a crashed post-`last` executor within `L`.
-3. **Explicit scope of per-consumer `RequireCompleteStream`** ([ADR 25 — Strict completeness](./0025-rpc-streaming.md#strict-completeness)):
-   - Documented that per-consumer strict completeness verifies only that consumer's received stream: with Fix 2 in place, single-request invoker-only `RequireCompleteStream` is end-to-end complete (`Verify_Completeness_SingleReqInvokerStrict.cfg`), whereas multi-request streams require strict completeness on both sides (`[CompleteDelivery]`).
+3. **Explicit scope of per-consumer `RequireCompleteStream`** ([ADR 25 — Completeness check](./0025-rpc-streaming.md#completeness-check)):
+   - Documented that a per-consumer completeness check verifies only that consumer's received stream: with Fix 2 in place, single-request invoker-only `RequireCompleteStream` is end-to-end complete (`Verify_Completeness_SingleReqInvokerStrict.cfg`), whereas multi-request streams require the completeness check on both sides (`[CompleteDelivery]`).
 4. **Pre-takeover reclaimed watermark on executor takeover** ([ADR 25 — Producing and consuming](./0025-rpc-streaming.md#producing-and-consuming)):
    - On an executor takeover (`first received entry > 0`), the executor records `firstTs` alongside `latestTs` and checks reclaimed pre-takeover entries (`ts < firstTs`) against a separate constant-size high-water mark (`reclaimedLatestTs`); if one arrives after `last` has already closed the stream, it is acknowledged and ignored rather than treated as a `400` violation.
 5. **Cancellation completion transition & control/status message expiry** ([ADR 25 — Message level timeout](./0025-rpc-streaming.md#message-level-timeout), [Sending a cancellation](./0025-rpc-streaming.md#sending-a-cancellation), [Lifecycle diagrams](./0025-rpc-streaming-lifecycle-diagrams.md)):

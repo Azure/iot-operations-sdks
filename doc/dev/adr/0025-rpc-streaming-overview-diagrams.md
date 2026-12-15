@@ -204,7 +204,7 @@ stateDiagram-v2
 | `Completed` | Both producers sent `last`. | Its own `last` messages. |
 | `Canceled` | The peer's `Canceled` (`499`) status arrived. The receiver answers it and ends at once; the sender waits in `Canceling`, still delivering in-flight entries, until that answer arrives or its budget elapses. | The same `Canceled` message — it both initiates and confirms. |
 | `TimedOut` | This side's exchange budget elapsed before completion, or — with liveness on — nothing arrived from the peer for three liveness intervals. | Exchange budget: nothing — the peer times out independently. Liveness: a best-effort `Unresponsive` (`408`) status, since only this side noticed the silence. |
-| `Failed` | A producer's stream failed (an application error or an execution failure), a consumer's buffer overflowed, a consumer's strict completeness check failed, a correlation-matched message broke the wire contract, the broker reported no subscriber for a message, or the local side faulted. | A `Failed` (`500`) status — carrying ADR 21's `AppErrCode` for an application error — an `Overflow` (`429`) status about the entry that did not fit, an `Incomplete` (`412`) status about the message that failed the check, or, for a protocol violation, a `400`/`415`/`505` status about the offending message. Nothing when no subscriber is left. |
+| `Failed` | A producer's stream failed (an application error or an execution failure), a consumer's buffer overflowed, a consumer's completeness check failed, a correlation-matched message broke the wire contract, the broker reported no subscriber for a message, or the local side faulted. | A `Failed` (`500`) status — carrying ADR 21's `AppErrCode` for an application error — an `Overflow` (`429`) status about the entry that did not fit, an `Incomplete` (`412`) status about the message that failed the check, or, for a protocol violation, a `400`/`415`/`505` status about the offending message. Nothing when no subscriber is left. |
 
 ## 3. Protocol workflow
 
@@ -281,12 +281,12 @@ sequenceDiagram
         B->>ES: Overflow
         ES->>EA: exchange ended - peer overflow
         Note over IS,ES: Producers are paced only by the broker accepting each message,<br/>so a slow consumer ends the exchange instead of buffering without bound
-    else Incomplete - strict completeness detects a lost entry
+    else Incomplete - completeness check detects a lost entry
         ES->>B: response[3]<br/>__stream=d:3
         Note over B: response[3] expires at the broker
         ES->>B: response[4]<br/>__stream=d:4
         B->>IS: response[4]
-        Note over IS: Strict completeness on - expected index 3
+        Note over IS: Completeness check on - expected index 3
         IS->>B: Incomplete about response[4]<br/>__stream=s:4:T, __stat=412, $partition=P
         IS-->>IA: responses 0-2, then the incomplete-stream error - exchange Failed
         B->>ES: Incomplete
