@@ -61,6 +61,9 @@ Take a dependency on the crates you wish to use in your applications `Cargo.toml
 > [!NOTE]
 > * Referencing different release tags can create dependency issues, it's recommended to use a common SHA across the packages.
 
+To build a WebAssembly module with unreleased crates, follow the
+[WASM graph setup instructions](azure_iot_operations_wasm_graph/README.md#building-a-module).
+
 ## Samples
 
 > [!CAUTION]
