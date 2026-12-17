@@ -1,6 +1,6 @@
 # Azure IoT Operations Rust SDK
 
-This directory contains the source code, examples and tests for the Azure IoT Operations Rust SDK.
+Use these crates to build edge applications, connectors, and WebAssembly modules for Azure IoT Operations.
 
 ## Overview
 
@@ -12,6 +12,8 @@ The following Azure IoT Operations crates are available:
 | [**azure_iot_operations_protocol**](azure_iot_operations_protocol) | [:link:](https://docs.rs/azure_iot_operations_protocol) | Utilities for using the Azure IoT Operations Protocol (RPC, Telemetry) |
 | [**azure_iot_operations_services**](azure_iot_operations_services) | [:link:](https://docs.rs/azure_iot_operations_services) | Clients for using services of Azure IoT Operations |
 | [**azure_iot_operations_connector**](azure_iot_operations_connector) | [:link:](https://docs.rs/azure_iot_operations_connector) | Library and Traits for building Azure IoT Operations Connectors |
+| [**azure_iot_operations_wasm_graph**](azure_iot_operations_wasm_graph) | - | APIs and operator macros for building WebAssembly graph modules for Azure IoT Operations |
+| [**azure_iot_operations_wasm_graph_wit**](azure_iot_operations_wasm_graph_wit) | - | WIT interfaces and binding-generation macros for WebAssembly graph modules |
 
 ## Getting started
 
@@ -59,6 +61,9 @@ Take a dependency on the crates you wish to use in your applications `Cargo.toml
 > [!NOTE]
 > * Referencing different release tags can create dependency issues, it's recommended to use a common SHA across the packages.
 
+To build a WebAssembly module with unreleased crates, follow the
+[WASM graph setup instructions](azure_iot_operations_wasm_graph/README.md#building-a-module).
+
 ## Samples
 
 > [!CAUTION]
@@ -67,9 +72,16 @@ Take a dependency on the crates you wish to use in your applications `Cargo.toml
 >
 > Additionally some samples may use a username and password for authentication. This is used for sample simplicity and a production system should use a robust authentication mechanism such as certificates.
 
+### WebAssembly modules
+
+Use the [WASM graph crate](azure_iot_operations_wasm_graph) to process telemetry
+in a data flow graph. Follow the
+[temperature conversion example](azure_iot_operations_wasm_graph/README.md#example-convert-fahrenheit-to-celsius)
+to build a `.wasm` component that Azure IoT Operations loads and runs.
+
 ### Crate samples
 
-Each crate contains an examples directory containing samples demonstrating the usage of its API:
+The following crates include native applications you can run with Cargo:
 
 1. [MQTT samples](/rust/azure_iot_operations_mqtt/examples)
 1. [Protocol samples](/rust/azure_iot_operations_protocol/examples)

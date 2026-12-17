@@ -1,0 +1,32 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+[package]
+name = "azure_iot_operations_wasm_graph"
+version = "1.6.7"
+edition = "2024"
+rust-version.workspace = true
+license = "MIT"
+description = "APIs and operator macros for building WebAssembly graph modules for Azure IoT Operations"
+repository = "https://github.com/Azure/iot-operations-sdks"
+readme = "README.md"
+publish = true
+
+[package.metadata.cargo-machete]
+# cargo-machete cannot see the wit_bindgen::generate! calls emitted by the WIT macros.
+ignored = ["wit-bindgen"]
+
+[dependencies]
+wit-bindgen.workspace = true
+# New WIT minor versions can require a newer processor than this release supports.
+azure_iot_operations_wasm_graph_wit = { version = "~1.6.7", path = "../azure_iot_operations_wasm_graph_wit" }
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true
+
+[[example]]
+name = "temperature"
+crate-type = ["cdylib"]
