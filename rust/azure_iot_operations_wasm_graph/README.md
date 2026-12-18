@@ -4,6 +4,7 @@ Use `azure_iot_operations_wasm_graph` to transform, filter, and route telemetry
 in Azure IoT Operations data flow graphs.
 
 [Examples](examples) |
+[API reference](https://docs.rs/azure_iot_operations_wasm_graph) |
 [Interface definitions](../azure_iot_operations_wasm_graph_wit/graph)
 
 > [!NOTE]
@@ -26,16 +27,17 @@ The `schema_registry` API is deprecated in this preview. Use `edge_registry` ins
 
 ## Building a module
 
-Start with a Rust library project. To use an unreleased build, add the following
-settings to `Cargo.toml`, replacing `<commit SHA>` with the revision of this
-repository you want to use:
+Start with a Rust library project and Rust 1.88 or later. Add the following
+settings to `Cargo.toml`. Replace `<preview version>` with the full prerelease
+version from crates.io, including the beta suffix. Select the same version in
+the API reference. Cargo doesn't select prereleases by default.
 
 ```toml
 [lib]
 crate-type = ["cdylib"]
 
 [dependencies]
-azure_iot_operations_wasm_graph = { git = "https://github.com/Azure/iot-operations-sdks.git", rev = "<commit SHA>" }
+azure_iot_operations_wasm_graph = "=<preview version>"
 wit-bindgen = "0.41"
 ```
 
@@ -57,6 +59,17 @@ Install the WASI component target and build the module:
 ```bash
 rustup target add wasm32-wasip2
 cargo build --release --target wasm32-wasip2
+```
+
+### Unreleased builds
+
+To use an unreleased build instead, specify the repository revision in
+`Cargo.toml`, replacing `<commit SHA>` with the commit you want:
+
+```toml
+[dependencies]
+azure_iot_operations_wasm_graph = { git = "https://github.com/Azure/iot-operations-sdks.git", rev = "<commit SHA>" }
+wit-bindgen = "0.41"
 ```
 
 ## Example: Convert Fahrenheit to Celsius
