@@ -4,16 +4,25 @@ This crate provides the WebAssembly Interface Types (WIT) definitions that
 describe how a graph module exchanges data with the Azure IoT Operations host.
 
 [Interface definitions](graph) |
+[API reference](https://docs.rs/azure_iot_operations_wasm_graph_wit) |
 [Example module](../azure_iot_operations_wasm_graph/examples/temperature.rs)
 
 ## Overview
 
-If you're writing a module, use
-[`azure_iot_operations_wasm_graph`](../azure_iot_operations_wasm_graph).
+If you're writing a module, install
+[`azure_iot_operations_wasm_graph`](../azure_iot_operations_wasm_graph/README.md#building-a-module)
+from crates.io.
 It re-exports the operator macros under `macros` and the binding helpers under
 `wit`, so you don't need to add this crate separately.
 
 ## Generating bindings
+
+If you're generating bindings directly, install the WIT crate from crates.io
+for the processor contract your host supports:
+
+```bash
+cargo add azure_iot_operations_wasm_graph_wit
+```
 
 - For module bindings, add `wit-bindgen` to your dependencies and use `wit_bindgen!`.
 - For host bindings, add `wasmtime` with component model support and use `wasmtime_bindgen!`.
