@@ -12,8 +12,8 @@ The following Azure IoT Operations crates are available:
 | [**azure_iot_operations_protocol**](azure_iot_operations_protocol) | [:link:](https://docs.rs/azure_iot_operations_protocol) | Utilities for using the Azure IoT Operations Protocol (RPC, Telemetry) |
 | [**azure_iot_operations_services**](azure_iot_operations_services) | [:link:](https://docs.rs/azure_iot_operations_services) | Clients for using services of Azure IoT Operations |
 | [**azure_iot_operations_connector**](azure_iot_operations_connector) | [:link:](https://docs.rs/azure_iot_operations_connector) | Library and Traits for building Azure IoT Operations Connectors |
-| [**azure_iot_operations_wasm_graph**](azure_iot_operations_wasm_graph) | - | APIs and operator macros for building WebAssembly graph modules for Azure IoT Operations |
-| [**azure_iot_operations_wasm_graph_wit**](azure_iot_operations_wasm_graph_wit) | - | WIT interfaces and binding-generation macros for WebAssembly graph modules |
+| [**azure_iot_operations_wasm_graph**](azure_iot_operations_wasm_graph) | [:link:](https://docs.rs/azure_iot_operations_wasm_graph) | APIs and operator macros for building WebAssembly graph modules for Azure IoT Operations |
+| [**azure_iot_operations_wasm_graph_wit**](azure_iot_operations_wasm_graph_wit) | [:link:](https://docs.rs/azure_iot_operations_wasm_graph_wit) | WIT interfaces and binding-generation macros for WebAssembly graph modules |
 
 ## Getting started
 
@@ -43,6 +43,10 @@ We recommend using Ubuntu or Debian for developing your applications. The instru
     azure_iot_operations_connector = { version = "<version>" }
     ```
 
+For a WebAssembly module, follow the [WASM graph setup instructions](azure_iot_operations_wasm_graph/README.md#building-a-module)
+to install `azure_iot_operations_wasm_graph` and `wit-bindgen` from crates.io.
+The graph crate includes the WIT bindings, so you don't need a separate WIT dependency.
+
 ### Unreleased builds
 
 > [!CAUTION]
@@ -62,7 +66,7 @@ Take a dependency on the crates you wish to use in your applications `Cargo.toml
 > * Referencing different release tags can create dependency issues, it's recommended to use a common SHA across the packages.
 
 To build a WebAssembly module with unreleased crates, follow the
-[WASM graph setup instructions](azure_iot_operations_wasm_graph/README.md#building-a-module).
+[instructions for unreleased WASM graph builds](azure_iot_operations_wasm_graph/README.md#unreleased-builds).
 
 ## Samples
 
