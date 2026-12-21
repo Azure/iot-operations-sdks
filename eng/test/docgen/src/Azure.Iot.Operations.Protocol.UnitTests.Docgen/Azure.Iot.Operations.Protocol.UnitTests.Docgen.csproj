@@ -9,7 +9,7 @@
 
   <ItemGroup>
     <PackageReference Include="Tomlyn" Version="0.17.0" />
-    <PackageReference Include="YamlDotNet" Version="15.1.4" />
+    <PackageReference Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
 
 </Project>
