@@ -51,13 +51,13 @@ It can also accept JSON Schema files as input, either independently or in conjun
 
 1. Install [.NET](https://dotnet.microsoft.com/download)
 
-1. Install the protocol compiler using the `dotnet` CLI:
+1. Install the protocol compiler from [NuGet.org](https://www.nuget.org/packages/Azure.Iot.Operations.ProtocolCompiler) using the `dotnet` CLI:
 
     ```bash
-    dotnet tool install -g Azure.IoT.Operations.ProtocolCompiler --add-source https://pkgs.dev.azure.com/azure-iot-sdks/iot-operations/_packaging/preview/nuget/v3/index.json
+    dotnet tool install -g Azure.IoT.Operations.ProtocolCompiler
     ```
 
-1. The compiler can now be executed using the command `Azure.Iot.Operations.ProtocolCompiler`
+1. Verify the installation with `protocolcompiler --help`.
 
 ## Compiler options
 
@@ -145,7 +145,7 @@ If the input is exclusively Thing Models, these can be specified via the `--thin
 Multiple files are allowed, and each file may contain one or more Thing Models.
 
 ```bash
-Azure.Iot.Operations.ProtocolCompiler --things <FILEPATH ...>
+protocolcompiler --things <FILEPATH ...>
 ```
 
 ### WoT Thing Models for different endpoints
@@ -153,7 +153,7 @@ Azure.Iot.Operations.ProtocolCompiler --things <FILEPATH ...>
 To generate only client-side code, or only server-side code, or a non-uniform mix of client and server code, use the `--clientThings` and/or `--serverThings` option(s).
 
 ```bash
-Azure.Iot.Operations.ProtocolCompiler --clientThings <FILEPATH ...> --serverThings <FILEPATH ...>
+protocolcompiler --clientThings <FILEPATH ...> --serverThings <FILEPATH ...>
 ```
 
 Models passed in via `--clientThings` will not generate any server-side code, and models passed in via `--serverThings` will not generate any client-side code.
@@ -165,7 +165,7 @@ A Thing Model may reference an external JSON Schema definition by employing the 
 Any such schema definition must be passed in via the `--schemas` option.
 
 ```bash
-Azure.Iot.Operations.ProtocolCompiler --things <FILEPATH ...> --schemas <FILESPEC ...>
+protocolcompiler --things <FILEPATH ...> --schemas <FILESPEC ...>
 ```
 
 The `FILESPEC` may contain wildcards, but glob patterns are not supported.
@@ -175,7 +175,7 @@ The `FILESPEC` may contain wildcards, but glob patterns are not supported.
 To generate programming-language code from JSON Schema definitions without supplying a WoT Thing Model, the `--schemas` option can be used without any of the `--things`, `--clientThings`, or `--serverThings` options.
 
 ```bash
-Azure.Iot.Operations.ProtocolCompiler --schemas <FILESPEC ...>
+protocolcompiler --schemas <FILESPEC ...>
 ```
 
 When used in this manner, no client-specific or server-specific code is generated.
@@ -187,7 +187,7 @@ Just as it is possible to generate code from JSON Schema definitions without the
 This is achieved by specifying a language of `none`.
 
 ```bash
-Azure.Iot.Operations.ProtocolCompiler --things <FILEPATH ...> --lang none
+protocolcompiler --things <FILEPATH ...> --lang none
 ```
 
 The generation stops after schema definitions in the Thing Model(s) are converted into JSON Schema definitions.
