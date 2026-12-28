@@ -26,27 +26,22 @@ Users have expressed a desire to allow more than one request and/or more than on
 
 ## Non-requirements
 
- - Chunking a single large payload across multiple stream messages
-   - Any stream message may be lost (message expiry or other circumstances). This pattern surfaces entries as they arrive and does not verify that a stream was received in full, so it does not by itself reassemble a split payload.
-   - This is a scope boundary, not an impossibility: because every entry carries its index, the consumer can detect a gap and fail the whole transfer so the application re-requests it. Chunking is specified separately in [ADR 34](./0034-large-message-chunking.md), following the options compared in [ADR 33](./0033-large-message-chunking-options.md).
- - Delivering streamed requests/responses in their **intended** order.
-   - Any stream message may be lost, so entries are surfaced in the order received; reconstructing the intended order is left to the application.
- - A built-in signal from consumer to producer that sets the producer's pace (credit-based flow control).
-   - A consumer that needs to set the pace can do so with the request stream, asking for entries in batches.
- - Resuming an exchange after the **invoker** or **executor** crashes or restarts.
-   - Neither side's in-flight state is recovered: the invoker's response topic is unique to it, and an executor rejects a message for an exchange it did not start.
+ - Chunking: splitting one large payload across several entries and reassembling it.
+ - Built-in backpressure from the consumer to the producer.
+ - Resuming an exchange after the invoker or executor crashes or restarts.
  - Exactly-once processing, or a durable position to resume an interrupted stream from.
-   - A stream that completes normally proves only that the consumer received what the producer emitted in that exchange. It does not prove the producer emitted everything the application intended, and retrying an interrupted exchange can deliver the same records again. The index identifies an entry within one exchange and is not a resume cursor across exchanges; an application that needs exactly-once results de-duplicates or resumes using keys in its own data.
 
 ## State of the art
 
 gRPC supports these patterns for RPC:
-- [Unary RPC](https://grpc.io/docs/what-is-grpc/core-concepts/#unary-rpc) (1 request message, 1 response message)
-- [Server streaming RPC](https://grpc.io/docs/what-is-grpc/core-concepts/#server-streaming-rpc) (1 request message, many response messages)
-- [Client streaming RPC](https://grpc.io/docs/what-is-grpc/core-concepts/#client-streaming-rpc) (many request messages, one response message)
-- [Bi-directional streaming RPC](https://grpc.io/docs/what-is-grpc/core-concepts/#bidirectional-streaming-rpc) (many request messages, many response messages. Request and response stream may send concurrently and/or in any order)
+- [Unary RPC](https://grpc.io/docs/what-is-grpc/core-concepts/#unary-rpc) (one request, one response)
+- [Server streaming RPC](https://grpc.io/docs/what-is-grpc/core-concepts/#server-streaming-rpc) (one request, many responses)
+- [Client streaming RPC](https://grpc.io/docs/what-is-grpc/core-concepts/#client-streaming-rpc) (many requests, one response)
+- [Bidirectional streaming RPC](https://grpc.io/docs/what-is-grpc/core-concepts/#bidirectional-streaming-rpc) (many requests, many responses; the two streams are independent)
 
-[gRPC also allows for either the client or server to cancel an RPC at any time](https://grpc.io/docs/what-is-grpc/core-concepts/#cancelling-an-rpc)
+Either side can [cancel](https://grpc.io/docs/what-is-grpc/core-concepts/#cancelling-an-rpc) a call at any time, and the client can set a [deadline](https://grpc.io/docs/what-is-grpc/core-concepts/#deadlines) for the whole call.
+
+gRPC runs over a direct HTTP/2 connection, which supplies [flow control](https://grpc.io/docs/guides/flow-control/) and [keepalive](https://grpc.io/docs/guides/keepalive/) pings; through an MQTT broker, neither is end to end.
 
 ## Decision
 
@@ -56,36 +51,37 @@ The model is defined here language-agnostically; the [appendix](#illustrative-ne
 
 While RPC streaming shares a lot with normal RPC, we define a new communication pattern with two roles — a **streaming command invoker** and a **streaming command executor** — analogous to the existing command invoker and executor.
 
-#### Stream entries and metadata scopes
+#### Messages, streams, and exchanges
 
-Each entry in a request or response stream pairs a user **payload** with **metadata**. That metadata combines two scopes:
+Each side produces one **stream** of messages and consumes the other's: the invoker produces the request stream and consumes the response stream, and the executor does the reverse. The two streams form one **exchange**, the unit of completion, cancellation, and timeout.
 
-- **Message metadata** is scoped to the individual stream entry it travels with.
-- **Stream metadata** applies to a whole stream. The request and response streams carry **different** stream metadata, so this scope is **asymmetric** across directions. It holds only values the SDK derives from the messages' topic and MQTT properties — for the request stream, the correlation ID, the invoker's client id, the topic tokens, and the partition; for both streams, the content type and payload format indicator of the entries — and never application-defined properties, which are message metadata. Every message carries what these values come from (content type and payload format indicator on every data message), so stream metadata survives the loss of any entry and is read once.
+A stream carries three kinds of message: **data** messages, each carrying one **entry**, a user payload with its metadata; **control** messages (`first`, `last`, `alive`), which carry no entry; and **status** messages, which report an outcome. The application supplies the entries of the stream it produces and iterates those of the one it consumes; it never sends or reads control and status messages directly.
 
-#### Core abstractions
+#### Metadata scopes
 
-Each side both produces and consumes a stream — the invoker produces requests and consumes responses, the executor does the reverse — and the two together form one **exchange**, the unit of cancellation and timeout.
+Every message carries metadata, at three scopes:
 
-The streams themselves surface as plain async sequences — you **supply** the one you produce and **iterate** the one you consume — so producing and consuming take different shapes. Completion, cancellation, and timeout are **exchange-scoped** — one per invocation, not per direction — so a single cancel or timeout covers the whole exchange rather than either individual stream (see [cancellation](#cancellation-support) and [timeout](#timeout-support)).
+- **Message metadata** applies to that message alone — for example its index, or a data message's application user properties.
+- **Stream metadata** stays the same within one stream — for example its producer ID, or its entries' content type.
+- **Exchange metadata** stays the same within the whole exchange — for example its correlation ID.
 
 #### Exchange completion
 
-Each producer ends its own stream with a **`last`** signal. `last` asserts that the producer **finished its stream successfully**: it has produced everything it set out to produce, and any work that result depends on — including cleanup — has succeeded. A producer that cannot make that claim ends its stream with a [`Failed` status](#stream-failure) instead, never with `last`.
+Each producer ends its data with a **`last`** signal, which says it has finished producing entries, successfully. A producer that cannot say that sends a [`Failed` status](#stream-failure) instead. After `last` the stream carries no more data messages, but control and status messages continue until the exchange ends.
 
-An exchange is **gracefully complete** only when *both* of its streams have closed: the invoker has sent its `last` request **and** received the `last` response, and symmetrically the executor has received the `last` request **and** sent the `last` response. Closing one stream (via `last`) does **not** end the exchange — a side that finishes its own stream early stays active until the other stream closes too, or until the [exchange timeout](#exchange-level-timeout) fires. Any other terminal — cancellation or timeout — ends the whole exchange immediately. Requiring both streams to close is the shared definition of completion used by [timeout](#timeout-support) and [cancellation](#cancellation-support).
+An exchange is **gracefully complete** only when the invoker has sent its `last` request **and** received the `last` response, and symmetrically the executor has received the `last` request **and** sent the `last` response. Any other terminal outcome ends the whole exchange immediately.
 
 #### Invoker behavior
 
-The invoker supplies the outbound **request stream**, which may be empty. The invocation establishes the exchange; it does **not** represent completion of the request stream. The invoker activates response reception, sends `first`, and once the broker has accepted it returns the inbound **response stream** — without waiting for any request entry or for the request stream to end. The common case is a single request answered by a stream of responses, for which an SDK may offer a [shortcut](#single-request-shortcut).
+The invoker supplies the request entries, possibly none. It activates response reception, sends `first`, and once the broker has accepted it returns the inbound **response stream** — without waiting for any request entry or for its `last`. The common case is a single request answered by a stream of responses, for which an SDK may offer a [shortcut](#single-request-shortcut).
 
-A setup error, or a broker that does not accept `first`, fails the invocation before an exchange is returned. Any later request-sending error — including the supplied request stream throwing — terminates the local exchange, stops request publication, and triggers a best-effort [`Failed` status](#stream-failure); it is surfaced through the exchange's completion signal and, while still open, the response stream.
+Any error before the broker accepts `first` fails the invocation, and no exchange is returned. Any later request-sending error — including the supplied request stream throwing — terminates the local exchange, stops request publication, and triggers a best-effort [`Failed` status](#stream-failure), and is reported like any other terminal outcome.
 
 #### Executor behavior
 
-The streaming command executor receives the inbound **request stream** and that request stream's metadata, returns the outbound **response stream**, and can cancel or observe the exchange's completion and timeout. Unlike vanilla RPC, it keeps no response cache: a response stream may grow without bound, so it cannot be replayed.
+The streaming command executor receives the inbound **request stream** and that request stream's metadata, returns the outbound **response stream**, and can cancel or observe the exchange's completion and timeout. Unlike vanilla RPC, it keeps no response cache, since responses may be unbounded.
 
-An executor may limit how many exchanges it runs at once. A `first` that would begin an exchange beyond that limit is answered with a `Busy` (`503`) status instead of invoking the handler, and the executor keeps that exchange's [tombstone](#exchange-lifetime) like any other answered message, so the exchange's later messages are ignored rather than each answered again. The invoker reports `Busy` as `NoAvailableStreamingExecutor`. An invoker that retries at once is likely to reach the same busy executor — the only one, or, in a shared-subscription group, the one its `$partition` maps to (see the [partition affinity assumption](#partition-affinity-broker-assumption)) — so it should back off first.
+An executor may limit how many exchanges it runs at once. A `first` that would begin an exchange beyond that limit is answered with a `Busy` (`503`) status instead of invoking the handler, and the executor keeps that exchange's [tombstone](#exchange-lifetime) like any other answered message, so the exchange's later messages are ignored rather than each answered again.
 
 ### MQTT layer protocol
 
@@ -105,13 +101,13 @@ To convey streaming context, each message carries a `__stream` MQTT user propert
 <producer_id> ::= <guid>
 ```
 
-**Table 1. `__stream` value fields.** The value takes one of three mutually exclusive forms distinguished by a leading tag — a **data** form (`d:…`) for stream entries, a **control** form (`c:…`) for stream control, and a **status** form (`s:…`) for reporting an outcome (an error about a received message, or an outcome for the whole exchange such as a failure of the sender's own stream, a liveness timeout, or cancellation). Because the form is tagged, a message only ever carries the fields that apply to it; there are no fields to ignore.
+**Table 1. `__stream` value fields.** The value takes one of three forms, one per message kind, distinguished by a leading tag: `d:…` for data, `c:…` for control, and `s:…` for status.
 
 | Field | Type | Meaning |
 | ---- | ---- | ---- |
-| `message_index` | uint | **data**: position of this entry within the producer's stream; each data message takes the next index. **control**: the number of entries the producer has sent so far — `c:N:…` means entries `0` to `N−1` have been sent; a control message takes no index. **status**: for a status about a **received** message — a protocol violation (`400`, `415`, `505`), `Overflow` (`429`), `Incomplete` (`412`), or `Conflict` (`409`) — that message's `message_index` (the peer's counter, not the producer's); `0` when the message had no readable `__stream` to take it from. For a status about the **whole exchange** — `Canceled` (`499`), `Failed` (`500`), `Unresponsive` (`408`), or `Busy` (`503`) — always `0`, and the receiver ignores it. |
+| `message_index` | uint | **data**: position of this entry within the producer's stream; each data message takes the next index. **control**: the number of entries the producer has sent so far — `c:N:…` means entries `0` to `N−1` have been sent; a control message takes no index. **status**: for a status about a **received** message — a protocol violation (`400`, `415`, `505`), `Overflow` (`429`), `Incomplete` (`412`), or `Conflict` (`409`) — the index from that message's own `__stream` (`d:2` is answered with `s:2`), or `0` when it has none readable. For a status about the **whole exchange** — `Canceled` (`499`), `Failed` (`500`), `Unresponsive` (`408`), or `Busy` (`503`) — always `0`, and the receiver ignores it. |
 | `control_command_word` | `first`, `last`, `alive` | **control** form only — `first` opens the exchange and is always the invoker's first message (`c:0:first`); `last` is the standalone final message that closes the producer's stream; `alive` is a [liveness](#liveness) heartbeat that changes nothing in the stream. None carries a payload or application-provided user properties. |
-| `producer_id` | GUID | **data** and **control** forms — identifies the stream's producer: a random value the producer generates when it starts its stream (the invoker when it sends `first`, the executor when it accepts `first`) and carries on every data and control message of that stream. The consumer takes it from the first message it receives on the stream; a different value ends the exchange (see [producing and consuming](#producing-and-consuming)). |
+| `producer_id` | GUID | **data** and **control** forms — identifies the stream's producer: a new random GUID the producer generates when it starts its stream (the invoker when it sends `first`, the executor when it accepts `first`) and carries on every data and control message of that stream. The consumer takes it from the first message it receives on the stream; a different value ends the exchange (see [producing and consuming](#producing-and-consuming)). |
 | `timeout_length` | uint | The invoker's exchange timeout, in seconds, rounded up so it is never `0`; on **`first` only**, and required there. |
 | `liveness_interval` | uint | The invoker's [liveness](#liveness) interval for the exchange, in seconds; on **`first` only**, after `timeout_length`, and present only when liveness is enabled. |
 
@@ -125,17 +121,13 @@ Examples — `P` stands for the invoker's producer ID and `E` for the executor's
 - ```s:0``` — a status about the whole exchange: `__stat` `499` (`Canceled`), `500` (`Failed`) when the sender's own stream failed, or `408` (`Unresponsive`); the index has no meaning.
 - ```d:0:E``` / ```c:7:last:E``` / ```c:7:alive:E``` / ```s:3``` — the same forms in the response direction (executor → invoker); only `first` has no counterpart.
 
-Every MQTT PUBLISH belonging to a streaming exchange must include `__stream` in exactly one of these three forms: data messages use the `d` form, control messages use the `c` form (`c:0:first`, `c:…:last`, or `c:…:alive`), and status messages use the `s` form. Each `<uint>` is written in decimal, with no sign, spaces, or leading zeros (`0` itself excepted), and is at most `4294967295` (32 bits); a producer whose stream would need a larger index ends it with a [`Failed` status](#stream-failure). A `<guid>` is written in the 36-character hyphenated form, in lowercase hexadecimal. A status message carries no stream entry; its `__stat` property carries the outcome — an error about a received message (including `429` `Overflow`, `412` `Incomplete`, and `409` `Conflict`), `500` (`Failed`) when the sender's own stream failed, `408` (`Unresponsive`) when the sender stopped hearing from the peer, `503` (`Busy`) when an executor refuses a new exchange, or `499` (`Canceled`) for the whole exchange (see [status codes](#status-codes)).
-
-[see cancellation support](#cancellation-support) and [timeout support](#timeout-support) for how these fields are used.
+Every MQTT PUBLISH belonging to a streaming exchange must include `__stream` in exactly one of these three forms: data messages use the `d` form, control messages use the `c` form (`c:0:first`, `c:…:last`, or `c:…:alive`), and status messages use the `s` form. Each `<uint>` is written in decimal, with no sign, spaces, or leading zeros (`0` itself excepted), and is at most `4294967295` (32 bits); a producer whose next entry would make its entry count exceed that sends a [`Failed` status](#stream-failure) instead. A `<guid>` is written in the 36-character hyphenated form, in lowercase hexadecimal. A status message carries no stream entry; its `__stat` property carries the outcome — an error about a received message (including `429` `Overflow`, `412` `Incomplete`, and `409` `Conflict`), `500` (`Failed`) when the sender's own stream failed, `408` (`Unresponsive`) when the sender stopped hearing from the peer, `503` (`Busy`) when an executor refuses a new exchange, or `499` (`Canceled`) for the whole exchange (see [status codes](#status-codes)).
 
 #### Topics and routing
 
-A single **correlation ID** identifies the whole exchange; every message of both streams carries it. The exchange uses **two MQTT topics** — the **request topic** (invoker → executor) and the **response topic** (executor → invoker) — and each carries that direction's data, control, and status messages together.
+A single **correlation ID**, a GUID the invoker generates, identifies the whole exchange; every message of both streams carries it in the MQTT Correlation Data property, as in vanilla RPC. The correlation ID ties each message to its exchange; the producer ID only tells which producer sent it. The exchange uses **two MQTT topics** — the **request topic** (invoker → executor) and the **response topic** (executor → invoker) — and each carries that direction's data, control, and status messages together.
 
-The executor subscribes to the **command topic**, with the same topic pre/suffixing and custom-topic-token support as vanilla RPC. A single executor may use a plain subscription; several executors of one command MUST share a subscription on a broker that routes all messages with the same `$partition` to one member (see the [partition affinity assumption](#partition-affinity-broker-assumption)) — without it, every executor would begin every exchange. The **response topic** is `clients/{invoker client id}/...` (prefixed like vanilla RPC), unique to the invoker and not shared; the invoker subscribes to it before publishing. Every request-direction message the invoker publishes — data, control, or status — carries the response topic (so the executor knows where to reply) and a `$partition` user property set to the invoker's client id.
-
-**Every** command-topic packet for an exchange — data, control, or status, including a `Canceled` that answers the executor's cancellation — carries that same `$partition`, so that in a shared-subscription group the broker routes them all to the same executor while the group's membership is stable (see the [partition affinity assumption](#partition-affinity-broker-assumption)); otherwise a packet could reach an executor that did not start the exchange, which cannot process it (see [unknown correlation](#exchange-lifetime)). Response-topic packets need only the correlation data, since that topic is already unique to the invoker.
+Both topics are derived as in vanilla RPC ([topic structure](../../reference/topic-structure.md#command)). The executor subscribes to the request topic. A single executor may use a plain subscription; several executors of one command MUST share a subscription on a broker that routes all messages with the same `$partition` to one member (see the [partition affinity assumption](#partition-affinity-broker-assumption)). The response topic MUST be unique to the invoker; the invoker subscribes to it before publishing. Every request-direction message the invoker publishes — data, control, or status — carries the response topic (so the executor knows where to reply) and a `$partition` user property whose value stays the same for the whole exchange ([choosing it](#partition-value)).
 
 #### Message properties
 
@@ -146,6 +138,18 @@ A streaming message carries the MQTT properties of vanilla RPC ([message metadat
 - **Only data messages** carry a payload, content type, and payload format indicator. A status message carries `__stat` with a code from [status codes](#status-codes), and never `__apErr`.
 - **Application user properties** appear only on data messages, as the entry's message metadata, and on an initiating `Canceled` and its re-issues, as the reason for the cancellation.
 - A missing or invalid property is a [protocol violation](#error-handling), answered as in vanilla RPC's [command errors](../../reference/command-errors.md) (`400`, `415`, or `505`). The exception is a message with unusable correlation data, or one without a response topic for an exchange the executor does not know: it can be neither tied to an exchange nor answered, so it is acknowledged and discarded.
+
+> [!NOTE]
+> **Draft: metadata scope.** The SDK exposes each source as message or stream metadata:
+>
+> | Source | Scope |
+> | ---- | ---- |
+> | Correlation data, `__srcId`, topic tokens, `$partition` | Request-stream metadata |
+> | Content type, payload format indicator | Stream metadata, both streams |
+> | Index in `__stream`, `__ts`, application user properties | Message metadata |
+
+> [!WARNING]
+> **Gap: request-stream content type.** The executor's handler receives the request-stream metadata, including its content type, when `first` passes validation. But only data messages carry a content type, and an empty request stream never has one. Options: await it, as the response-stream metadata is awaited; carry the content type on `first`; or treat content type as message metadata.
 
 #### Exchange lifetime
 
@@ -200,6 +204,9 @@ With it enabled, the consumer tracks the next index it expects, starting at `0`,
 - **`alive`** — a count above the expected index means entries were lost; a lower count is a QoS 1 redelivery of an `alive` sent before entries that have since arrived, and is ignored. With [liveness](#liveness) on, this catches a lost entry while the stream is otherwise quiet, not only when the next entry or `last` arrives.
 
 On a mismatch, the consumer ends the exchange with an **`Incomplete` status** (`__stat` `412`, `s:<index>` referencing the message that failed the check, and an `__stMsg` with the expected index and the one received) sent to the producer. Like `Overflow`, it is terminal and not answered. The consumer's application first receives the entries that passed the checks, then an incomplete-stream error, and the exchange's completion signal faults with the same error; the producer stops producing and its application receives the incomplete-stream error from the peer. Entries that arrive afterward are acknowledged and ignored, as for any terminal exchange.
+
+> [!WARNING]
+> **Gap: check precedence.** A message can fail the completeness check and be a protocol violation at once — for example a malformed `d:2` after `d:0` and `d:1` were lost. Which status the consumer sends, `Incomplete` (`412`) or the violation's code, is not yet defined; the referenced index is the same either way.
 
 Because MQTT delivers each stream's messages in order, a lost entry is detected when the next message after it arrives — a heartbeat, the next entry, or at the latest `last`. A stream whose remaining messages are all lost ends with the [exchange timeout](#exchange-level-timeout) instead. The completeness check proves only that the consumer received everything the producer emitted in this exchange (see [non-requirements](#non-requirements)); that the producer emitted everything it should — for example that it read every page of a history read — is the producer's responsibility, expressed by sending `last` only once it has [finished successfully](#stream-failure).
 
@@ -644,3 +651,10 @@ When several executors share a subscription, the protocol relies on two behavior
 - **Ordering.** Messages with the same `$partition` reach that member in the order they were published; MQTT 5 guarantees this only for non-shared subscriptions (§4.6).
 
 This is an **MQ-broker-specific** assumption and should be guarded by end-to-end tests like the one above.
+
+### `$partition` value
+
+The protocol requires only that every command-topic message of an exchange carries the same `$partition`. Two values meet that:
+
+- **The invoker's client id**, as in vanilla RPC. All of an invoker's exchanges reach the same executor while the group's membership is stable, so an invoker retrying after `Busy` should back off first.
+- **The correlation ID.** Each exchange is placed on its own, so one invoker's concurrent exchanges spread across the group, and a retry, which has a new correlation ID, may reach a different executor.
