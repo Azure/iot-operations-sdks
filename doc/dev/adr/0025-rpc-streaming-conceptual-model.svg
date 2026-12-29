@@ -110,25 +110,22 @@
   <text x="40" y="741">producer ID</text>
   <text x="40" y="765">topic tokens</text>
   <text x="40" y="789">partition</text>
-  <text x="40" y="813">content type</text>
-  <text x="40" y="837">payload format indicator</text>
 
   <!-- Entry anatomy -->
   <rect x="415" y="684" width="370" height="196" rx="10" fill="#fff8e6" stroke="#a87400" stroke-width="2"/>
   <text x="435" y="713" class="sub" style="fill:#7a5400">Each entry, in either stream</text>
-  <rect x="435" y="728" width="330" height="44" rx="6" class="entry"/>
-  <text x="600" y="756" class="mid b">payload</text>
-  <text x="600" y="792" class="mid">+</text>
-  <rect x="435" y="802" width="330" height="62" rx="6" class="entry"/>
-  <text x="600" y="827" class="mid b">message metadata</text>
-  <text x="600" y="850" class="mid">application user properties, per entry</text>
+  <rect x="435" y="726" width="330" height="36" rx="6" class="entry"/>
+  <text x="600" y="750" class="mid b">payload</text>
+  <text x="600" y="779" class="mid">+</text>
+  <rect x="435" y="788" width="330" height="82" rx="6" class="entry"/>
+  <text x="600" y="811" class="mid b">message metadata</text>
+  <text x="600" y="834" class="mid">content type, payload format indicator,</text>
+  <text x="600" y="857" class="mid">application user properties</text>
 
   <!-- Response-stream metadata -->
   <rect x="810" y="684" width="370" height="196" rx="10" fill="#e6f4ea" stroke="#23783b" stroke-width="2"/>
   <text x="830" y="713" class="sub resp">Response-stream metadata</text>
   <text x="830" y="741">producer ID</text>
-  <text x="830" y="765">content type</text>
-  <text x="830" y="789">payload format indicator</text>
 
   <!-- Legend -->
   <rect x="250" y="896" width="26" height="18" rx="4" class="control"/>
