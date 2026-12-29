@@ -145,9 +145,9 @@ Both topics are derived as in unary RPC ([topic structure](../../reference/topic
 Streaming messages use the MQTT properties of unary RPC ([message metadata](../../reference/message-metadata.md)), with these differences:
 
 - **Every message** is published at QoS 1 and carries `__stream`, `__protVer` with the streaming [protocol version](#protocol-versioning), and a positive [message expiry](#message-level-timeout).
-- **Only data messages** carry a payload, content type, and payload format indicator. Only status messages carry `__stat`, with a code from [status codes](#status-codes).
+- **Only data messages** carry a payload, content type, and payload format indicator.
+- **Only status messages** carry `__stat`, with a code from [status codes](#status-codes).
 - **Application user properties** appear only on data messages, as the entry's message metadata, and on an initiating `Canceled` and its re-issues, as the reason for the cancellation.
-- A missing required property, or an invalid value for any property, is a [protocol violation](#error-handling), answered as in unary RPC's [command errors](../../reference/command-errors.md) (`400`, `415`, or `505`). A message that cannot be answered is [discarded](#unknown-correlation) instead.
 
 #### Exchange lifetime
 
