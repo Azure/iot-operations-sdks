@@ -146,12 +146,13 @@ A streaming message carries the MQTT properties of unary RPC ([message metadata]
 - A missing or invalid property is a [protocol violation](#error-handling), answered as in unary RPC's [command errors](../../reference/command-errors.md) (`400`, `415`, or `505`). The exception is a message with unusable correlation data, or one without a response topic for an exchange the executor does not know: it can be neither tied to an exchange nor answered, so it is acknowledged and discarded.
 
 > [!NOTE]
-> **Draft: metadata scope.** The SDK exposes each source as message or stream metadata:
+> **Draft: metadata scope.** Each source has one of the three [metadata scopes](#metadata-scopes):
 >
 > | Source | Scope |
 > | ---- | ---- |
-> | Correlation data, `__srcId`, topic tokens, `$partition` | Request-stream metadata |
-> | Content type, payload format indicator | Stream metadata, both streams |
+> | Correlation data | Exchange metadata |
+> | Topic tokens, `$partition` | Request-stream metadata |
+> | Producer ID in `__stream`, content type, payload format indicator | Stream metadata, both streams |
 > | Index in `__stream`, `__ts`, application user properties | Message metadata |
 
 > [!WARNING]
