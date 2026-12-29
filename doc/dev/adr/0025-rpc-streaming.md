@@ -131,13 +131,13 @@ Each `<uint>` is written in decimal, with no sign, spaces, or leading zeros (`0`
 
 #### Topics and routing
 
-A single **correlation ID**, a GUID the invoker generates, identifies the whole exchange; every message of both streams carries it in the MQTT Correlation Data property, as in unary RPC. The correlation ID ties each message to its exchange; the producer ID only tells which producer sent it. The exchange uses **two MQTT topics** — the **request topic** (invoker → executor) and the **response topic** (executor → invoker) — and each carries that direction's data, control, and status messages together.
+A single **correlation ID**, a GUID the invoker generates, identifies the whole exchange; every message of both streams carries it in the MQTT Correlation Data property. The correlation ID ties each message to its exchange; the producer ID only tells which producer sent it. The exchange uses **two MQTT topics** — the **request topic** (invoker → executor) and the **response topic** (executor → invoker) — and each carries that direction's data, control, and status messages together.
 
 Both topics are derived as in unary RPC ([topic structure](../../reference/topic-structure.md#command)). The executor subscribes to the request topic. A single executor may use a plain subscription; several executors of one command MUST share a subscription on a broker that routes all messages with the same `$partition` to one member (see the [partition affinity assumption](#partition-affinity-broker-assumption)). The response topic MUST be unique to the invoker; the invoker subscribes to it before publishing. Every request-direction message the invoker publishes — data, control, or status — carries the response topic (so the executor knows where to reply) and a `$partition` user property whose value stays the same for the whole exchange ([choosing it](#partition-value)).
 
 #### Message properties
 
-A streaming message carries the MQTT properties of unary RPC ([message metadata](../../reference/message-metadata.md)) — a request-direction message those of a request, a response-direction message those of a response — with these differences:
+Streaming messages use the MQTT properties of unary RPC ([message metadata](../../reference/message-metadata.md)), with these differences:
 
 - **Every message** is published at QoS 1 and carries `__stream`, `__protVer` with the streaming [protocol version](#protocol-versioning), and a positive [message expiry](#message-level-timeout).
 - **Only data messages** carry a payload, content type, and payload format indicator. Only status messages carry `__stat`, with a code from [status codes](#status-codes).
@@ -225,7 +225,7 @@ A local timeout terminates only that side's exchange state; neither side sends a
 
 ##### Message level timeout
 
-We will allow users to set the message expiry interval of each data message in a request/response stream manually; if unset, it defaults to the exchange timeout's **current remaining value** at the moment the message is sent. A manually set value is always **capped** at that same current remaining exchange timeout — so a message can never outlive the exchange, and the usable expiry only shrinks as the exchange counts down. `first`, `last`, and status messages always use that current remaining exchange timeout (`alive` uses the [liveness](#liveness) interval), so they do not expire at the broker before the exchange itself times out. A sender always sets a positive message expiry: it rounds a partial second up and never sends `0` — some MQTT clients use `0` to mean no expiry at all, so the message would never expire — and it sends nothing for an exchange whose timeout has already passed. `timeout_length` is rounded the same way, so the executor never receives `0`. A receiver does not check the expiry: the broker decrements it by the time the message waited and may forward `0` once less than a second remains, which some clients cannot tell apart from a message with no expiry. Because no redelivery can arrive after its message expires, the expiry also bounds how long a consumer must remember what it has received, which the [tombstone](#exchange-lifetime) outlasts (unary RPC has the [same requirement](../../reference/command-timeouts.md#input-values)).
+We will allow users to set the message expiry interval of each data message in a request/response stream manually; if unset, it defaults to the exchange timeout's **current remaining value** at the moment the message is sent. A manually set value is always **capped** at that same current remaining exchange timeout — so a message can never outlive the exchange, and the usable expiry only shrinks as the exchange counts down. `first`, `last`, and status messages always use that current remaining exchange timeout (`alive` uses the [liveness](#liveness) interval), so they do not expire at the broker before the exchange itself times out. A sender always sets a positive message expiry: it rounds a partial second up and never sends `0` — some MQTT clients use `0` to mean no expiry at all, so the message would never expire — and it sends nothing for an exchange whose timeout has already passed. `timeout_length` is rounded the same way, so the executor never receives `0`. A receiver does not check the expiry: the broker decrements it by the time the message waited and may forward `0` once less than a second remains, which some clients cannot tell apart from a message with no expiry. Because no redelivery can arrive after its message expires, the expiry also bounds how long a consumer must remember what it has received, which the [tombstone](#exchange-lifetime) outlasts.
 
 ##### Liveness
 
@@ -320,7 +320,7 @@ The `Failed` status uses the [status form](#streaming-user-property) with:
 - `__stream`: `s:0` — the index is `0` and has no meaning, as for cancellation.
 - `__stat`: `500`.
 - For an application error, the [ADR 21](./0021-error-modeling-headers.md) headers: `AppErrCode` (required) and `AppErrPayload` (optional). Their presence is what distinguishes an application error from an execution failure, so `__apErr` is not needed.
-- An optional human-readable `__stMsg`; for an execution failure, the SDK sets it to the error's message, as unary RPC does.
+- An optional human-readable `__stMsg`; for an execution failure, the SDK sets it to the error's message.
 
 `Failed` is **terminal** and, like a protocol violation, not answered: the sender stops producing and ends its exchange; the receiver stops producing its own stream and ends its exchange. It travels on the same topic as the sender's entries and after them, so the consumer first receives every entry produced before the failure, then the error. If the status is lost, the peer falls back to its [liveness](#liveness) timeout, if enabled, or its [exchange timeout](#exchange-level-timeout).
 
@@ -360,7 +360,7 @@ The SDK reports every terminal outcome through one error surface: the stream the
 | `Failed` received with `AppErrCode` | Application error: the code, the payload, and the message, marked as coming from the peer |
 | `Failed` received without `AppErrCode` | Execution error: the message, marked as coming from the peer |
 | This side's own stream failed (`Failed` sent) | The error the application's stream or handler raised, or, for a message the broker rejected, the broker's reason code |
-| Protocol violation (sent or received) | Invalid header, invalid payload, or unsupported version, as in unary RPC; marked as coming from the peer when received |
+| Protocol violation (sent or received) | Invalid header, invalid payload, or unsupported version; marked as coming from the peer when received |
 | `Overflow` (sent or received) | Overflow, marked as coming from the peer when received |
 | `Canceled` | Cancellation, marked as coming from the peer when the peer canceled |
 | `Incomplete` sent | Incomplete stream: the index expected and the index received |
@@ -410,7 +410,7 @@ The executor applies the same rule to the response topic. The invoker subscribes
 
 ### Protocol versioning
 
-By maintaining RPC streaming as a separate communication pattern from unary RPC, we introduce an independent protocol version for RPC streaming. It starts at ```1.0``` and follows the same protocol versioning rules as telemetry and unary RPC. Every message carries it in the `__protVer` user property. A receiver that does not support its major version, or finds none, ends the exchange with a `505` status carrying `__supProtMajVer` and `__requestProtVer`, as unary RPC does.
+RPC streaming has its own protocol version, starting at `1.0`. It follows the same [versioning rules](../../reference/protocol-versioning.md) as telemetry and unary RPC. Every message carries it in the `__protVer` user property. A receiver that does not support its major version, or finds none, ends the exchange with a `505` status carrying `__supProtMajVer` and `__requestProtVer`.
 
 ## Alternative designs considered
 
@@ -462,9 +462,9 @@ public class StreamingExtendedResponse<TResp>
 public class StreamMessageMetadata
 {
     public uint Index { get; init; }
-    // Send time, as in unary RPC; the protocol does not use it. Null on a received entry that carries none.
+    // Send time; the protocol does not use it. Null on a received entry that carries none.
     public HybridLogicalClock? Timestamp { get; init; }
-    // Format of the payload, as in unary RPC: determined by the serializer when sending, taken from the message when receiving.
+    // Format of the payload: determined by the serializer when sending, taken from the message when receiving.
     public string? ContentType { get; init; }
     public MqttPayloadFormatIndicator PayloadFormatIndicator { get; init; }
     public Dictionary<string, string> UserData { get; init; } = new();
