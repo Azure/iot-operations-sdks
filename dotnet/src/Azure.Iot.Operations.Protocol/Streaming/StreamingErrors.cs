@@ -74,7 +74,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             };
         }
 
-        // Protocol violation, sent or received, reported as vanilla RPC reports 400, 415 and 505.
+        // Protocol violation, sent or received, reported as unary RPC reports 400, 415 and 505.
         internal static AkriMqttException ProtocolViolation(int code, string? message, Func<string, string?> property, bool isRemote)
         {
             string? name = property(AkriSystemProperties.InvalidPropertyName);

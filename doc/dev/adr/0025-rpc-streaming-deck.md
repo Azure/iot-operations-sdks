@@ -413,7 +413,7 @@ d and c count my own stream, s points at your message.
 
 ## Message properties
 
-Same MQTT properties as vanilla RPC requests and responses, except:
+Same MQTT properties as unary RPC requests and responses, except:
 
 - **every message:** `__stream`, message expiry in **both** directions, and `__protVer` — missing → `505`,
   not assumed `0.1`
@@ -422,11 +422,11 @@ Same MQTT properties as vanilla RPC requests and responses, except:
 - **only data** has a payload, content type, and app user properties (plus a `Canceled` reason);
   status messages carry `__stat`, never `__apErr`
 
-Missing or invalid → protocol violation, as in vanilla command errors (`400`/`415`/`505`). Unusable
+Missing or invalid → protocol violation, as in unary command errors (`400`/`415`/`505`). Unusable
 correlation data, or no response topic on the message that begins an exchange → discarded.
 
 <!--
-Lists only the deltas; vanilla's message-metadata and command-errors references cover the rest.
+Lists only the deltas; unary's message-metadata and command-errors references cover the rest.
 -->
 
 ---
