@@ -176,7 +176,7 @@ await foreach (var r in responses) { ... }
 await exchange.Completion;
 
 // Executor: requests in, responses out
-executor.OnStreamingCommandReceived = (requests, metadata, exchange) => Respond(requests);
+executor.OnStreamingCommandReceived = (requests, exchange) => Respond(requests);
 ```
 
 <!--

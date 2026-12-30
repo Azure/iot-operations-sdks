@@ -443,42 +443,31 @@ Unless an exchange completes gracefully, the SDK reports an error in two places:
 
 The following C# sketches one possible implementation of the [conceptual model](#conceptual-model) above. It is illustrative only — the Rust implementation will expose equivalent shapes idiomatically.
 
-The two base classes are `StreamingCommandInvoker` and `StreamingCommandExecutor`. Their entry types pair each payload with its message metadata:
+![Class diagram of the .NET API](./0025-rpc-streaming-dotnet-api.svg)
+
+The two base classes are `StreamingCommandInvoker` and `StreamingCommandExecutor`. Both streams consist of entries, which pair a payload with its message metadata:
 
 ```csharp
-public class StreamingExtendedRequest<TReq>
-    where TReq : class
+public class StreamEntry<T>
+    where T : class
 {
-    public TReq Payload { get; set; }
+    public T Payload { get; set; }
     public StreamMessageMetadata Metadata { get; set; }
     // Optional; by default, what remains of the exchange timeout.
     public TimeSpan? MessageExpiry { get; set; }
 }
 
-public class StreamingExtendedResponse<TResp>
-    where TResp : class
-{
-    public TResp Payload { get; set; }
-    public StreamMessageMetadata Metadata { get; set; }
-    public TimeSpan? MessageExpiry { get; set; }
-}
-
 public class StreamMessageMetadata
 {
-    public uint Index { get; init; }
-    // Send time, if the message carries one; the protocol does not use it.
-    public HybridLogicalClock? Timestamp { get; init; }
-    public string? ContentType { get; init; }
-    public MqttPayloadFormatIndicator PayloadFormatIndicator { get; init; }
+    // Set by the application.
     public Dictionary<string, string> UserData { get; init; } = new();
-}
 
-public class ExchangeMetadata
-{
-    public Guid CorrelationId { get; }
-    public string? InvokerClientId { get; }
-    public Dictionary<string, string> TopicTokens { get; }
-    public string? Partition { get; }
+    // Set by the SDK.
+    public uint Index { get; }
+    public string? ContentType { get; }
+    public MqttPayloadFormatIndicator PayloadFormatIndicator { get; }
+    // Send time, if the message carries one; the protocol does not use it.
+    public HybridLogicalClock? Timestamp { get; }
 }
 
 // Thrown by the application to fail its stream; raised to the consumer on the other side.
@@ -489,34 +478,44 @@ public class StreamingApplicationException : Exception
 }
 ```
 
-A consumed stream is just an `IAsyncEnumerable<T>` of entries. The **exchange handle** carries per-exchange completion, cancellation, and timeout:
+A consumed stream is just an `IAsyncEnumerable<StreamEntry<T>>`. The **exchange handle** carries what belongs to the whole exchange, and the executor's handle adds control over its heartbeats:
 
 ```csharp
 public interface IExchangeHandle
 {
+    ExchangeMetadata Metadata { get; }
+
     // Completes on graceful completion, is canceled on cancellation, and faults on any other outcome.
     Task Completion { get; }
-
-    // userProperties: the reason for the cancellation.
-    Task CancelAsync(Dictionary<string, string>? userProperties = null, CancellationToken cancellationToken = default);
 
     // Fires when the exchange ends in any other way than graceful completion, so that a producer can stop.
     CancellationToken CancellationToken { get; }
 
-    bool IsCanceled { get; }
-
-    bool HasTimedOut { get; }
+    // userProperties: the reason for the cancellation.
+    Task CancelAsync(Dictionary<string, string>? userProperties = null, CancellationToken cancellationToken = default);
 
     // The peer's reason for canceling, if it gave one.
-    Dictionary<string, string>? GetCancellationRequestUserProperties();
+    Dictionary<string, string>? CancellationReason { get; }
+}
 
-    // Executor only; overrides DefaultLivenessMode.
+public interface IExecutorExchangeHandle : IExchangeHandle
+{
+    // Overrides DefaultLivenessMode.
     LivenessMode LivenessMode { get; set; }
 
-    // Executor only; cheap to call often.
+    // Cheap to call often.
     void ReportProgress();
 }
 
+public class ExchangeMetadata
+{
+    public Guid CorrelationId { get; }
+    public string? InvokerClientId { get; }
+    public Dictionary<string, string> TopicTokens { get; }
+    public string? Partition { get; }
+}
+
+// What drives the heartbeats; used only if the invoker turned liveness on.
 public enum LivenessMode
 {
     Automatic,
@@ -531,8 +530,9 @@ public abstract class StreamingCommandInvoker<TReq, TResp> : IAsyncDisposable
     where TReq : class
     where TResp : class
 {
-    public async Task<(IAsyncEnumerable<StreamingExtendedResponse<TResp>> Responses, IExchangeHandle Exchange)> InvokeStreamingCommandAsync(
-      IAsyncEnumerable<StreamingExtendedRequest<TReq>> requests,
+    // Liveness is off unless livenessInterval is set.
+    public async Task<(IAsyncEnumerable<StreamEntry<TResp>> Responses, IExchangeHandle Exchange)> InvokeStreamingCommandAsync(
+      IAsyncEnumerable<StreamEntry<TReq>> requests,
       Dictionary<string, string>? additionalTopicTokenMap = null,
       TimeSpan? exchangeTimeout = default,
       TimeSpan? livenessInterval = default,
@@ -569,7 +569,7 @@ public sealed class BackfillInvoker : StreamingCommandInvoker<BackfillRequest, H
 public sealed class BackfillExecutor : StreamingCommandExecutor<BackfillRequest, HistoryRecord> { ... }
 ```
 
-The executor's callback receives the request stream, the exchange metadata, and the exchange handle, and returns the response stream:
+The executor's callback receives the request stream and the exchange handle, and returns the response stream:
 
 ```csharp
 public abstract class StreamingCommandExecutor<TReq, TResp> : IAsyncDisposable
@@ -577,10 +577,9 @@ public abstract class StreamingCommandExecutor<TReq, TResp> : IAsyncDisposable
     where TResp : class
 {
     public required Func<
-        IAsyncEnumerable<StreamingExtendedRequest<TReq>>,
-        ExchangeMetadata,
-        IExchangeHandle,
-        IAsyncEnumerable<StreamingExtendedResponse<TResp>>> OnStreamingCommandReceived { get; set; }
+        IAsyncEnumerable<StreamEntry<TReq>>,
+        IExecutorExchangeHandle,
+        IAsyncEnumerable<StreamEntry<TResp>>> OnStreamingCommandReceived { get; set; }
 
     // Used when answering a message for an exchange that this executor did not start.
     public TimeSpan DefaultExchangeTimeout { get; set; } = TimeSpan.FromSeconds(10);
