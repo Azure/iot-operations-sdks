@@ -147,7 +147,7 @@ Streaming messages use the MQTT properties of unary RPC ([message metadata](../.
 - **Every message** is published at QoS 1 and carries `__stream`, `__protVer` with the streaming [protocol version](#protocol-versioning), and a positive [message expiry](#message-expiry).
 - **Only data messages** carry a payload, content type, and payload format indicator.
 - **Only status messages** carry `__stat`, with a code from [status codes](#status-codes).
-- **Application user properties** appear only on data messages, as the entry's message metadata, and on an initiating `Canceled` and its re-issues, as the reason for the cancellation.
+- **Application user properties** appear only on data messages, as the entry's message metadata, and on an initiating `Canceled` and its re-issues, as the reason for the cancellation. Their names must not start with `__` or `$`, which are reserved for the protocol and the broker.
 
 #### Exchange lifetime
 
@@ -244,7 +244,7 @@ The exchange timeout limits how long an exchange may run; **liveness** limits ho
 - **Heartbeats.** A side that has sent nothing for `L` sends a heartbeat, until its exchange is terminal. Any message it sends counts, so a busy stream needs no heartbeats. Which heartbeat it sends depends on its state:
   - **While its stream is open:** an **`alive`** control message (`c:N:alive`).
   - **After its own `last`:** a repeat of that `last` (`c:N:last`), in case the original was lost. A peer that already has it ignores the repeat.
-  - **While [canceling](#sending-a-cancellation):** a re-issued `Canceled`. A peer that missed the original cancels and answers it; a peer that already answered re-answers it, so a lost answer is recovered.
+  - **While [canceling](#sending-a-cancellation):** `Canceled` again.
 - **Detection.** Each side runs a **liveness timer** of 3×`L`, restarted by every message it receives from the peer for the exchange. The invoker starts it when it sends `first`; the executor when it receives `first`. Three intervals tolerate two lost or late heartbeats.
 - **Liveness timeout.** If the timer elapses, the side ends its exchange, reports a liveness timeout to its application — distinct from the exchange timeout — and sends a best-effort **`Unresponsive` status**: `s:0`, `__stat` `408`, and an `__stMsg` stating how long the peer was silent.
 - **Hung application.** Heartbeats show that a side's process and connection are alive, not that its application is making progress. An executor may therefore hold back `alive` while its application reports no progress, so that the invoker notices a hang as well as a crash (see [liveness modes](#liveness-modes)).
@@ -270,34 +270,33 @@ The exchange timeout limits how long an exchange may run; **liveness** limits ho
 
 ### Cancellation support
 
-Either side may cancel a streaming RPC at any time while the exchange is active — for instance when a long-running request or response stream is no longer wanted. Cancellation is **exchange-scoped** and is signaled with a **`Canceled` status message** (`__stat` `499`), the initiating cancel and its confirmation are the **same** message, so receiving a `Canceled` status from the peer — whether it started the cancellation or is answering yours — always means the exchange is over. `Canceled` is used only for deliberate cancellation; a failure is reported with a [`Failed` status](#stream-failure) instead.
+Either side may cancel an active exchange at any time, for example when a long-running stream is no longer wanted. This ends the whole exchange, not just one stream: one side sends a `Canceled` status, and the other answers with the same status.
 
 #### Sending a cancellation
 
-Either side cancels by publishing a [`Canceled` status message](#streaming-user-property) — no payload, the same correlation data — carrying:
+Either side cancels by sending a `Canceled` status (`s:0`, `__stat` `499`). It may carry the reason, as an `__stMsg` and as [application user properties](#message-properties), which the receiver passes on to its application.
 
-- `__stream`: `s:0` — status form; the index is `0` and has no meaning, since cancellation is exchange-scoped rather than about a received entry.
-- `__stat`: `499` (`Canceled`), plus an optional human-readable `__stMsg`.
-- Optionally, application-provided user properties giving the reason for the cancellation — on the initiating `Canceled` and its re-issues only. The receiver exposes them to its application. Names starting with `__` or `$` are reserved for the protocol and the broker.
+After sending `Canceled`, the side is **canceling**: it stops producing (no further entries and no `last`) and ignores further data from the peer. It becomes **canceled**, which is terminal, on the first of these:
 
-The sender publishes it on the topic it uses to reach the other party: the **invoker** on the request topic, the **executor** on the invoker's response topic.
+- the peer's `Canceled`, which it does not answer;
+- any other status from the peer, which has then already ended the exchange;
+- the peer's `last`, if this side had already sent its own: the peer has completed the exchange and will not answer;
+- `no matching subscribers` for its `Canceled`: no peer is left to answer;
+- its exchange or liveness timeout.
 
-After sending `Canceled`, the sender is **canceling** — not yet terminal — until the peer answers:
-
-- It stops producing: no further entries and no `last`.
-- It keeps consuming: entries the peer sent before it saw the cancellation are still delivered to the application, and the peer's `last` still closes that stream. If this side had already sent its own `last` before canceling and the peer's `last` arrives before any `Canceled`, both streams have closed and the exchange [completes gracefully](#exchange-completion) — the peer finished before seeing the cancellation and, now terminal, will not answer it.
-- It may re-issue `Canceled` — cancellation is **idempotent** — for example when an answer seems lost. With [liveness](#liveness) on, it re-issues it as its heartbeat every `L`.
-- It becomes **canceled** (terminal) when the peer's `Canceled` arrives, which it does not answer. If no answer arrives — including when both sides canceled at once and one `Canceled` was dropped at the broker after the other moved its receiver to *canceled after its own cancellation was answered* — it becomes canceled without confirmation when its [exchange timeout](#exchange-timeout) fires or, with [liveness](#liveness) on, when it has heard nothing from the peer for 3× the liveness interval, whichever comes first. It sends no `Unresponsive` then: it has already announced the cancellation. It also ends at once if the broker answers its `Canceled` with `no matching subscribers`, since no peer is left to answer (see [disconnection and recovery](#disconnection-and-recovery)). Any other terminal status from the peer — `Failed`, `Overflow`, `Incomplete`, `Unresponsive`, or a protocol error — ends the exchange as it would for an active one.
+While it waits, it may send `Canceled` again, which does no harm. With [liveness](#liveness) on, it does so every `L` as its heartbeat, so a lost `Canceled` or a lost answer is recovered.
 
 #### Receiving a cancellation
 
-Receiving a `Canceled` status means the peer has stopped and will send no further entries. It travels on the same topic as the peer's entries and after them, so every entry the peer produced has already arrived. What the receiver does depends on its state:
+`Canceled` means that the peer has stopped: nothing new follows it. What the receiver does depends on its own state:
 
-- **Active** — notifies the application, stops production of its outbound stream, replies with its own `Canceled` status (identical in form to the initiating one, but without application-provided user properties), and becomes canceled at once: nothing more can arrive from the peer, so there is nothing to drain.
-- **Canceling** — this is the answer to its own cancellation, or both sides canceled at once: it becomes canceled and does not reply.
-- **Canceled after answering a cancellation** — re-sends `Canceled`, so a re-issued cancellation whose answer was lost is answered again.
-- **Canceled after its own cancellation was answered, or any other terminal state** — acknowledges the message and sends nothing. Replying here would make the two sides answer each other indefinitely.
-- **No state** (executor only) — this executor never started the exchange, or restarted and lost its state: it replies with `Canceled` without invoking the handler and keeps a tombstone as *canceled after answering*, so a canceling invoker is answered even after an executor crash.
+| State of the receiver | What it does |
+| ---- | ---- |
+| Active | Stops producing, answers with `Canceled`, notifies its application, and becomes canceled at once. |
+| Canceling | Becomes canceled, and does not answer. |
+| Canceled, and it had answered the peer | Answers again, because its first answer may have been lost. |
+| Any other terminal state | Ignores it. If both sides had canceled, they would otherwise keep answering each other. |
+| [Unknown exchange](#unknown-correlation), executor only | Answers with `Canceled` and keeps a tombstone, so that it answers a repeat as well. |
 
 ### Error handling
 
@@ -386,7 +385,7 @@ The SDK reports every terminal outcome through one error surface: the stream the
 An exchange terminates in exactly one of ten ways:
 
 - **Graceful** — each producer closes its own stream with `last`; the exchange completes once both streams have closed (see [exchange completion](#exchange-completion)).
-- **Cancellation** — either side sends a `Canceled` (`499`) status; the receiver ends the exchange at once and answers, and the sender ends it when the answer arrives or its exchange timeout fires (see [cancellation support](#cancellation-support)).
+- **Cancellation** — either side sends a `Canceled` (`499`) status; the receiver ends the exchange at once and answers, and the sender ends it as described in [cancellation support](#cancellation-support).
 - **Failure** — a producer ends its stream with a `Failed` (`500`) status and the exchange ends (see [stream failure](#stream-failure)).
 - **Timeout** — the [exchange timeout](#exchange-timeout) fires, or, with [liveness](#liveness) on, nothing is heard from the peer for 3× the liveness interval; a liveness timeout also sends a best-effort `Unresponsive` (`408`) status.
 - **Overflow** — a consumer's buffer is full when another entry arrives; it sends an `Overflow` (`429`) status and both sides end the exchange (see [flow control](#flow-control)).
