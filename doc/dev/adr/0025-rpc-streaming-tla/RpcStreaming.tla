@@ -326,7 +326,7 @@ TypeOK ==
 InOrderWithoutDuplicates ==
     \A s \in Sides : \A i, j \in DOMAIN n[s].got : i < j => n[s].got[i] < n[s].got[j]
 
-\* With the completeness check on, a stream that ended with `last` has no gaps.
+\* With the completeness check on, the delivered entries have no gaps.
 StrictStreamHasNoGaps ==
     \A s \in Sides : Strict(s) =>
         \A i \in DOMAIN n[s].got : n[s].got[i] = i - 1
@@ -341,7 +341,14 @@ CancelEndsCanceled ==
 \* The exchange runs twice only after a crash or a changed route.
 BeginsOnceWithoutFaults == ~faulty => runs <= 1
 
-\* Complete delivery: when the invoker reports success, every request has arrived.
+\* With the completeness check on, a side that reports success has received every entry
+\* its peer sent. Not for scenarios with crashes, which erase what the peer sent.
+SuccessMeansAllReceived ==
+    \A s \in Sides : (Strict(s) /\ n[s].st = "completed") =>
+        \E p \in (IF s = Inv THEN Execs ELSE {Inv}) : Len(n[s].got) = n[p].sent
+
+\* Stronger, and not promised by the ADR: when the invoker reports success, every
+\* request has arrived as well.
 SuccessMeansNothingMissing ==
     (StrictInv /\ StrictExec /\ n[Inv].st = "completed") =>
         \E e \in Execs : Len(n[e].got) = n[Inv].sent
