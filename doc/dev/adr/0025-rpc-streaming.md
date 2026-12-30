@@ -204,7 +204,7 @@ With it enabled, the consumer tracks the next index it expects, starting at `0`,
 
 On a mismatch, the consumer ends the exchange with an **`Incomplete` status** (`__stat` `412`, `s:<index>` referencing the message that failed the check, and an `__stMsg` with the expected index and the one received) sent to the producer.
 
-If all of a stream's remaining messages are lost, the exchange ends with a [timeout](#timeout-support). The completeness check proves only that the consumer received everything the producer emitted in this exchange (see [non-requirements](#non-requirements)); that the producer emitted everything it should — for example that it read every page of a history read — is the producer's responsibility, expressed by sending `last` only once it has [finished successfully](#stream-failure).
+If all of a stream's remaining messages are lost, the exchange ends with a [timeout](#timeout-support). The completeness check proves only that the consumer received everything the producer emitted in this exchange (see [non-requirements](#non-requirements)); that the producer emitted everything it should — for example that it read every page of a history read — is the producer's responsibility, expressed by sending `last` only once it has [finished successfully](#choosing-between-last-and-failed).
 
 ### Timeout support
 
@@ -410,33 +410,30 @@ In reported-progress mode, the application should report progress at least once 
 
 ### Reporting errors to the application
 
-The SDK reports every terminal outcome through one error surface: the stream the application is consuming **ends with an error** instead of completing normally — after delivering the entries that arrived before it — and the exchange's completion signal ends with the same error: canceled for a cancellation, faulted for any other outcome.
+Unless an exchange completes gracefully, the SDK reports an error in two places: the stream that the application consumes ends with it, after the entries that arrived before, and so does the exchange's completion signal. If a status from the peer reported the error, it is marked as coming from the peer and includes the peer's `__stMsg`.
 
 | Outcome | Error reported |
 | ---- | ---- |
-| `Failed` received with `AppErrCode` | Application error: the code, the payload, and the message, marked as coming from the peer |
-| `Failed` received without `AppErrCode` | Execution error: the message, marked as coming from the peer |
-| This side's own stream failed (`Failed` sent) | The error the application's stream or handler raised, or, for a message the broker rejected, the broker's reason code |
-| Protocol violation (sent or received) | Invalid header, invalid payload, or unsupported version; marked as coming from the peer when received |
-| `Overflow` (sent or received) | Overflow, marked as coming from the peer when received |
-| `Canceled` | Cancellation, marked as coming from the peer when the peer canceled |
-| `Incomplete` sent | Incomplete stream: the index expected and the index received |
-| `Incomplete` received | Incomplete stream: the index of this side's message that failed the peer's check (from `s:<index>`) and the peer's `__stMsg`, marked as coming from the peer |
-| `Conflict` (sent or received) | Conflict: a second producer sent on the same stream, with both producer IDs when sent — usually several executors began the exchange because they don't share a subscription; marked as coming from the peer when received |
+| `Failed` received, with `AppErrCode` | Application error, with the code and the payload |
+| `Failed` received, without `AppErrCode` | Execution error |
+| `Failed` sent | The error that the application's code raised, or the broker's reason code if it rejected a message |
+| Protocol violation, sent or received | Invalid header, invalid payload, or unsupported version |
+| `Overflow`, sent or received | Overflow |
+| `Incomplete`, sent or received | Incomplete stream; if sent, with the expected and the received index; if received, with the index of the message that failed the check |
+| `Conflict`, sent or received | Conflict; if sent, with both producer IDs |
+| `Canceled`, sent or received | Cancellation, with the peer's reason if it gave one |
 | Exchange timeout | Timeout, naming the exchange timeout |
-| Liveness timeout | Timeout, naming liveness: the peer was silent for 3× the liveness interval |
-| `Unresponsive` received | Timeout, naming liveness: the peer heard nothing from this side for 3× the liveness interval; marked as coming from the peer |
-| No executor subscribed (invoker side) | `NoAvailableStreamingExecutor` |
-| `Busy` received (invoker side) | `NoAvailableStreamingExecutor`, marked as coming from the peer |
-| Invoker no longer subscribed (executor side) | `NoAvailableStreamingInvoker` |
-| Unrecognized `__stat` received | Unknown error: the code and the message, marked as coming from the peer |
-| This side's MQTT session lost | Session lost, as reported by the [session client](../../reference/session-client.md); nothing is sent to the peer |
+| Liveness timeout, or `Unresponsive` received | Timeout, naming liveness |
+| No executor subscribed, or `Busy` received | `NoAvailableStreamingExecutor` |
+| Invoker no longer subscribed | `NoAvailableStreamingInvoker` |
+| Unrecognized `__stat` received | Unknown error, with the code |
+| This side's MQTT session lost | Session lost, as reported by the [session client](../../reference/session-client.md) |
 
 ### Illustrative .NET API
 
 The following C# sketches one possible implementation of the [conceptual model](#conceptual-model) above. It is illustrative only — the Rust implementation will expose equivalent shapes idiomatically.
 
-Two base classes define the pattern — `StreamingCommandInvoker` and `StreamingCommandExecutor` — reusing "extended" request/response types that pair each payload with its message metadata:
+The two base classes are `StreamingCommandInvoker` and `StreamingCommandExecutor`. Their entry types pair each payload with its message metadata:
 
 ```csharp
 public class StreamingExtendedRequest<TReq>
@@ -466,7 +463,7 @@ public class StreamMessageMetadata
     public Dictionary<string, string> UserData { get; init; } = new();
 }
 
-public class RequestStreamMetadata
+public class ExchangeMetadata
 {
     public Guid CorrelationId { get; }
     public string? InvokerClientId { get; }
@@ -562,7 +559,7 @@ public sealed class BackfillInvoker : StreamingCommandInvoker<BackfillRequest, H
 public sealed class BackfillExecutor : StreamingCommandExecutor<BackfillRequest, HistoryRecord> { ... }
 ```
 
-The executor's callback receives the request stream, its stream metadata, and the exchange handle, and returns the response stream:
+The executor's callback receives the request stream, the exchange metadata, and the exchange handle, and returns the response stream:
 
 ```csharp
 public abstract class StreamingCommandExecutor<TReq, TResp> : IAsyncDisposable
@@ -571,11 +568,11 @@ public abstract class StreamingCommandExecutor<TReq, TResp> : IAsyncDisposable
 {
     public required Func<
         IAsyncEnumerable<StreamingExtendedRequest<TReq>>,
-        RequestStreamMetadata,
+        ExchangeMetadata,
         IExchangeHandle,
         IAsyncEnumerable<StreamingExtendedResponse<TResp>>> OnStreamingCommandReceived { get; set; }
 
-    // Used for exchanges that it did not start.
+    // Used when answering a message for an exchange that this executor did not start.
     public TimeSpan DefaultExchangeTimeout { get; set; } = TimeSpan.FromSeconds(10);
 
     // Used unless a handler sets the mode for its exchange.
@@ -610,8 +607,8 @@ When several executors share a subscription, the protocol relies on two behavior
 
 When an executor joins or leaves the group, the broker may route an exchange's later messages to a different executor. The effect depends on when this happens:
 
-- **During an exchange:** the exchange may fail although its own executor is healthy, because the new executor answers with `Incomplete` (`412`). Keep the number of executors stable while long exchanges run.
-- **While `first` is being re-sent after a lost connection:** both executors may run the command. If both respond, the invoker ends the exchange with `Conflict` (`409`), but any side effects have already happened twice.
+- **During an exchange:** the exchange may fail although its own executor is healthy, because the new executor answers with `Incomplete` (`412`). With [liveness](#liveness) on, this can happen even if the invoker has no more entries to send, because its heartbeats also go to the new executor. Keep the number of executors stable while long exchanges run.
+- **While `first` is being re-sent after a lost connection:** both executors may run the command. If both respond, the invoker ends the exchange with `Conflict` (`409`), but side effects may already have happened twice.
 
 These are also **MQ-broker-specific** assumptions and should be guarded by end-to-end tests.
 
