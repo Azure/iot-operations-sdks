@@ -138,7 +138,7 @@ A single **correlation ID**, a GUID the invoker generates, identifies the whole 
 Both topics are derived as in unary RPC ([topic structure](../../reference/topic-structure.md#command)).
 
 - **Request topic.** The executor subscribes to it. A single executor may use a plain subscription; several executors of one command must share a subscription on a broker that routes all messages with the same `$partition` to one member (see the [partition affinity assumption](#partition-affinity-broker-assumption)). Every message on this topic carries the response topic, so that the executor knows where to reply, and a `$partition` user property whose value stays the same for the whole exchange ([choosing it](#partition-value)).
-- **Response topic.** It is unique to the invoker, which subscribes to it before sending `first`.
+- **Response topic.** It is unique to the invoker, which subscribes to it before sending `first` and stays subscribed until its last exchange has ended.
 
 #### Message properties
 
@@ -343,38 +343,26 @@ Every status ends the exchange on both sides, and only `Canceled` is answered. T
 | `499` | `Canceled` | Whole exchange | Deliberate [cancellation](#cancellation-support) |
 | `503` | `Busy` | Whole exchange | The executor already runs as many exchanges as it allows, so it refuses a new one ([executor behavior](#executor-behavior)) |
 
-### Exchange termination
-
-An exchange terminates in exactly one of ten ways:
-
-- **Graceful** — each producer closes its own stream with `last`; the exchange completes once both streams have closed (see [exchange completion](#exchange-completion)).
-- **Cancellation** — either side sends a `Canceled` (`499`) status; the receiver ends the exchange at once and answers, and the sender ends it as described in [cancellation support](#cancellation-support).
-- **Failure** — a producer ends its stream with a `Failed` (`500`) status and the exchange ends (see [stream failure](#stream-failure)).
-- **Timeout** — the [exchange timeout](#exchange-timeout) fires, or, with [liveness](#liveness) on, nothing is heard from the peer for 3× the liveness interval; a liveness timeout also sends a best-effort `Unresponsive` (`408`) status.
-- **Overflow** — a consumer's buffer is full when another entry arrives; it sends an `Overflow` (`429`) status and both sides end the exchange (see [flow control](#flow-control)).
-- **Incomplete** — a consumer with the completeness check on detects a lost entry, or an executor receives a message for an exchange it did not start; it sends an `Incomplete` (`412`) status and both sides end the exchange (see [completeness check](#completeness-check)).
-- **Conflict** — a consumer receives a message from a second producer on its stream; it sends a `Conflict` (`409`) status and both sides end the exchange (see [producing and consuming](#producing-and-consuming)).
-- **Protocol violation** — the recipient of a malformed in-exchange message returns an error status and both sides end the exchange (see [error handling](#error-handling)).
-- **Peer unreachable** — the broker answers a message with `no matching subscribers`: the invoker ends with `NoAvailableStreamingExecutor`, the executor with `NoAvailableStreamingInvoker`, and nothing is sent to the peer (see [disconnection and recovery](#disconnection-and-recovery)).
-- **Executor busy** — an executor at its limit of concurrent exchanges answers the `first` that would begin a new one with `Busy` (`503`), and the invoker ends with `NoAvailableStreamingExecutor` (see [executor behavior](#executor-behavior)).
-
-A fatal failure — an unhandled exception or a request pump that throws — surfaces as a best-effort **`Failed`** status, or, failing that, as the peer's timeout. A crashed peer can't send anything, so its peer reaches its liveness timeout, if enabled, or its exchange timeout.
-
 ### Disconnection and recovery
 
-Streaming inherits the [MQTT session client](../../reference/session-client.md)'s reconnection and recovery semantics — which are **more restrictive** than raw MQTT 5's — so recovery hinges on whether the disconnected side's **session** survives the reconnect. With a persistent session (clean start off, within its session-expiry interval), queued outbound PUBLISHes flush and unacknowledged inbound PUBLISHes redeliver at QoS 1 — de-duplicated by index (see [producing and consuming](#producing-and-consuming)) — so the exchange continues, though an entry whose message expiry lapsed in the meantime is lost. If the session is lost, that side's stream state is gone, the exchange cannot resume, and the peer falls back to its [liveness](#liveness) timeout, if enabled, or its [exchange timeout](#exchange-timeout).
+**Lost connection.** The [session client](../../reference/session-client.md) reconnects on its own. What happens to the exchange depends on the MQTT session:
 
-An in-flight message survives at the broker only for its [message expiry](#message-expiry), which the broker **decrements by the time the message sat queued** — so a redelivered entry has less remaining expiry than when sent and may lapse before reconnection (that entry is then lost, which is tolerated since entries are self-contained). A message's remaining expiry therefore does **not** track the exchange-timeout countdown; the two are independent clocks.
+- **The session survived:** the exchange continues. Messages that were waiting are delivered, except those that expired in the meantime.
+- **The session is lost:** the session client closes the connection, so the exchange ends. The peer notices as it would after a crash (see below).
 
-**Executor crash or restart.** An exchange does not outlive the executor running it; there is no takeover. A restarted executor whose session survived holds no state for the exchange, and in a shared-subscription group, once a crashed executor's session ends, the exchange's later request-direction messages reach another member. Either way the executor that receives them did not start the exchange, and handles them as an [unknown correlation](#unknown-correlation): a data entry or `last` gets `Incomplete` (`412`), a `Canceled` gets `Canceled`, and an `alive` is discarded. If nothing more reaches it, the invoker learns of the crash from its [liveness](#liveness) timer, within 3×`L`, or otherwise from its [exchange timeout](#exchange-timeout). A `first` the crashed executor had not yet acknowledged is delivered again and begins the exchange afresh: if the crashed executor had already sent responses, the invoker sees a second producer and ends the exchange with `Conflict` (`409`); otherwise the exchange simply runs on the new executor.
+**Executor crash or restart.** An exchange does not outlive its executor, and no other executor takes it over. How the invoker notices depends on what it sends next:
 
-**Changing the number of executors.** When an executor joins or leaves a shared-subscription group, the broker may move an in-flight exchange's later request-direction messages to another member while the original executor is still running (see the [partition affinity assumption](#partition-affinity-broker-assumption)). The new member did not start the exchange and handles them as above, which can end the exchange even though the original executor was healthy — unless the invoker had already closed its request stream and has liveness off, so it sends nothing more. This is an **accepted limitation**: keep the number of executors stable while long exchanges run.
+- **Data, `last`, or `Canceled` that reaches an executor:** the restarted executor, or another one, treats it as an [unknown correlation](#unknown-correlation) and answers. If no executor is left, the broker answers with `no matching subscribers` (see below).
+- **Nothing, only `alive`, or messages that wait for an executor that does not return:** the invoker notices by its [liveness](#liveness) timeout, if enabled, or its [exchange timeout](#exchange-timeout).
 
-**Invoker crash or restart.** An exchange does not outlive its invoker either. The invoker's response topic is unique to it, so in-flight responses cannot be re-routed: a restarted invoker whose session survived discards them as an [unknown correlation](#unknown-correlation), and if its session ended, the executor learns of it from the broker (see below).
+If the executor crashed before it acknowledged `first`, the broker delivers `first` again, and the exchange begins anew on the executor that receives it. If the invoker had already received a response from the crashed one, it sees a second producer and ends the exchange with `Conflict` (`409`).
 
-If the invoker publishes a request-direction message and the broker replies `no matching subscribers` — **no executor is subscribed** — the message reaches no one. Although that reason code is an MQTT-level success, the streaming layer maps it to a distinct **`NoAvailableStreamingExecutor`** error, the same way for `first` and for any later message: on `first` the invocation fails before an exchange is returned; on a later message the invoker surfaces the error to the user (the stream cannot push messages right now) and ends the exchange; while [canceling](#sending-a-cancellation), it becomes canceled at once, since no executor is left to answer.
+**Invoker crash or restart.** An exchange does not outlive its invoker either. How the executor notices depends on the invoker's session:
 
-The executor applies the same rule to the response topic. The invoker subscribes to its response topic before it sends `first` and stays subscribed while any of its exchanges is active, so `no matching subscribers` on a response-direction message means the invoker's session has ended — which the exchange cannot survive. The executor ends its exchange at once, sends nothing further, and reports **`NoAvailableStreamingInvoker`** to its application, instead of producing for no one until a timeout fires. Both rules rely on a broker-delivery assumption spelled out in the [appendix](#no-matching-subscribers-broker-assumption).
+- **The session has ended:** the broker answers the next response with `no matching subscribers` (see below).
+- **The session still exists:** the broker keeps accepting responses, so the executor notices only by its [liveness](#liveness) timeout, if enabled, or its [exchange timeout](#exchange-timeout). If the invoker restarts, it discards the responses as an [unknown correlation](#unknown-correlation).
+
+**No matching subscribers.** If the broker answers a message with `no matching subscribers`, the peer is gone and nobody receives the message. The sender ends the exchange at once and sends nothing more. This relies on a [broker assumption](#no-matching-subscribers-broker-assumption).
 
 ### Protocol versioning
 
@@ -626,6 +614,8 @@ When several executors share a subscription, the protocol relies on two behavior
 
 - **Affinity.** While a shared-subscription group's membership is stable, every message carrying the same `$partition` user property reaches the same member.
 - **Ordering.** Messages with the same `$partition` reach that member in the order they were published; MQTT 5 guarantees this only for non-shared subscriptions (§4.6).
+
+When an executor joins or leaves the group, an exchange's later messages may reach a different executor. The exchange can then end although its own executor is healthy, so the number of executors should stay stable while long exchanges run.
 
 This is an **MQ-broker-specific** assumption and should be guarded by end-to-end tests like the one above.
 
