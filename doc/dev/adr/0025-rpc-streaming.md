@@ -28,8 +28,8 @@ Users have expressed a desire to allow more than one request and/or more than on
 
  - Chunking: splitting one large payload across several entries and reassembling it.
  - Built-in backpressure from the consumer to the producer.
- - Resuming an exchange after the invoker or executor crashes or restarts.
- - Exactly-once processing, or a durable position to resume an interrupted stream from.
+ - Resuming an interrupted exchange, for example after a crash or restart.
+ - Exactly-once processing.
 
 ## State of the art
 
@@ -615,7 +615,10 @@ When several executors share a subscription, the protocol relies on two behavior
 - **Affinity.** While a shared-subscription group's membership is stable, every message carrying the same `$partition` user property reaches the same member.
 - **Ordering.** Messages with the same `$partition` reach that member in the order they were published; MQTT 5 guarantees this only for non-shared subscriptions (§4.6).
 
-When an executor joins or leaves the group, an exchange's later messages may reach a different executor. The exchange can then end although its own executor is healthy, so the number of executors should stay stable while long exchanges run.
+When an executor joins or leaves the group, the broker may route an exchange's later messages to a different executor. The effect depends on when this happens:
+
+- **During an exchange:** the exchange may fail although its own executor is healthy, because the new executor answers with `Incomplete` (`412`). Keep the number of executors stable while long exchanges run.
+- **While `first` is being re-sent after a lost connection:** both executors may run the command. If both respond, the invoker ends the exchange with `Conflict` (`409`), but any side effects have already happened twice.
 
 This is an **MQ-broker-specific** assumption and should be guarded by end-to-end tests like the one above.
 

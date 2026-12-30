@@ -12,7 +12,7 @@ It replaces an earlier model of an older design (timestamps, manual acknowledgem
 | # | Finding | Status |
 | ---- | ---- | ---- |
 | 1 | With complete delivery on both sides, the invoker can report success although a request was lost | Resolved: the ADR claimed that this cannot happen; the [completeness check](./0025-rpc-streaming.md#completeness-check) now promises only that every response has arrived |
-| 2 | After a change in the shared subscription, two healthy executors can run the same exchange | Accepted limitation, but the ADR does not say that a command can run twice |
+| 2 | After a change in the shared subscription, two healthy executors can run the same exchange | Accepted limitation, now described in the [partition affinity assumption](./0025-rpc-streaming.md#partition-affinity-broker-assumption) |
 | 3 | De-duplication does not need data messages to be sent one at a time | The reason given in [de-duplication](./0025-rpc-streaming.md#producing-and-consuming) is wrong; the rule is right |
 
 **1. Success although a request is missing** (`CompleteDelivery.cfg`)
