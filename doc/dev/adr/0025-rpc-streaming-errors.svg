@@ -1,0 +1,112 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 806" role="img" aria-labelledby="title desc">
+  <title id="title">RPC streaming: from a received message to a status</title>
+  <desc id="desc">The checks a receiver applies to a message, in order: does the exchange exist here, does the message follow the protocol, is it a status, does it come from the same producer, is it new, is the stream still open, is nothing missing, and is there room in the buffer. A failed check leads to a status, or the message is ignored. Three statuses are sent without a received message: Canceled, Failed and Unresponsive.</desc>
+
+  <defs>
+    <marker id="gray" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L10,5 L0,10 Z" fill="#57606a"/></marker>
+    <style>
+      text { font-family: "Segoe UI", Helvetica, Arial, sans-serif; font-size: 16px; fill: #1f2328; }
+      .title { font-size: 24px; font-weight: 600; }
+      .head { font-size: 19px; font-weight: 600; }
+      .b { font-weight: 600; }
+      .mid { text-anchor: middle; }
+      .end { text-anchor: end; }
+      .note { font-size: 14px; fill: #57606a; }
+      .code { font-family: Consolas, Menlo, "Liberation Mono", monospace; font-weight: 600; }
+      .check { fill: #e8f1fb; stroke: #1d5fa8; stroke-width: 1.5; }
+      .ok { fill: #dff3e4; stroke: #23783b; stroke-width: 2; }
+      .status { fill: #ffe4e1; stroke: #b3261e; stroke-width: 1.5; }
+      .ignored { fill: #eceff2; stroke: #57606a; stroke-width: 1.5; }
+      .mixed { fill: #fff6dd; stroke: #a87400; stroke-width: 1.5; }
+      .panel { fill: #f8f9fb; stroke: #d0d7de; stroke-width: 1.5; }
+      .flow { stroke: #57606a; stroke-width: 2; marker-end: url(#gray); }
+    </style>
+  </defs>
+
+  <rect width="1200" height="806" fill="#ffffff"/>
+  <text x="600" y="36" class="title mid">RPC streaming: from a received message to a status</text>
+
+  <rect x="40" y="60" width="430" height="112" rx="8" class="check"/>
+  <text x="56" y="122" class="b">Is its exchange active here?</text>
+  <line x1="470" y1="116" x2="558" y2="116" class="flow"/>
+  <text x="512" y="109" class="mid">no</text>
+  <rect x="560" y="60" width="600" height="112" rx="8" class="mixed"/>
+  <line x1="255" y1="172" x2="255" y2="196" class="flow"/>
+  <text x="265" y="190">yes</text>
+  <text x="576" y="82"><tspan class="b">Ended:</tspan> ignored, but a repeated <tspan class="code">Canceled</tspan> is answered again</text>
+  <text x="576" y="102"><tspan class="b">Unknown to the invoker:</tspan> ignored</text>
+  <text x="576" y="122"><tspan class="b">Unknown to the executor:</tspan> a valid <tspan class="code">first</tspan> begins it, or gets <tspan class="code">Busy</tspan> (<tspan class="code">503</tspan>);</text>
+  <text x="576" y="142">data and <tspan class="code">last</tspan> get <tspan class="code">Incomplete</tspan> (<tspan class="code">412</tspan>); <tspan class="code">Canceled</tspan> is answered;</text>
+  <text x="576" y="162">an invalid <tspan class="code">first</tspan> or an unreadable message gets an error; the rest is ignored</text>
+  <rect x="40" y="198" width="430" height="40" rx="8" class="check"/>
+  <text x="56" y="224" class="b">Does it follow the protocol?</text>
+  <line x1="470" y1="218" x2="558" y2="218" class="flow"/>
+  <text x="512" y="211" class="mid">no</text>
+  <rect x="560" y="198" width="600" height="40" rx="8" class="status"/>
+  <text x="576" y="224"><tspan class="code">400</tspan>, <tspan class="code">415</tspan> or <tspan class="code">505</tspan>: protocol violation</text>
+  <line x1="255" y1="238" x2="255" y2="258" class="flow"/>
+  <text x="265" y="254">yes</text>
+  <rect x="40" y="260" width="430" height="40" rx="8" class="check"/>
+  <text x="56" y="286" class="b">Is it data or a control message?</text>
+  <line x1="470" y1="280" x2="558" y2="280" class="flow"/>
+  <text x="512" y="273" class="mid">no</text>
+  <rect x="560" y="260" width="600" height="40" rx="8" class="mixed"/>
+  <text x="576" y="286">A status: the exchange has ended. Only <tspan class="code">Canceled</tspan> is answered.</text>
+  <line x1="255" y1="300" x2="255" y2="320" class="flow"/>
+  <text x="265" y="316">yes</text>
+  <rect x="40" y="322" width="430" height="40" rx="8" class="check"/>
+  <text x="56" y="348" class="b">Is it from the same producer as before?</text>
+  <line x1="470" y1="342" x2="558" y2="342" class="flow"/>
+  <text x="512" y="335" class="mid">no</text>
+  <rect x="560" y="322" width="600" height="40" rx="8" class="status"/>
+  <text x="576" y="348"><tspan class="code">Conflict</tspan> (<tspan class="code">409</tspan>): a second producer</text>
+  <line x1="255" y1="362" x2="255" y2="382" class="flow"/>
+  <text x="265" y="378">yes</text>
+  <rect x="40" y="384" width="430" height="40" rx="8" class="check"/>
+  <text x="56" y="410" class="b">Is it new?</text>
+  <line x1="470" y1="404" x2="558" y2="404" class="flow"/>
+  <text x="512" y="397" class="mid">no</text>
+  <rect x="560" y="384" width="600" height="40" rx="8" class="ignored"/>
+  <text x="576" y="410">Ignored: a redelivery, or a repeated <tspan class="code">first</tspan> or <tspan class="code">last</tspan></text>
+  <line x1="255" y1="424" x2="255" y2="444" class="flow"/>
+  <text x="265" y="440">yes</text>
+  <rect x="40" y="446" width="430" height="40" rx="8" class="check"/>
+  <text x="56" y="472" class="b">Is the stream still open?</text>
+  <text x="456" y="471" class="note end">data only</text>
+  <line x1="470" y1="466" x2="558" y2="466" class="flow"/>
+  <text x="512" y="459" class="mid">no</text>
+  <rect x="560" y="446" width="600" height="40" rx="8" class="status"/>
+  <text x="576" y="472"><tspan class="code">400</tspan>: new data after <tspan class="code">last</tspan></text>
+  <line x1="255" y1="486" x2="255" y2="506" class="flow"/>
+  <text x="265" y="502">yes</text>
+  <rect x="40" y="508" width="430" height="40" rx="8" class="check"/>
+  <text x="56" y="534" class="b">Is nothing missing before it?</text>
+  <text x="456" y="533" class="note end">if the check is on</text>
+  <line x1="470" y1="528" x2="558" y2="528" class="flow"/>
+  <text x="512" y="521" class="mid">no</text>
+  <rect x="560" y="508" width="600" height="40" rx="8" class="status"/>
+  <text x="576" y="534"><tspan class="code">Incomplete</tspan> (<tspan class="code">412</tspan>): an entry was lost</text>
+  <line x1="255" y1="548" x2="255" y2="568" class="flow"/>
+  <text x="265" y="564">yes</text>
+  <rect x="40" y="570" width="430" height="40" rx="8" class="check"/>
+  <text x="56" y="596" class="b">Is there room in the buffer?</text>
+  <text x="456" y="595" class="note end">data only</text>
+  <line x1="470" y1="590" x2="558" y2="590" class="flow"/>
+  <text x="512" y="583" class="mid">no</text>
+  <rect x="560" y="570" width="600" height="40" rx="8" class="status"/>
+  <text x="576" y="596"><tspan class="code">Overflow</tspan> (<tspan class="code">429</tspan>): the entry does not fit</text>
+  <line x1="255" y1="610" x2="255" y2="630" class="flow"/>
+  <text x="265" y="626">yes</text>
+  <rect x="40" y="632" width="430" height="40" rx="8" class="ok"/>
+  <text x="255" y="658" class="mid b">Accepted: no status is sent</text>
+  <text x="576" y="658">A side that is canceling ignores data, and only waits for the exchange to end.</text>
+
+  <rect x="20" y="690" width="1160" height="102" rx="10" class="panel"/>
+  <text x="40" y="718" class="head">Statuses that no received message causes</text>
+  <rect x="40" y="732" width="366" height="44" rx="8" class="status"/>
+  <text x="223" y="760" class="mid"><tspan class="code">Canceled</tspan> (<tspan class="code">499</tspan>): the application cancels</text>
+  <rect x="417" y="732" width="366" height="44" rx="8" class="status"/>
+  <text x="600" y="760" class="mid"><tspan class="code">Failed</tspan> (<tspan class="code">500</tspan>): this side's own stream fails</text>
+  <rect x="794" y="732" width="366" height="44" rx="8" class="status"/>
+  <text x="977" y="760" class="mid"><tspan class="code">Unresponsive</tspan> (<tspan class="code">408</tspan>): nothing heard for 3 × <tspan class="code">L</tspan></text>
+</svg>
