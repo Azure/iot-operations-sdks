@@ -113,7 +113,7 @@ To convey streaming context, each message carries a `__stream` MQTT user propert
 | ---- | ---- | ---- |
 | `message_index`, **data** | uint | The entry's position in the producer's stream, starting at `0`; each data message takes the next index. |
 | `message_index`, **control** | uint | The number of entries the producer has sent so far: `c:N:…` means entries `0` to `N−1` have been sent. A control message takes no index of its own. |
-| `message_index`, **status** | uint | For a status about a **received message** — a protocol violation (`400`, `415`, `505`), `Overflow` (`429`), `Incomplete` (`412`), or `Conflict` (`409`) — that message's index (`d:2` is answered with `s:2`), or `0` if it has no readable one. For a status about the **whole exchange** — `Canceled` (`499`), `Failed` (`500`), `Unresponsive` (`408`), or `Busy` (`503`) — always `0`, which the receiver ignores. |
+| `message_index`, **status** | uint | For a status about a **received message**, that message's index (`d:2` is answered with `s:2`), or `0` if it has no readable one. For a status about the **whole exchange**, always `0`, which the receiver ignores. [Table 2](#status-codes) says which codes are about which. |
 | control word | `first`, `last`, `alive` | **control** form only — `first` begins the exchange and is always the invoker's first message (`c:0:first`); `last` is a separate message that closes the producer's stream; `alive` is a [liveness](#liveness) heartbeat that changes nothing in the stream. None carries a payload or application-provided user properties. |
 | `producer_id` | GUID | **data** and **control** forms — identifies the stream's producer: a new random GUID the producer generates when it starts its stream (the invoker when it sends `first`, the executor when it accepts `first`) and carries on every data and control message of that stream. The consumer [checks it](#producing-and-consuming) on every message. |
 | `timeout_length` | uint | The invoker's exchange timeout, in seconds, at least `1`; on **`first` only**, and required there. |
@@ -148,6 +148,7 @@ Streaming messages use the MQTT properties of unary RPC ([message metadata](../.
 - **Only data messages** carry a payload, content type, and payload format indicator.
 - **Only status messages** carry `__stat`, with a code from [status codes](#status-codes).
 - **Application user properties** appear only on data messages, as the entry's message metadata, and on an initiating `Canceled` and its re-issues, as the reason for the cancellation. Their names must not start with `__` or `$`, which are reserved for the protocol and the broker.
+- **`__apErr`** is not used, and is ignored if present.
 
 #### Exchange lifetime
 
@@ -300,85 +301,47 @@ While it waits, it may send `Canceled` again, which does no harm. With [liveness
 
 ### Error handling
 
-A **protocol violation** is a message that **belongs to the exchange** — its correlation ID matches an active exchange, or it is a `first` that begins one at the executor (see [unknown correlation](#unknown-correlation)) — yet breaks the wire contract. Concretely, a correlation-matched message violates the protocol when it:
+A **protocol violation** is a message that breaks the rules of this protocol. It is answered as one if it matches an active exchange, or if it could have begun one at the executor (see [unknown correlation](#unknown-correlation)). A message violates the protocol when it:
 
 - carries a payload that cannot be **deserialized** to the stream's expected type, a content type or payload format indicator the receiver does not support, or a payload on a control or status message;
-- has a missing or **malformed `__stream`** property — including a number not in the `<uint>` form, a producer ID not in the `<guid>` form, `timeout_length` missing on `first`, or `timeout_length` or `liveness_interval` equal to `0` or present on any other message;
-- lacks another required [property](#message-properties), or carries an invalid value for one — for example `__stat` on a status message;
+- has no `__stream` property, or one that does not follow its [format](#streaming-user-property);
+- lacks another required [property](#message-properties), or carries any property with an invalid value;
 - declares an **incompatible streaming protocol version**, or none;
 - is published at **QoS 0** (every stream message must be QoS 1); or
 - **breaks stream sequencing** — a new (not de-duplicated) data entry after the stream's `last`.
 
-Any such violation is **terminal**: the recipient sends a [status message](#streaming-user-property) back to the sender (`s:<index>` references the offending message — `s:0` when its `__stream` is missing or unreadable — `__stat` carries the error code from [status codes](#status-codes), with an optional human-readable `__stMsg`), and **both parties then treat the exchange as over and send no further entries**. The referenced index is **diagnostic context only** — since the exchange ends, nothing needs to correlate it back to a specific message. A message for a terminal exchange is ignored, and one for no exchange is handled as described in [unknown correlation](#unknown-correlation); neither ends an active exchange.
-
-None of these should occur between conforming implementations — they indicate data corruption or a peer that does not follow the protocol. The unary-RPC `__apErr` (`IsApplicationError`) header is **never set on a streaming message** and is **not** part of the streaming protocol. A streaming message that nonetheless carries `__apErr` is accepted and ignored. Accepted messages carry no status; success is implicit.
+The receiver answers a violation with the matching [status code](#status-codes) and may add a human-readable `__stMsg`. The index in the status is only there to help with diagnosis.
 
 #### Stream failure
 
-A producer can end its own stream — before sending its `last` — with a **`Failed` status**, so that a failure reaches the consumer as a stream error rather than as data in the application's own format. There are two causes:
+A producer can end its own stream — before sending its `last` — with a **`Failed` status**, so that a failure reaches the consumer as a stream error rather than as data in the application's own format. There are three causes:
 
-- **Application error.** The application deliberately fails the stream with an error code and an optional payload, for example by raising an SDK-provided application error.
-- **Execution failure.** The SDK detects that the application's code failed: the stream the application supplies throws, or the executor's handler throws.
+- **Application error.** The application deliberately fails its stream, with an error code and an optional payload.
+- **Execution failure.** The application's code fails unexpectedly while producing the stream.
+- **Sending failure.** The producer cannot continue the stream: the broker [rejects](#flow-control) one of its messages, or the stream has reached the [largest index](#streaming-user-property).
 
-The `Failed` status uses the [status form](#streaming-user-property) with:
+`Failed` (`s:0`, `__stat` `500`) may carry a human-readable `__stMsg`. For an application error it also carries the [ADR 21](./0021-error-modeling-headers.md) headers, `AppErrCode` (required) and `AppErrPayload` (optional), which is how the peer recognizes one.
 
-- `__stream`: `s:0` — the index is `0` and has no meaning, as for cancellation.
-- `__stat`: `500`.
-- For an application error, the [ADR 21](./0021-error-modeling-headers.md) headers: `AppErrCode` (required) and `AppErrPayload` (optional). Their presence is what distinguishes an application error from an execution failure, so `__apErr` is not needed.
-- An optional human-readable `__stMsg`; for an execution failure, the SDK sets it to the error's message.
-
-`Failed` is **terminal** and, like a protocol violation, not answered: the sender stops producing and ends its exchange; the receiver stops producing its own stream and ends its exchange. It travels on the same topic as the sender's entries and after them, so the consumer first receives every entry produced before the failure, then the error. If the status is lost, the peer falls back to its [liveness](#liveness) timeout, if enabled, or its [exchange timeout](#exchange-timeout).
-
-A producer never sends `Failed` after its own `last`: by then its result is final.
-
-A failure that concerns one item while the stream continues — for example one record that could not be read during a backfill — is not a stream failure; it remains an ordinary entry in the application's own schema. An application may mark such an entry with the ADR 21 headers in its user properties; the protocol attaches no meaning to them.
-
-**`last` or `Failed`.** Since `last` asserts success (see [exchange completion](#exchange-completion)), any failure that leaves the producer's result incomplete — at the source, in processing, or in cleanup — ends the stream with `Failed`. A step that leaves more to come is not the end: the producer keeps its stream open, even if it has nothing to send for a while — with liveness in [reported-progress mode](#liveness-modes), it reports progress so its heartbeats continue. The SDK applies this mechanically: it sends `last` only when the stream the application supplies completes normally, and `Failed` when completing it throws. Cleanup that belongs to the result therefore runs inside that stream, before it completes — in .NET, for example, an iterator's `finally` block runs before the SDK observes the end of the sequence, so a cleanup failure surfaces as an exception and becomes `Failed`.
-
-*Example (non-normative): OPC UA history read.* An executor backfilling several nodes reads each node's history page by page, following continuation points. It completes its response stream — so the SDK sends `last` — only after every requested node's continuation chain has finished and its continuation points have been released. An empty page that still carries a continuation point means more is coming, so the stream stays open and the executor reports it as progress. An invalid continuation point, a node that fails, or a failure to release continuation points ends the stream with `Failed` as an application error (for example `AppErrCode` `BadContinuationPointInvalid`), after the records already sent. The binding rules for this operation belong to the Connector's backfill operation, not to this ADR.
+A producer never sends `Failed` after its own `last`: by then its result is final. If `Failed` is lost, the peer ends the exchange by its own [timeout](#timeout-support).
 
 #### Status codes
 
+Every status ends the exchange on both sides, and only `Canceled` is answered. This also holds for a code the receiver does not recognize, which it reports to its application as an unknown error from the peer. Entries received before the exchange ended are still delivered to the application.
+
 **Table 2. `__stat` values on status messages.** Protocol-violation codes follow unary RPC's [command errors](../../reference/command-errors.md).
 
-| `__stat` | Meaning | Sent when |
-| ---- | ---- | ---- |
-| `400` | Bad request | A [protocol violation](#error-handling) not listed below: undeserializable payload, missing or invalid [property](#message-properties), QoS 0, or a sequencing break |
-| `415` | Unsupported media type | A protocol violation: content type or payload format indicator not supported by the sender's serializer |
-| `505` | Version not supported | A protocol violation: incompatible or missing streaming protocol version |
-| `429` | `Overflow` | A received entry did not fit in the sender's full buffer ([flow control](#flow-control)) |
-| `412` | `Incomplete` | A received message failed the sender's [completeness check](#completeness-check) (an entry was lost), or the executor received a data entry or `last` for an exchange it did not start ([unknown correlation](#unknown-correlation)) |
-| `409` | `Conflict` | A received message came from a different producer than the stream's first message ([producing and consuming](#producing-and-consuming)) |
-| `408` | `Unresponsive` | The sender heard nothing from the peer for 3× the [liveness](#liveness) interval |
-| `500` | `Failed` | The sender's own stream failed ([stream failure](#stream-failure)) |
-| `499` | `Canceled` | Deliberate [cancellation](#cancellation-support) |
-| `503` | `Busy` | The executor already runs as many exchanges as it allows, so it refuses a new one ([executor behavior](#executor-behavior)) |
-
-A status code the receiver does not recognize still ends the exchange: like every status other than `Canceled`, it is terminal and not answered, and the receiver reports it to its application as an unknown error from the peer.
-
-#### Reporting errors to the application
-
-The SDK reports every terminal outcome through one error surface: the stream the application is consuming **ends with an error** instead of completing normally — after delivering the entries that arrived before it — and the exchange's completion signal ends with the same error: canceled for a cancellation, faulted for any other outcome.
-
-| Outcome | Error reported |
-| ---- | ---- |
-| `Failed` received with `AppErrCode` | Application error: the code, the payload, and the message, marked as coming from the peer |
-| `Failed` received without `AppErrCode` | Execution error: the message, marked as coming from the peer |
-| This side's own stream failed (`Failed` sent) | The error the application's stream or handler raised, or, for a message the broker rejected, the broker's reason code |
-| Protocol violation (sent or received) | Invalid header, invalid payload, or unsupported version; marked as coming from the peer when received |
-| `Overflow` (sent or received) | Overflow, marked as coming from the peer when received |
-| `Canceled` | Cancellation, marked as coming from the peer when the peer canceled |
-| `Incomplete` sent | Incomplete stream: the index expected and the index received |
-| `Incomplete` received | Incomplete stream: the index of this side's message that failed the peer's check (from `s:<index>`) and the peer's `__stMsg`, marked as coming from the peer |
-| `Conflict` (sent or received) | Conflict: a second producer sent on the same stream, with both producer IDs when sent — usually several executors began the exchange because they don't share a subscription; marked as coming from the peer when received |
-| Exchange timeout | Timeout, naming the exchange timeout |
-| Liveness timeout | Timeout, naming liveness: the peer was silent for 3× the liveness interval |
-| `Unresponsive` received | Timeout, naming liveness: the peer heard nothing from this side for 3× the liveness interval; marked as coming from the peer |
-| No executor subscribed (invoker side) | `NoAvailableStreamingExecutor` |
-| `Busy` received (invoker side) | `NoAvailableStreamingExecutor`, marked as coming from the peer |
-| Invoker no longer subscribed (executor side) | `NoAvailableStreamingInvoker` |
-| Unrecognized `__stat` received | Unknown error: the code and the message, marked as coming from the peer |
-| This side's MQTT session lost | Session lost, as reported by the [session client](../../reference/session-client.md); nothing is sent to the peer |
+| `__stat` | Meaning | About | Sent when |
+| ---- | ---- | ---- | ---- |
+| `400` | Bad request | Received message | A [protocol violation](#error-handling) not listed below: undeserializable payload, missing or invalid [property](#message-properties), QoS 0, or a sequencing break |
+| `415` | Unsupported media type | Received message | A protocol violation: content type or payload format indicator not supported by the sender's serializer |
+| `505` | Version not supported | Received message | A protocol violation: incompatible or missing streaming protocol version |
+| `429` | `Overflow` | Received message | A received entry did not fit in the sender's full buffer ([flow control](#flow-control)) |
+| `412` | `Incomplete` | Received message | A received message failed the sender's [completeness check](#completeness-check) (an entry was lost), or the executor received a data entry or `last` for an exchange it did not start ([unknown correlation](#unknown-correlation)) |
+| `409` | `Conflict` | Received message | A received message came from a different producer than the stream's first message ([producing and consuming](#producing-and-consuming)) |
+| `408` | `Unresponsive` | Whole exchange | The sender heard nothing from the peer for 3× the [liveness](#liveness) interval |
+| `500` | `Failed` | Whole exchange | The sender's own stream failed ([stream failure](#stream-failure)) |
+| `499` | `Canceled` | Whole exchange | Deliberate [cancellation](#cancellation-support) |
+| `503` | `Busy` | Whole exchange | The executor already runs as many exchanges as it allows, so it refuses a new one ([executor behavior](#executor-behavior)) |
 
 ### Exchange termination
 
@@ -438,6 +401,14 @@ A batch never overflows the buffer if the invoker asks for it only when there is
 
 An SDK may offer a shortcut for the common case that takes that one request and returns the response payloads as a plain async sequence. Such a shortcut may also take a batch size and run [batch pull](#batch-pull) itself, keeping the request stream open and asking for the next batch as the caller consumes the previous one. Because a shortcut hides each entry's index, its caller cannot detect a lost entry itself; a shortcut must support the [completeness check](#completeness-check). When the exchange ends with an error, the shortcut's sequence raises it (see [reporting errors to the application](#reporting-errors-to-the-application)).
 
+### Choosing between `last` and `Failed`
+
+An SDK sends `last` only if the application's stream completes normally, and `Failed` if it throws. Cleanup that can fail therefore belongs inside the stream. In .NET, for example, an iterator's `finally` block runs before the SDK sees the end of the sequence, so an error there becomes `Failed`.
+
+A failure that concerns only one item, such as one unreadable record in a backfill, does not have to end the stream. The application can send it as an ordinary entry, in its own format.
+
+*Example: OPC UA history read.* An executor reads the history of several nodes page by page. It ends its stream with `last` only after it has read every page of every node and released the continuation points. An empty page with a continuation point is not the end: the stream stays open, and the executor [reports progress](#liveness-modes). If a node fails, or a continuation point cannot be released, the stream ends with `Failed`, for example with `AppErrCode` `BadContinuationPointInvalid`.
+
 ### Liveness modes
 
 An SDK can let the executor choose what keeps its `alive` heartbeats going:
@@ -446,6 +417,30 @@ An SDK can let the executor choose what keeps its `alive` heartbeats going:
 - **Reported progress**: the SDK sends `alive` only if the application has reported progress, or sent an entry, since the last message on the response stream. If a heartbeat is overdue, the next report sends it at once.
 
 In reported-progress mode, the application should report progress at least once every `L`, for example on every page of a history read, even an empty one. After 3×`L` without progress, the invoker treats it as hung.
+
+### Reporting errors to the application
+
+The SDK reports every terminal outcome through one error surface: the stream the application is consuming **ends with an error** instead of completing normally — after delivering the entries that arrived before it — and the exchange's completion signal ends with the same error: canceled for a cancellation, faulted for any other outcome.
+
+| Outcome | Error reported |
+| ---- | ---- |
+| `Failed` received with `AppErrCode` | Application error: the code, the payload, and the message, marked as coming from the peer |
+| `Failed` received without `AppErrCode` | Execution error: the message, marked as coming from the peer |
+| This side's own stream failed (`Failed` sent) | The error the application's stream or handler raised, or, for a message the broker rejected, the broker's reason code |
+| Protocol violation (sent or received) | Invalid header, invalid payload, or unsupported version; marked as coming from the peer when received |
+| `Overflow` (sent or received) | Overflow, marked as coming from the peer when received |
+| `Canceled` | Cancellation, marked as coming from the peer when the peer canceled |
+| `Incomplete` sent | Incomplete stream: the index expected and the index received |
+| `Incomplete` received | Incomplete stream: the index of this side's message that failed the peer's check (from `s:<index>`) and the peer's `__stMsg`, marked as coming from the peer |
+| `Conflict` (sent or received) | Conflict: a second producer sent on the same stream, with both producer IDs when sent — usually several executors began the exchange because they don't share a subscription; marked as coming from the peer when received |
+| Exchange timeout | Timeout, naming the exchange timeout |
+| Liveness timeout | Timeout, naming liveness: the peer was silent for 3× the liveness interval |
+| `Unresponsive` received | Timeout, naming liveness: the peer heard nothing from this side for 3× the liveness interval; marked as coming from the peer |
+| No executor subscribed (invoker side) | `NoAvailableStreamingExecutor` |
+| `Busy` received (invoker side) | `NoAvailableStreamingExecutor`, marked as coming from the peer |
+| Invoker no longer subscribed (executor side) | `NoAvailableStreamingInvoker` |
+| Unrecognized `__stat` received | Unknown error: the code and the message, marked as coming from the peer |
+| This side's MQTT session lost | Session lost, as reported by the [session client](../../reference/session-client.md); nothing is sent to the peer |
 
 ### Illustrative .NET API
 
