@@ -176,7 +176,7 @@ The rules below are the same for both sides.
 - **Producer.** Every data and control message carries its stream's [producer ID](#streaming-user-property). The consumer takes it from the first such message it receives on the stream — on the request stream, `first` — and checks every later one against it. A different producer ID ends the exchange with a [`Conflict` status](#status-codes) (`409`): a stream has exactly one producer, so a second one means several executors began the exchange or an executor restarted without its state.
 - **De-duplication.** A data message whose index is not above the highest one already received on the stream is a redelivery, and is ignored. New entries always arrive in index order (see "Publishing order" below). The consumer keeps the highest index until the exchange ends, even after the stream has closed, so that a late redelivery is not mistaken for new data after `last`.
 - **Acknowledgement.** The consumer acknowledges every message as soon as it receives it, without waiting to process it. Waiting would not save the message, since an exchange does not survive a crash.
-- **`last` receipt.** `last` ends the stream for the application, but is not delivered to it as an entry ([why `last` is its own message](#last-message-being-its-own-message)). A data message after `last` that is not a redelivery is a [protocol violation](#error-handling). A repeated `last` or `first` is ignored.
+- **`last` receipt.** `last` ends the stream for the application, but is not delivered to it as an entry. A data message after `last` that is not a redelivery is a [protocol violation](#error-handling). A repeated `last` or `first` is ignored.
 
 **Publishing order.** A side hands all its messages — data, control, and status — to its MQTT client in one sequence, in the order it decides them. MQTT delivers them in that order (with a shared subscription, see the [partition affinity assumption](#partition-affinity-broker-assumption)), and other rules rely on it: `first` arrives before anything else, no new data follows `last`, `c:N` counts the entries before it, and a status arrives after the entries sent before it. A data message is sent only after the broker has accepted the previous message (see [producer pacing](#flow-control)); a control or status message is sent without waiting.
 
@@ -370,24 +370,26 @@ RPC streaming has its own protocol version, starting at `1.0`. It follows the sa
 
 ## Alternative designs considered
 
- - Allow the command executor to decide at run time of each command if it will stream responses independent of the command invoker's request
-   - This would force users to always call the ```InvokeCommandWithStreaming``` API on the command invoker side, and that returned object isn't as easy to use for single responses
- - Treat streaming RPC as the same protocol as RPC
-   - This introduces error cases such as: an invoker that thinks a method is non-streaming while the executor tries streaming responses; or an executor that receives a streaming command but has no streaming handler set (which must be optional, since not every executor has streaming commands)
-   - The API is messy because an invoker/executor should not expose streaming APIs if it has no streaming commands
-   - The caching behavior of unary RPC doesn't fit streamed RPCs, which may grow indefinitely large
+ - Let the executor decide for each call whether to stream its responses
+   - Every invoker would have to use the streaming API, even for a command that returns a single response.
+ - Extend the unary RPC protocol instead of defining a separate one
+   - The two sides could disagree: the invoker expects a single response and the executor streams, or the executor receives a streaming request and has no handler for it.
+   - Invokers and executors would have streaming APIs even if none of their commands stream.
+   - Unary RPC caches responses, which does not fit a stream of unlimited length.
 
 ## Appendix
 
 ### Batch pull
 
-An invoker that may be slower than the executor — for example one ingesting a historian backfill — can set the pace with the request stream. It sends a request entry asking for the next batch, and the executor answers with up to that many entries before waiting for the next request. The invoker sends its `last` only after the final batch.
+An invoker that may be slower than the executor — for example one ingesting a historian backfill — can set the pace with the request stream. It sends a request entry asking for the next batch, and the executor answers with up to that many entries before waiting for the next request. After the final batch, the executor sends its `last`, and the invoker then sends its own.
 
 A batch never overflows the buffer if the invoker asks for it only when there is room for the whole batch. A single request is simpler, but can overflow.
 
 ### Single-request shortcut
 
-An SDK may offer a shortcut for the common case that takes that one request and returns the response payloads as a plain async sequence. Such a shortcut may also take a batch size and run [batch pull](#batch-pull) itself, keeping the request stream open and asking for the next batch as the caller consumes the previous one. Because a shortcut hides each entry's index, its caller cannot detect a lost entry itself; a shortcut must support the [completeness check](#completeness-check). When the exchange ends with an error, the shortcut's sequence raises it (see [reporting errors to the application](#reporting-errors-to-the-application)).
+An SDK may offer a shortcut for the common case: it takes a single request and returns the response payloads as a plain async sequence. If the exchange ends with an error, the sequence [raises it](#reporting-errors-to-the-application). The shortcut hides each entry's index, so the application cannot notice a lost entry; the shortcut must therefore support the [completeness check](#completeness-check).
+
+A shortcut may also run [batch pull](#batch-pull): the application supplies a function that creates the request for each batch, and the SDK asks for the next batch as the application consumes the previous one.
 
 ### Choosing between `last` and `Failed`
 
@@ -442,8 +444,7 @@ public class StreamingExtendedRequest<TReq>
 {
     public TReq Payload { get; set; }
     public StreamMessageMetadata Metadata { get; set; }
-    // Per-message expiry; defaults to the exchange timeout's remaining value and is capped at it,
-    // rounded up to whole seconds (never 0).
+    // Optional; by default, what remains of the exchange timeout.
     public TimeSpan? MessageExpiry { get; set; }
 }
 
@@ -455,19 +456,16 @@ public class StreamingExtendedResponse<TResp>
     public TimeSpan? MessageExpiry { get; set; }
 }
 
-// Stream index, optional send-time HLC timestamp, payload format, and per-message user properties.
 public class StreamMessageMetadata
 {
     public uint Index { get; init; }
-    // Send time; the protocol does not use it. Null on a received entry that carries none.
+    // Send time, if the message carries one; the protocol does not use it.
     public HybridLogicalClock? Timestamp { get; init; }
-    // Format of the payload: determined by the serializer when sending, taken from the message when receiving.
     public string? ContentType { get; init; }
     public MqttPayloadFormatIndicator PayloadFormatIndicator { get; init; }
     public Dictionary<string, string> UserData { get; init; } = new();
 }
 
-// What the SDK derives from the request stream's messages; everything that can differ per entry is in StreamMessageMetadata.
 public class RequestStreamMetadata
 {
     public Guid CorrelationId { get; }
@@ -476,8 +474,7 @@ public class RequestStreamMetadata
     public string? Partition { get; }
 }
 
-// Raised by a producer's stream to end it with a Failed status carrying the ADR 21 headers;
-// raised to a consumer when the peer's stream ends that way.
+// Thrown by the application to fail its stream; raised to the consumer on the other side.
 public class StreamingApplicationException : Exception
 {
     public string ErrorCode { get; }        // AppErrCode
@@ -490,51 +487,43 @@ A consumed stream is just an `IAsyncEnumerable<T>` of entries. The **exchange ha
 ```csharp
 public interface IExchangeHandle
 {
-    // Completes on graceful close; canceled on cancellation; faults with the reported error on any other terminal.
+    // Completes on graceful completion, is canceled on cancellation, and faults on any other outcome.
     Task Completion { get; }
 
-    // userProperties: the reason for cancelling, sent on the initiating Canceled and its re-issues.
+    // userProperties: the reason for the cancellation.
     Task CancelAsync(Dictionary<string, string>? userProperties = null, CancellationToken cancellationToken = default);
 
-    // Fires when the exchange ends other than gracefully, so a producer can stop its work; IsCanceled / HasTimedOut
-    // tell cancellation and timeout apart, and Completion carries the error.
+    // Fires when the exchange ends in any other way than graceful completion, so that a producer can stop.
     CancellationToken CancellationToken { get; }
 
     bool IsCanceled { get; }
 
     bool HasTimedOut { get; }
 
-    // The reason the peer gave when it canceled the exchange; null if it gave none or did not cancel.
+    // The peer's reason for canceling, if it gave one.
     Dictionary<string, string>? GetCancellationRequestUserProperties();
 
-    // Executor only: the liveness mode for this exchange's response stream; overrides the executor's default.
+    // Executor only; overrides DefaultLivenessMode.
     LivenessMode LivenessMode { get; set; }
 
-    // Reported-progress mode: records progress. The SDK sends at most one `alive` per L for it — at once if L
-    // has already passed since the last response-stream message. Cheap to call often; call at least once per L.
+    // Executor only; cheap to call often.
     void ReportProgress();
 }
 
 public enum LivenessMode
 {
-    Automatic,          // the SDK sends `alive` on its timer
-    ReportedProgress,   // the SDK sends `alive` only after the application reported progress
+    Automatic,
+    ReportedProgress,
 }
 ```
 
 The invoker supplies the request stream and returns the response stream plus the exchange handle:
 
 ```csharp
-public abstract class StreamingCommandInvoker<TReq, TResp>
+public abstract class StreamingCommandInvoker<TReq, TResp> : IAsyncDisposable
     where TReq : class
     where TResp : class
 {
-    // Returns once the broker has accepted `first`, without waiting for any request entry.
-    // Faults with NoAvailableStreamingExecutor if no executor is subscribed for `first`;
-    // a later request-direction message without a subscriber ends the exchange with the same error.
-    // exchangeTimeout: total budget for the whole exchange (a configurable default applies if unset).
-    // livenessInterval: enables liveness; the exchange ends if the executor is silent for 3x this interval.
-    // Both are at most 4,294,967 s (about 49.7 days), the longest a .NET timer can wait; a longer value is rejected.
     public async Task<(IAsyncEnumerable<StreamingExtendedResponse<TResp>> Responses, IExchangeHandle Exchange)> InvokeStreamingCommandAsync(
       IAsyncEnumerable<StreamingExtendedRequest<TReq>> requests,
       Dictionary<string, string>? additionalTopicTokenMap = null,
@@ -542,12 +531,21 @@ public abstract class StreamingCommandInvoker<TReq, TResp>
       TimeSpan? livenessInterval = default,
       CancellationToken cancellationToken = default) {...}
 
-    // Maximum received responses held until the caller takes them; exceeding it ends the exchange with Overflow.
+    // The single-request shortcut.
+    public IAsyncEnumerable<TResp> ExecuteStreamingAsync(
+      TReq request,
+      Dictionary<string, string>? additionalTopicTokenMap = null,
+      TimeSpan? exchangeTimeout = default,
+      TimeSpan? livenessInterval = default,
+      CancellationToken cancellationToken = default) {...}
+
+    // Used if a call sets no exchangeTimeout.
+    public TimeSpan DefaultExchangeTimeout { get; set; } = TimeSpan.FromSeconds(10);
+
+    // Received entries held until the application takes them.
     public int StreamBufferLimit { get; set; } = 1000;
 
-    // Completeness check for the response stream: a lost response or a missing tail before `last`
-    // ends the exchange with Incomplete instead of completing normally. Always true, and cannot be set
-    // to false, for a command marked [CompleteDelivery]; other commands may opt in. Applies to the shortcut too.
+    // Turns on the completeness check; always true for a command marked [CompleteDelivery].
     public bool RequireCompleteStream { get; init; }
 }
 ```
@@ -564,7 +562,7 @@ public sealed class BackfillInvoker : StreamingCommandInvoker<BackfillRequest, H
 public sealed class BackfillExecutor : StreamingCommandExecutor<BackfillRequest, HistoryRecord> { ... }
 ```
 
-The executor's callback receives the request stream, its stream metadata, and the exchange handle, and returns the response stream. It is invoked once per exchange, when `first` passes validation (see [unknown correlation](#unknown-correlation)):
+The executor's callback receives the request stream, its stream metadata, and the exchange handle, and returns the response stream:
 
 ```csharp
 public abstract class StreamingCommandExecutor<TReq, TResp> : IAsyncDisposable
@@ -577,36 +575,31 @@ public abstract class StreamingCommandExecutor<TReq, TResp> : IAsyncDisposable
         IExchangeHandle,
         IAsyncEnumerable<StreamingExtendedResponse<TResp>>> OnStreamingCommandReceived { get; set; }
 
-    // Liveness mode for response streams when the invoker enables liveness; a handler may override it per exchange.
+    // Used for exchanges that it did not start.
+    public TimeSpan DefaultExchangeTimeout { get; set; } = TimeSpan.FromSeconds(10);
+
+    // Used unless a handler sets the mode for its exchange.
     public LivenessMode DefaultLivenessMode { get; set; } = LivenessMode.Automatic;
 
-    // Maximum received requests held until the handler takes them; exceeding it ends the exchange with Overflow.
+    // Received entries held until the application takes them.
     public int StreamBufferLimit { get; set; } = 1000;
 
-    // Most exchanges run at once; a `first` that would begin another is answered with Busy (503). Null: unlimited.
+    // Null: unlimited.
     public int? MaxConcurrentExchanges { get; set; }
 
-    // Completeness check for the request stream: a lost request or a missing tail before `last`
-    // ends the exchange with Incomplete instead of completing normally. Always true, and cannot be set to false,
-    // for a command marked [CompleteDelivery]; other commands may opt in.
+    // Turns on the completeness check; always true for a command marked [CompleteDelivery].
     public bool RequireCompleteStream { get; init; }
 }
 ```
 
-### Last message being its own message
-
-Three approaches to marking the final message in a stream were considered, and this is why the other two approaches don't work:
-
-- Carry the final-message marker on a message that also carries a fully-fledged stream entry (a user payload and/or user properties).
-  - We must support ending a stream at an arbitrary time even when a fully-fledged message can't be sent, and this approach doesn't allow that.
-- Allow the final-message marker on either a fully-fledged message or a standalone message with no user payload or application-provided user properties.
-  - This doesn't let the receiving end distinguish "the stream is over" from "this is the final message in the stream" when the user provides no payload or user properties on streamed messages.
-
-Because both either fail our requirements or are ambiguous in corner cases, the final-message marker is its own **standalone** `last` control message (`c:…:last`) with no user payload or application-provided user properties.
-
 ### No matching subscribers broker assumption
 
-When the invoker or the executor receives a `no matching subscribers` PUBACK, the streaming layer assumes the broker has **dropped** the message and will **not** deliver it later even if a matching subscriber subscribes shortly afterward. At an MQTT level this reason code is only a success — the PUBLISH reached the broker — and the spec leaves whether the message is then discarded or eventually delivered unspecified, so this is an **MQ-broker-specific** assumption rather than a protocol guarantee. It is guarded by end-to-end tests so that a change in broker behavior is caught rather than silently breaking the protocol.
+The protocol relies on two behaviors of the MQ broker that MQTT 5 does not require:
+
+- **Reporting.** If a message has no subscriber, the broker answers with `no matching subscribers`. In MQTT 5 it may also answer with a plain success (§3.4.2.1).
+- **Dropping.** The broker then discards the message, and does not deliver it to a client that subscribes later.
+
+These are **MQ-broker-specific** assumptions and should be guarded by end-to-end tests, so that a change in the broker is noticed.
 
 ### Partition affinity broker assumption
 
@@ -620,7 +613,7 @@ When an executor joins or leaves the group, the broker may route an exchange's l
 - **During an exchange:** the exchange may fail although its own executor is healthy, because the new executor answers with `Incomplete` (`412`). Keep the number of executors stable while long exchanges run.
 - **While `first` is being re-sent after a lost connection:** both executors may run the command. If both respond, the invoker ends the exchange with `Conflict` (`409`), but any side effects have already happened twice.
 
-This is an **MQ-broker-specific** assumption and should be guarded by end-to-end tests like the one above.
+These are also **MQ-broker-specific** assumptions and should be guarded by end-to-end tests.
 
 ### `$partition` value
 
