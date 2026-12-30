@@ -51,6 +51,8 @@ The model is defined here language-agnostically; the [appendix](#illustrative-ne
 
 RPC streaming is a communication pattern separate from unary RPC (one request, one response), with two roles: the **streaming command invoker** and the **streaming command executor** (below, the invoker and the executor).
 
+![The conceptual model: an exchange with a request stream and a response stream between the invoker and the executor](./0025-rpc-streaming-conceptual-model.svg)
+
 #### Messages, streams, and exchanges
 
 Each side produces one **stream** of messages and consumes the other's: the invoker produces the request stream and consumes the response stream, and the executor does the reverse. The two streams form one **exchange**, the unit of completion, cancellation, and timeout. Either side can cancel the exchange at any time.
@@ -210,6 +212,8 @@ If all of a stream's remaining messages are lost, the exchange ends with a [time
 
 Timeouts have two jobs: to end every exchange, even if its final message is lost or never sent, and to notice a dead peer long before that.
 
+![Timelines of the exchange timeout, message expiry, and liveness](./0025-rpc-streaming-timeout-support.svg)
+
 #### Approach
 
 The invoker configures an **exchange timeout** — a single total budget for the whole exchange — and optionally a [liveness](#liveness) interval. If the application sets no exchange timeout, a configurable default applies. A value it sets must be positive and finite, and is rounded up to whole seconds.
@@ -273,6 +277,8 @@ The exchange timeout limits how long an exchange may run; **liveness** limits ho
 
 Either side may cancel an active exchange at any time, for example when a long-running stream is no longer wanted. This ends the whole exchange, not just one stream: one side sends a `Canceled` status, and the other answers with the same status.
 
+![Three cancellations: the peer answers, the answer is lost, and both sides cancel at once](./0025-rpc-streaming-cancellation.svg)
+
 #### Sending a cancellation
 
 Either side cancels by sending a `Canceled` status (`s:0`, `__stat` `499`). It may carry the reason, as an `__stMsg` and as [application user properties](#message-properties), which the receiver passes on to its application.
@@ -312,6 +318,8 @@ A **protocol violation** is a message that breaks the rules of this protocol. It
 
 The receiver answers a violation with the matching [status code](#status-codes) and may add a human-readable `__stMsg`. The index in the status is only there to help with diagnosis.
 
+![The checks a receiver applies to a message, and the status each failed check leads to](./0025-rpc-streaming-errors.svg)
+
 #### Stream failure
 
 A producer can end its own stream — before sending its `last` — with a **`Failed` status**, so that a failure reaches the consumer as a stream error rather than as data in the application's own format. There are three causes:
@@ -344,6 +352,8 @@ Every status ends the exchange on both sides, and only `Canceled` is answered. T
 | `503` | `Busy` | Whole exchange | The executor already runs as many exchanges as it allows, so it refuses a new one ([executor behavior](#executor-behavior)) |
 
 ### Disconnection and recovery
+
+![What happens when a side loses its connection, and how the other side notices that it is gone](./0025-rpc-streaming-disconnection.svg)
 
 **Lost connection.** The [session client](../../reference/session-client.md) reconnects on its own. What happens to the exchange depends on the MQTT session:
 

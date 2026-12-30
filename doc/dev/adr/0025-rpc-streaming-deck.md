@@ -29,7 +29,7 @@ Many requests and many responses per command invocation, over MQTT 5
 **60 min:** ~30 min walkthrough · ~30 min discussion
 
 Source of truth: `doc/dev/adr/0025-rpc-streaming.md`
-Visual companion: `0025-rpc-streaming-lifecycle-diagrams.md`
+Visual companion: `0025-rpc-streaming-overview-diagrams.md`
 
 <!--
 Opening: this ADR has been through a couple of focused reviews, but most of the room
@@ -802,9 +802,8 @@ one for a slow stream stalls every other stream on that client. Acks are not a p
 
 - **ADR:** `doc/dev/adr/0025-rpc-streaming.md` — normative, includes the full `__stream` grammar
   and the illustrative .NET API
-- **Diagrams:** `doc/dev/adr/0025-rpc-streaming-lifecycle-diagrams.md` — 10 rendered Mermaid diagrams
-  (shared lifecycle, establishment, full duplex, timeout, both cancellation directions, protocol
-  error, stream failure, packet classification, `__stream` anatomy)
+- **Diagrams:** in the ADR, one per topic, and `doc/dev/adr/0025-rpc-streaming-overview-diagrams.md`
+  (a normal exchange and its states)
 - **Related ADRs:** 0006 decoupled caching · 0007 HLC timestamp · 0008 protocol split ·
   0009 protocol error structure · 0016 response topic pattern
 - **Reference docs:** `doc/reference/command-timeouts.md` · `doc/reference/shared-subscriptions.md` ·
