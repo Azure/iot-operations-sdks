@@ -1,0 +1,136 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 826" role="img" aria-labelledby="title desc">
+  <title id="title">RPC streaming: timeout support</title>
+  <desc id="desc">Three timelines of an exchange with a 60 second exchange timeout and a 5 second liveness interval. The exchange timeout runs once on each side and is never reset. A message's expiry never exceeds what remains of the exchange timeout. With liveness on, 15 seconds without a message from the peer end the exchange with Unresponsive.</desc>
+
+  <defs>
+    <marker id="blue" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L10,5 L0,10 Z" fill="#1d5fa8"/></marker>
+    <marker id="green" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L10,5 L0,10 Z" fill="#23783b"/></marker>
+    <marker id="red" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L10,5 L0,10 Z" fill="#b3261e"/></marker>
+    <style>
+      text { font-family: "Segoe UI", Helvetica, Arial, sans-serif; font-size: 16px; fill: #1f2328; }
+      .title { font-size: 24px; font-weight: 600; }
+      .head { font-size: 19px; font-weight: 600; }
+      .b { font-weight: 600; }
+      .mid { text-anchor: middle; }
+      .end { text-anchor: end; }
+      .code { font-family: Consolas, Menlo, "Liberation Mono", monospace; }
+      .tick { font-size: 14px; fill: #57606a; }
+      .axis { stroke: #8c959f; stroke-width: 1.5; }
+      .panel { fill: #f8f9fb; stroke: #d0d7de; stroke-width: 1.5; }
+      .inv { fill: #cfe2f7; stroke: #1d5fa8; stroke-width: 1.5; }
+      .exe { fill: #cdebd5; stroke: #23783b; stroke-width: 1.5; }
+      .msg { fill: #fff1cc; stroke: #a87400; stroke-width: 1.5; }
+      .ctl { fill: #e7eaee; stroke: #57606a; stroke-width: 1.5; }
+      .bad { fill: #ffd9d5; stroke: #b3261e; stroke-width: 1.5; }
+      .limit { stroke: #b3261e; stroke-width: 2; stroke-dasharray: 6 5; }
+      .red { fill: #b3261e; }
+    </style>
+  </defs>
+
+  <rect width="1200" height="826" fill="#ffffff"/>
+  <text x="600" y="36" class="title mid">RPC streaming: timeout support</text>
+
+  <!-- 1. Exchange timeout -->
+  <rect x="20" y="54" width="1160" height="164" rx="10" class="panel"/>
+  <text x="36" y="82" class="head">1. Exchange timeout: how long the exchange may run (always on)</text>
+
+  <text x="36" y="121" class="b">Invoker</text>
+  <rect x="170" y="100" width="840" height="30" rx="4" class="inv"/>
+  <text x="590" y="121" class="mid">60 s from sending <tspan class="code">first</tspan>, never reset</text>
+  <text x="1020" y="121" class="red">times out</text>
+
+  <text x="36" y="187" class="b">Executor</text>
+  <rect x="198" y="166" width="840" height="30" rx="4" class="exe"/>
+  <text x="618" y="187" class="mid">60 s from receiving <tspan class="code">first</tspan>, never reset</text>
+  <text x="1048" y="187" class="red">times out</text>
+
+  <line x1="170" y1="130" x2="198" y2="165" stroke="#1d5fa8" stroke-width="2" marker-end="url(#blue)"/>
+  <text x="164" y="154" class="end code">first</text>
+  <text x="604" y="153" class="mid">each side stops on its own; no status is sent</text>
+
+  <!-- 2. Message expiry -->
+  <rect x="20" y="230" width="1160" height="240" rx="10" class="panel"/>
+  <text x="36" y="258" class="head">2. Message expiry: how long one message may wait at the broker</text>
+
+  <text x="36" y="296" class="b">Data</text>
+  <rect x="310" y="276" width="700" height="28" rx="4" class="msg"/>
+  <text x="660" y="296" class="mid">default: what remains of the exchange timeout (50 s)</text>
+
+  <text x="36" y="334" class="b">Data</text>
+  <rect x="520" y="314" width="210" height="28" rx="4" class="msg"/>
+  <text x="625" y="334" class="mid">set by the application</text>
+  <text x="742" y="334">never more than what remains</text>
+
+  <text x="36" y="372" class="b"><tspan class="code">last</tspan>, status</text>
+  <rect x="800" y="352" width="210" height="28" rx="4" class="ctl"/>
+  <text x="905" y="372" class="mid">always what remains</text>
+
+  <text x="36" y="410" class="b code">alive</text>
+  <rect x="660" y="390" width="70" height="28" rx="4" class="ctl"/>
+  <text x="695" y="410" class="mid"><tspan class="code">L</tspan> = 5 s</text>
+
+  <line x1="1010" y1="130" x2="1010" y2="166" class="limit"/>
+  <line x1="1010" y1="196" x2="1010" y2="436" class="limit"/>
+  <text x="1020" y="410" class="red">invoker's limit</text>
+
+  <line x1="170" y1="436" x2="1100" y2="436" class="axis"/>
+  <g class="axis"><path d="M170 436v6M310 436v6M450 436v6M590 436v6M730 436v6M870 436v6M1010 436v6"/></g>
+  <g class="mid">
+    <text x="170" y="458" class="tick">0 s</text><text x="310" y="458" class="tick">10 s</text><text x="450" y="458" class="tick">20 s</text>
+    <text x="590" y="458" class="tick">30 s</text><text x="730" y="458" class="tick">40 s</text><text x="870" y="458" class="tick">50 s</text><text x="1010" y="458" class="tick">60 s</text>
+  </g>
+
+  <!-- 3. Liveness -->
+  <rect x="20" y="482" width="1160" height="328" rx="10" class="panel"/>
+  <text x="36" y="510" class="head">3. Liveness: how soon a dead peer is noticed (optional, <tspan class="code">L</tspan> = 5 s)</text>
+
+  <text x="36" y="569" class="b">Invoker</text>
+  <text x="36" y="588">liveness timer</text>
+  <text x="330" y="540" class="mid">restarted by every message</text>
+  <rect x="170" y="550" width="60" height="30" class="inv"/>
+  <rect x="230" y="550" width="60" height="30" class="inv"/>
+  <rect x="290" y="550" width="100" height="30" class="inv"/>
+  <rect x="390" y="550" width="100" height="30" class="inv"/>
+  <rect x="490" y="550" width="300" height="30" class="bad"/>
+  <text x="640" y="571" class="mid b">3 × <tspan class="code">L</tspan> = 15 s without a message</text>
+
+  <text x="804" y="562" class="red b">ends the exchange, sends</text>
+  <text x="804" y="583" class="red"><tspan class="code">Unresponsive</tspan> (<tspan class="code">408</tspan>), best effort</text>
+  <text x="804" y="617">noticed 13 s after the crash, not at 60 s</text>
+  <line x1="790" y1="580" x2="790" y2="645" stroke="#b3261e" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#red)"/>
+
+  <text x="36" y="651" class="b">Executor</text>
+  <line x1="170" y1="646" x2="530" y2="646" stroke="#23783b" stroke-width="3"/>
+  <line x1="542" y1="646" x2="1100" y2="646" stroke="#b1b8c0" stroke-width="2" stroke-dasharray="3 6"/>
+  <g stroke="#23783b" stroke-width="2">
+    <line x1="230" y1="640" x2="230" y2="582" marker-end="url(#green)"/>
+    <line x1="290" y1="640" x2="290" y2="582" marker-end="url(#green)"/>
+    <line x1="390" y1="640" x2="390" y2="582" marker-end="url(#green)"/>
+    <line x1="490" y1="640" x2="490" y2="582" marker-end="url(#green)"/>
+  </g>
+  <circle cx="230" cy="646" r="7" class="msg"/><circle cx="290" cy="646" r="7" class="msg"/>
+  <circle cx="390" cy="646" r="7" class="ctl"/><circle cx="490" cy="646" r="7" class="ctl"/>
+  <path d="M523 639l14 14M537 639l-14 14" stroke="#b3261e" stroke-width="3"/>
+  <text x="536" y="628" class="mid red">crash</text>
+  <circle cx="590" cy="646" r="7" fill="#ffffff" stroke="#8c959f" stroke-width="1.5" stroke-dasharray="3 3"/>
+  <circle cx="690" cy="646" r="7" fill="#ffffff" stroke="#8c959f" stroke-width="1.5" stroke-dasharray="3 3"/>
+  <text x="230" y="674" class="mid">data</text><text x="290" y="674" class="mid">data</text>
+  <text x="390" y="674" class="mid code">alive</text><text x="490" y="674" class="mid code">alive</text>
+  <text x="590" y="674" class="mid">missing</text><text x="690" y="674" class="mid">missing</text>
+
+  <line x1="170" y1="690" x2="1100" y2="690" class="axis"/>
+  <g class="axis"><path d="M170 690v6M270 690v6M370 690v6M470 690v6M570 690v6M670 690v6M770 690v6M870 690v6M970 690v6M1070 690v6"/></g>
+  <g class="mid">
+    <text x="170" y="711" class="tick">0 s</text><text x="270" y="711" class="tick">5 s</text><text x="370" y="711" class="tick">10 s</text><text x="470" y="711" class="tick">15 s</text>
+    <text x="570" y="711" class="tick">20 s</text><text x="670" y="711" class="tick">25 s</text><text x="770" y="711" class="tick">30 s</text><text x="870" y="711" class="tick">35 s</text>
+    <text x="970" y="711" class="tick">40 s</text><text x="1070" y="711" class="tick">45 s</text>
+  </g>
+
+  <text x="36" y="744">Each side sends a heartbeat when it has sent nothing for <tspan class="code">L</tspan>. Which one depends on its state:</text>
+  <rect x="36" y="758" width="350" height="36" rx="6" class="ctl"/>
+  <text x="211" y="782" class="mid">its stream is open: <tspan class="code b">alive</tspan></text>
+  <rect x="425" y="758" width="350" height="36" rx="6" class="ctl"/>
+  <text x="600" y="782" class="mid">after its own <tspan class="code">last</tspan>: <tspan class="code b">last</tspan> again</text>
+  <rect x="814" y="758" width="350" height="36" rx="6" class="bad"/>
+  <text x="989" y="782" class="mid">canceling: <tspan class="code b">Canceled</tspan> again</text>
+</svg>
