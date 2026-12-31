@@ -1,0 +1,102 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 690" role="img" aria-labelledby="title desc">
+  <title id="title">RPC streaming: disconnection and recovery</title>
+  <desc id="desc">When a side loses its connection, the exchange continues if the MQTT session survived, and ends on that side if the session is lost. When a side is gone, the other side notices at once if its next message is answered by a status or by no matching subscribers, and otherwise only by a liveness or exchange timeout.</desc>
+
+  <defs>
+    <marker id="gray" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L10,5 L0,10 Z" fill="#57606a"/></marker>
+    <style>
+      text { font-family: "Segoe UI", Helvetica, Arial, sans-serif; font-size: 16px; fill: #1f2328; }
+      .title { font-size: 24px; font-weight: 600; }
+      .head { font-size: 19px; font-weight: 600; }
+      .b { font-weight: 600; }
+      .mid { text-anchor: middle; }
+      .end { text-anchor: end; }
+      .col { font-size: 14px; fill: #57606a; }
+      .code { font-family: Consolas, Menlo, "Liberation Mono", monospace; }
+      .panel { fill: #f8f9fb; stroke: #d0d7de; stroke-width: 1.5; }
+      .plain { fill: #ffffff; stroke: #57606a; stroke-width: 1.5; }
+      .side { fill: #e8f1fb; stroke: #1d5fa8; stroke-width: 1.5; }
+      .ok { fill: #dff3e4; stroke: #23783b; stroke-width: 1.5; }
+      .now { fill: #ffe4e1; stroke: #b3261e; stroke-width: 1.5; }
+      .later { fill: #fff1cc; stroke: #a87400; stroke-width: 1.5; }
+      .flow { stroke: #57606a; stroke-width: 2; marker-end: url(#gray); }
+    </style>
+  </defs>
+
+  <rect width="1200" height="690" fill="#ffffff"/>
+  <text x="600" y="36" class="title mid">RPC streaming: disconnection and recovery</text>
+
+  <rect x="20" y="54" width="1160" height="152" rx="8" class="panel"/>
+  <text x="36" y="82" class="head">A side loses its connection</text>
+  <rect x="40" y="112" width="190" height="62" rx="8" class="side"/>
+  <text x="135" y="138" class="mid b">The session client</text>
+  <text x="135" y="159" class="mid b">reconnects</text>
+  <line x1="230" y1="143" x2="288" y2="119" class="flow"/>
+  <rect x="290" y="98" width="400" height="42" rx="8" class="plain"/>
+  <text x="306" y="125" class="b">The session survived</text>
+  <line x1="690" y1="119" x2="758" y2="119" class="flow"/>
+  <rect x="760" y="98" width="400" height="42" rx="8" class="ok"/>
+  <text x="776" y="125">The exchange continues. Expired messages are lost.</text>
+  <line x1="230" y1="143" x2="288" y2="171" class="flow"/>
+  <rect x="290" y="150" width="400" height="42" rx="8" class="plain"/>
+  <text x="306" y="177" class="b">The session is lost</text>
+  <line x1="690" y1="171" x2="758" y2="171" class="flow"/>
+  <rect x="760" y="150" width="400" height="42" rx="8" class="now"/>
+  <text x="776" y="177">The exchange ends. This side counts as gone.</text>
+  <rect x="20" y="220" width="1160" height="456" rx="8" class="panel"/>
+  <text x="36" y="248" class="head">A side is gone, by a crash or a lost session</text>
+  <text x="40" y="276" class="col">Who is gone</text>
+  <text x="290" y="276" class="col">The other side's next message</text>
+  <text x="760" y="276" class="col">How the other side notices</text>
+  <rect x="40" y="286" width="190" height="182" rx="8" class="side"/>
+  <text x="135" y="383" class="mid b">Executor</text>
+  <rect x="40" y="492" width="190" height="118" rx="8" class="side"/>
+  <text x="135" y="557" class="mid b">Invoker</text>
+  <line x1="230" y1="313" x2="288" y2="313" class="flow"/>
+  <rect x="290" y="286" width="400" height="54" rx="8" class="plain"/>
+  <text x="306" y="309" class="b">It reaches an executor</text>
+  <text x="306" y="330">the restarted one, or another one</text>
+  <line x1="690" y1="313" x2="758" y2="313" class="flow"/>
+  <rect x="760" y="286" width="400" height="54" rx="8" class="now"/>
+  <text x="776" y="309" class="b">A status answers it</text>
+  <text x="776" y="330"><tspan class="code">Incomplete</tspan> (<tspan class="code">412</tspan>), or <tspan class="code">Canceled</tspan></text>
+  <text x="1146" y="319" class="end b">at once</text>
+  <line x1="230" y1="377" x2="288" y2="377" class="flow"/>
+  <rect x="290" y="350" width="400" height="54" rx="8" class="plain"/>
+  <text x="306" y="373" class="b">No executor is subscribed</text>
+  <text x="306" y="394">the crashed one's session has ended</text>
+  <line x1="690" y1="377" x2="758" y2="377" class="flow"/>
+  <rect x="760" y="350" width="400" height="54" rx="8" class="now"/>
+  <text x="776" y="373" class="b"><tspan class="code">no matching subscribers</tspan></text>
+  <text x="776" y="394">the broker's answer</text>
+  <text x="1146" y="383" class="end b">at once</text>
+  <line x1="230" y1="441" x2="288" y2="441" class="flow"/>
+  <rect x="290" y="414" width="400" height="54" rx="8" class="plain"/>
+  <text x="306" y="437" class="b">No executor handles it</text>
+  <text x="306" y="458">it is only <tspan class="code">alive</tspan>, or waits for the crashed one</text>
+  <line x1="690" y1="441" x2="758" y2="441" class="flow"/>
+  <rect x="760" y="414" width="400" height="54" rx="8" class="later"/>
+  <text x="776" y="437" class="b">A timeout</text>
+  <text x="776" y="458">liveness, if enabled, or exchange</text>
+  <text x="1146" y="447" class="end b">later</text>
+  <line x1="230" y1="519" x2="288" y2="519" class="flow"/>
+  <rect x="290" y="492" width="400" height="54" rx="8" class="plain"/>
+  <text x="306" y="515" class="b">The invoker's session has ended</text>
+  <text x="306" y="536">nobody is subscribed to its response topic</text>
+  <line x1="690" y1="519" x2="758" y2="519" class="flow"/>
+  <rect x="760" y="492" width="400" height="54" rx="8" class="now"/>
+  <text x="776" y="515" class="b"><tspan class="code">no matching subscribers</tspan></text>
+  <text x="776" y="536">the broker's answer</text>
+  <text x="1146" y="525" class="end b">at once</text>
+  <line x1="230" y1="583" x2="288" y2="583" class="flow"/>
+  <rect x="290" y="556" width="400" height="54" rx="8" class="plain"/>
+  <text x="306" y="579" class="b">The invoker's session still exists</text>
+  <text x="306" y="600">the broker keeps accepting responses</text>
+  <line x1="690" y1="583" x2="758" y2="583" class="flow"/>
+  <rect x="760" y="556" width="400" height="54" rx="8" class="later"/>
+  <text x="776" y="579" class="b">A timeout</text>
+  <text x="776" y="600">liveness, if enabled, or exchange</text>
+  <text x="1146" y="589" class="end b">later</text>
+  <text x="40" y="638">If the executor crashed before it acknowledged <tspan class="code">first</tspan>, that message begins the exchange again on the executor that receives it.</text>
+  <text x="40" y="660">If the invoker already had a response from the crashed one, it ends the exchange with <tspan class="code">Conflict</tspan> (<tspan class="code">409</tspan>).</text>
+</svg>

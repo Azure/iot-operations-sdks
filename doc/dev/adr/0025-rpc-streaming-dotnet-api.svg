@@ -1,0 +1,160 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 1096" role="img" aria-labelledby="title desc">
+  <title id="title">RPC streaming: .NET API</title>
+  <desc id="desc">Class diagram. The streaming command invoker returns, and the streaming command executor passes to its handler, a stream of entries and an exchange handle, which carries the exchange metadata. The executor's handle adds the heartbeat mode. Entries have a payload, message metadata, and an optional expiry. All errors derive from AkriMqttException.</desc>
+  <defs>
+    <marker id="head" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M0,0 L10,5 L0,10 Z" fill="#57606a"/>
+    </marker>
+    <style>
+      text { font-family: "Segoe UI", Helvetica, Arial, sans-serif; font-size: 15px; fill: #1f2328; white-space: pre; }
+      .title { font-size: 24px; font-weight: 600; }
+      .sub { font-size: 17px; font-weight: 600; }
+      .name { font-size: 16px; font-weight: 600; }
+      .kind { font-size: 13px; fill: #57606a; }
+      .note, .rel { fill: #57606a; font-size: 14px; }
+      .mid { text-anchor: middle; }
+      .end { text-anchor: end; }
+      .box { fill: #ffffff; stroke: #57606a; stroke-width: 1.5; }
+      .sep { stroke: #d0d7de; }
+      .h-side { fill: #dbe9f9; stroke: #57606a; stroke-width: 1.5; }
+      .h-ex { fill: #e6defa; stroke: #57606a; stroke-width: 1.5; }
+      .h-entry { fill: #ffedbd; stroke: #57606a; stroke-width: 1.5; }
+      .h-err { fill: #ffe0dc; stroke: #57606a; stroke-width: 1.5; }
+      .h-aux { fill: #e7eaee; stroke: #57606a; stroke-width: 1.5; }
+      .frame-entry { fill: #fffaf0; stroke: #a87400; stroke-width: 1.5; }
+      .frame-err { fill: #fff7f6; stroke: #b3261e; stroke-width: 1.5; }
+      .arrow { fill: none; stroke: #57606a; stroke-width: 2; marker-end: url(#head); }
+      .badge { fill: #c2410c; }
+      .badge-t { fill: #ffffff; font-size: 14px; font-weight: 600; text-anchor: middle; }
+    </style>
+  </defs>
+  <rect width="1400" height="1096" fill="#ffffff"/>
+  <text x="700.0" y="36" class="title mid">RPC streaming: .NET API</text>
+  <rect x="20" y="60" width="440" height="390" rx="6" class="box"/>
+  <path d="M20,114 V66 a6,6 0 0 1 6,-6 H454 a6,6 0 0 1 6,6 V114 Z" class="h-side"/>
+  <text x="240.0" y="80" class="kind mid">abstract class</text>
+  <text x="240.0" y="102" class="name mid">StreamingCommandInvoker&lt;TReq, TResp&gt;</text>
+  <text x="34" y="136">InvokeStreamingCommandAsync(</text>
+  <text x="34" y="158">    requests, exchangeTimeout?, livenessInterval?, …)</text>
+  <text x="34" y="180" class="note">    returns (responses, exchange)</text>
+  <text x="34" y="202">ExecuteStreamingAsync(request, …)</text>
+  <text x="34" y="224" class="note">    the shortcut: returns only the response payloads</text>
+  <text x="34" y="246">ExecuteStreamingBatchedAsync(createRequest, batchSize, …)</text>
+  <text x="34" y="268" class="note">    the shortcut with batch pull</text>
+  <text x="34" y="290">StopAsync(), DisposeAsync()</text>
+  <line x1="20" y1="300" x2="460" y2="300" class="sep"/>
+  <text x="34" y="324">DefaultExchangeTimeout: TimeSpan = 10 s</text>
+  <text x="34" y="346">StreamBufferLimit: int = 1000</text>
+  <text x="34" y="368">RequireCompleteStream: bool</text>
+  <line x1="20" y1="378" x2="460" y2="378" class="sep"/>
+  <text x="34" y="402" class="note">Liveness is off unless livenessInterval is set</text>
+  <text x="34" y="424" class="note">Constructor and topic settings as in CommandInvoker</text>
+  <rect x="940" y="60" width="440" height="390" rx="6" class="box"/>
+  <path d="M940,114 V66 a6,6 0 0 1 6,-6 H1374 a6,6 0 0 1 6,6 V114 Z" class="h-side"/>
+  <text x="1160.0" y="80" class="kind mid">abstract class</text>
+  <text x="1160.0" y="102" class="name mid">StreamingCommandExecutor&lt;TReq, TResp&gt;</text>
+  <text x="954" y="136">OnStreamingCommandReceived:</text>
+  <text x="954" y="158">    (requests, exchange) =&gt; responses</text>
+  <text x="954" y="180" class="note">    set by the application, called once per exchange</text>
+  <text x="954" y="202">StartAsync(), StopAsync(), DisposeAsync()</text>
+  <line x1="940" y1="212" x2="1380" y2="212" class="sep"/>
+  <text x="954" y="236">DefaultExchangeTimeout: TimeSpan = 10 s</text>
+  <text x="954" y="258">StreamBufferLimit: int = 1000</text>
+  <text x="954" y="280">RequireCompleteStream: bool</text>
+  <text x="954" y="302">DefaultHeartbeatMode: HeartbeatMode = Automatic</text>
+  <text x="954" y="324">MaxConcurrentExchanges: int?</text>
+  <line x1="940" y1="334" x2="1380" y2="334" class="sep"/>
+  <text x="954" y="358" class="note">Constructor, topic settings, and ServiceGroupId</text>
+  <text x="954" y="380" class="note">as in CommandExecutor</text>
+  <rect x="520" y="60" width="360" height="182" rx="6" class="box"/>
+  <path d="M520,114 V66 a6,6 0 0 1 6,-6 H874 a6,6 0 0 1 6,6 V114 Z" class="h-ex"/>
+  <text x="700.0" y="80" class="kind mid">interface</text>
+  <text x="700.0" y="102" class="name mid">IExchangeHandle</text>
+  <text x="534" y="136">Metadata: ExchangeMetadata</text>
+  <text x="534" y="158">Completion: Task</text>
+  <text x="534" y="180">CancellationToken: CancellationToken</text>
+  <text x="534" y="202">CancelAsync(userProperties?, …)</text>
+  <text x="534" y="224">CancellationReason: Dictionary&lt;string, string&gt;?</text>
+  <rect x="520" y="300" width="360" height="116" rx="6" class="box"/>
+  <path d="M520,354 V306 a6,6 0 0 1 6,-6 H874 a6,6 0 0 1 6,6 V354 Z" class="h-ex"/>
+  <text x="700.0" y="320" class="kind mid">interface</text>
+  <text x="700.0" y="342" class="name mid">IExecutorExchangeHandle</text>
+  <text x="534" y="376">HeartbeatMode: HeartbeatMode</text>
+  <text x="534" y="398">ReportProgress()</text>
+  <line x1="700" y1="300" x2="700" y2="258" stroke="#57606a" stroke-width="2"/>
+  <path d="M700,243 L691,258 H709 Z" fill="#ffffff" stroke="#57606a" stroke-width="2"/>
+  <text x="716" y="276" class="rel">extends</text>
+  <path d="M460,150 H518" class="arrow"/>
+  <text x="489" y="142" class="rel mid">returns</text>
+  <path d="M940,360 H882" class="arrow"/>
+  <text x="911" y="352" class="rel mid">passes</text>
+  <rect x="20" y="500" width="960" height="256" rx="10" class="frame-entry"/>
+  <text x="40" y="528" class="sub">Entries: each stream is an IAsyncEnumerable&lt;StreamEntry&lt;T&gt;&gt;</text>
+  <rect x="40" y="552" width="400" height="138" rx="6" class="box"/>
+  <path d="M40,606 V558 a6,6 0 0 1 6,-6 H434 a6,6 0 0 1 6,6 V606 Z" class="h-entry"/>
+  <text x="240.0" y="572" class="kind mid">class</text>
+  <text x="240.0" y="594" class="name mid">StreamEntry&lt;T&gt;</text>
+  <text x="54" y="628">Payload: T</text>
+  <text x="54" y="650">Metadata: StreamMessageMetadata</text>
+  <text x="54" y="672">MessageExpiry: TimeSpan?</text>
+  <rect x="500" y="552" width="460" height="186" rx="6" class="box"/>
+  <path d="M500,606 V558 a6,6 0 0 1 6,-6 H954 a6,6 0 0 1 6,6 V606 Z" class="h-entry"/>
+  <text x="730.0" y="572" class="kind mid">class</text>
+  <text x="730.0" y="594" class="name mid">StreamMessageMetadata</text>
+  <text x="514" y="628">UserData: Dictionary&lt;string, string&gt;</text>
+  <line x1="500" y1="638" x2="960" y2="638" class="sep"/>
+  <text x="514" y="662" class="note">Set by the SDK:</text>
+  <text x="514" y="684">Index: uint, Timestamp: HybridLogicalClock?</text>
+  <text x="514" y="706">ContentType: string?, PayloadFormatIndicator</text>
+  <path d="M440,644 H498" class="arrow"/>
+  <path d="M190,450 V498" class="arrow"/>
+  <text x="202" y="482" class="rel ">sends requests, receives responses</text>
+  <path d="M960,450 V498" class="arrow"/>
+  <text x="972" y="482" class="rel ">receives requests, sends responses</text>
+  <rect x="1000" y="500" width="380" height="154" rx="6" class="box"/>
+  <path d="M1000,554 V506 a6,6 0 0 1 6,-6 H1374 a6,6 0 0 1 6,6 V554 Z" class="h-ex"/>
+  <text x="1190.0" y="520" class="kind mid">class</text>
+  <text x="1190.0" y="542" class="name mid">ExchangeMetadata</text>
+  <text x="1014" y="576">CorrelationId: Guid</text>
+  <text x="1014" y="598">InvokerClientId: string?</text>
+  <text x="1014" y="620">TopicTokens: Dictionary&lt;string, string&gt;</text>
+  <text x="1014" y="642">Partition: string?</text>
+  <rect x="1000" y="668" width="212" height="88" rx="6" class="box"/>
+  <path d="M1000,722 V674 a6,6 0 0 1 6,-6 H1206 a6,6 0 0 1 6,6 V722 Z" class="h-aux"/>
+  <text x="1106.0" y="688" class="kind mid">enum</text>
+  <text x="1106.0" y="710" class="name mid">HeartbeatMode</text>
+  <text x="1014" y="744" class="note">Automatic, ReportedProgress</text>
+  <rect x="1222" y="668" width="158" height="88" rx="6" class="box"/>
+  <path d="M1222,722 V674 a6,6 0 0 1 6,-6 H1374 a6,6 0 0 1 6,6 V722 Z" class="h-aux"/>
+  <text x="1301.0" y="688" class="kind mid">attribute</text>
+  <text x="1301.0" y="710" class="name mid">[CompleteDelivery]</text>
+  <text x="1236" y="744" class="note">on both classes</text>
+  <rect x="20" y="776" width="1360" height="300" rx="10" class="frame-err"/>
+  <text x="40" y="804" class="sub">Errors: all are AkriMqttException, and IsRemote tells whether the peer reported it</text>
+  <rect x="40.0" y="824" width="425" height="76" rx="6" class="box"/>
+  <path d="M40.0,860 V830 a6,6 0 0 1 6,-6 H459.0 a6,6 0 0 1 6,6 V860 Z" class="h-err"/>
+  <text x="252.5" y="848" class="name mid">StreamingApplicationException</text>
+  <text x="54.0" y="882">ErrorCode: string, ErrorPayload: string?</text>
+  <rect x="487.5" y="824" width="425" height="76" rx="6" class="box"/>
+  <path d="M487.5,860 V830 a6,6 0 0 1 6,-6 H906.5 a6,6 0 0 1 6,6 V860 Z" class="h-err"/>
+  <text x="700.0" y="848" class="name mid">StreamIncompleteException</text>
+  <text x="501.5" y="882">ExpectedIndex: uint?, ActualIndex: uint</text>
+  <rect x="935.0" y="824" width="425" height="76" rx="6" class="box"/>
+  <path d="M935.0,860 V830 a6,6 0 0 1 6,-6 H1354.0 a6,6 0 0 1 6,6 V860 Z" class="h-err"/>
+  <text x="1147.5" y="848" class="name mid">StreamOverflowException</text>
+  <text x="949.0" y="882">Index: uint</text>
+  <rect x="40.0" y="916" width="425" height="76" rx="6" class="box"/>
+  <path d="M40.0,952 V922 a6,6 0 0 1 6,-6 H459.0 a6,6 0 0 1 6,6 V952 Z" class="h-err"/>
+  <text x="252.5" y="940" class="name mid">NoAvailableStreamingExecutorException</text>
+  <text x="54.0" y="974" class="note">no executor is subscribed, or it is busy</text>
+  <rect x="487.5" y="916" width="425" height="76" rx="6" class="box"/>
+  <path d="M487.5,952 V922 a6,6 0 0 1 6,-6 H906.5 a6,6 0 0 1 6,6 V952 Z" class="h-err"/>
+  <text x="700.0" y="940" class="name mid">NoAvailableStreamingInvokerException</text>
+  <text x="501.5" y="974" class="note">the invoker is gone</text>
+  <rect x="935.0" y="916" width="425" height="76" rx="6" class="box"/>
+  <path d="M935.0,952 V922 a6,6 0 0 1 6,-6 H1354.0 a6,6 0 0 1 6,6 V952 Z" class="h-err"/>
+  <text x="1147.5" y="940" class="name mid">StreamConflictException</text>
+  <text x="949.0" y="974" class="note">a second producer</text>
+  <text x="40" y="1028">The application throws StreamingApplicationException to fail its stream with an error code. Any other exception it throws is an execution error.</text>
+  <text x="40" y="1054">AkriMqttException itself, with its Kind, reports the rest: timeouts, protocol violations, execution errors, cancellation, a lost session, and unknown codes.</text>
+</svg>

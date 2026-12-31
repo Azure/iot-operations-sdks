@@ -1,0 +1,138 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 930" role="img" aria-labelledby="title desc">
+  <title id="title">RPC streaming: conceptual model</title>
+  <desc id="desc">An invoker and an executor share one exchange, identified by one correlation ID. The request stream runs from invoker to executor: first, zero or more entries, then last or Failed. The response stream runs from executor to invoker: zero or more entries, then last or Failed. Completion, cancellation and timeout belong to the exchange. Metadata has three scopes: the exchange (for example its correlation ID), a stream (its producer ID), and a message (for example an entry's index). An entry is a payload with message metadata.</desc>
+
+  <defs>
+    <marker id="req-head" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="12" markerHeight="12" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M0,0 L10,5 L0,10 Z" fill="#1d5fa8"/>
+    </marker>
+    <marker id="resp-head" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="12" markerHeight="12" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M0,0 L10,5 L0,10 Z" fill="#23783b"/>
+    </marker>
+    <style>
+      text { font-family: "Segoe UI", Helvetica, Arial, sans-serif; font-size: 16px; fill: #1f2328; }
+      .title { font-size: 24px; font-weight: 600; }
+      .head { font-size: 20px; font-weight: 600; }
+      .sub { font-size: 18px; font-weight: 600; }
+      .b { font-weight: 600; }
+      .mid { text-anchor: middle; }
+      .code { font-family: Consolas, Menlo, "Liberation Mono", monospace; }
+      .req { fill: #1d5fa8; }
+      .resp { fill: #23783b; }
+      .exch { fill: #54398c; }
+      .req-line { stroke: #1d5fa8; stroke-width: 2; marker-end: url(#req-head); }
+      .resp-line { stroke: #23783b; stroke-width: 2; marker-end: url(#resp-head); }
+      .control { fill: #e7eaee; stroke: #57606a; stroke-width: 1.5; }
+      .entry { fill: #fff1cc; stroke: #a87400; stroke-width: 1.5; }
+      .status { fill: #ffe4e1; stroke: #b3261e; stroke-width: 1.5; }
+    </style>
+  </defs>
+
+  <rect width="1200" height="930" fill="#ffffff"/>
+  <text x="600" y="38" class="title mid">RPC streaming: conceptual model</text>
+
+  <!-- Exchange frame -->
+  <rect x="240" y="60" width="720" height="604" rx="14" fill="#faf8ff" stroke="#6b4fa3" stroke-width="3"/>
+  <text x="600" y="92" class="head mid exch">Exchange: one correlation ID, two independent streams</text>
+
+  <!-- Roles -->
+  <rect x="20" y="60" width="180" height="604" rx="12" fill="#f3f4f6" stroke="#57606a" stroke-width="2"/>
+  <text x="110" y="92" class="head mid">Invoker</text>
+  <text class="mid" y="150"><tspan x="110" class="b req">supplies</tspan><tspan x="110" dy="21">the request stream</tspan></text>
+  <text class="mid" y="232"><tspan x="110">The invocation</tspan><tspan x="110" dy="21">returns once the</tspan><tspan x="110" dy="21">broker accepts</tspan><tspan x="110" dy="21" class="code">first</tspan></text>
+  <text class="mid" y="440"><tspan x="110" class="b resp">iterates</tspan><tspan x="110" dy="21">the response stream</tspan></text>
+
+  <rect x="1000" y="60" width="180" height="604" rx="12" fill="#f3f4f6" stroke="#57606a" stroke-width="2"/>
+  <text x="1090" y="92" class="head mid">Executor</text>
+  <text class="mid" y="150"><tspan x="1090" class="b req">iterates</tspan><tspan x="1090" dy="21">the request stream</tspan></text>
+  <text class="mid" y="232"><tspan x="1090">At its limit, it</tspan><tspan x="1090" dy="21">answers <tspan class="code">first</tspan></tspan><tspan x="1090" dy="21">with <tspan class="code">Busy</tspan> (<tspan class="code">503</tspan>)</tspan></text>
+  <text class="mid" y="440"><tspan x="1090" class="b resp">supplies</tspan><tspan x="1090" dy="21">the response stream</tspan></text>
+
+  <!-- Request stream -->
+  <rect x="254" y="106" width="692" height="226" rx="8" fill="#e8f1fb"/>
+  <text x="600" y="131" class="sub mid req">Request stream</text>
+  <text x="600" y="154" class="mid"><tspan class="code">first</tspan>, then zero or more entries, then <tspan class="code">last</tspan> (or <tspan class="code">Failed</tspan>)</text>
+
+  <line x1="200" y1="184" x2="999" y2="184" class="req-line"/>
+  <rect x="470" y="169" width="260" height="30" rx="6" class="control"/>
+  <text x="600" y="190" class="mid"><tspan class="code b">first</tspan>: begins the exchange</text>
+
+  <line x1="200" y1="226" x2="999" y2="226" class="req-line"/>
+  <rect x="540" y="211" width="120" height="30" rx="6" class="entry"/>
+  <text x="600" y="232" class="mid">entry 0</text>
+
+  <line x1="200" y1="268" x2="999" y2="268" class="req-line"/>
+  <rect x="540" y="253" width="120" height="30" rx="6" class="entry"/>
+  <text x="600" y="274" class="mid">entry 1, …</text>
+
+  <line x1="200" y1="310" x2="999" y2="310" class="req-line"/>
+  <rect x="470" y="295" width="100" height="30" rx="6" class="control"/>
+  <text x="520" y="316" class="mid code b">last</text>
+  <rect x="584" y="298" width="32" height="24" fill="#e8f1fb"/>
+  <text x="600" y="315" class="mid">or</text>
+  <rect x="630" y="295" width="100" height="30" rx="6" class="status"/>
+  <text x="680" y="316" class="mid code b">Failed</text>
+
+  <!-- Response stream -->
+  <rect x="254" y="344" width="692" height="184" rx="8" fill="#e6f4ea"/>
+  <text x="600" y="369" class="sub mid resp">Response stream</text>
+  <text x="600" y="392" class="mid">zero or more entries, then <tspan class="code">last</tspan> (or <tspan class="code">Failed</tspan>)</text>
+
+  <line x1="1000" y1="422" x2="201" y2="422" class="resp-line"/>
+  <rect x="540" y="407" width="120" height="30" rx="6" class="entry"/>
+  <text x="600" y="428" class="mid">entry 0</text>
+
+  <line x1="1000" y1="464" x2="201" y2="464" class="resp-line"/>
+  <rect x="540" y="449" width="120" height="30" rx="6" class="entry"/>
+  <text x="600" y="470" class="mid">entry 1, …</text>
+
+  <line x1="1000" y1="506" x2="201" y2="506" class="resp-line"/>
+  <rect x="470" y="491" width="100" height="30" rx="6" class="control"/>
+  <text x="520" y="512" class="mid code b">last</text>
+  <rect x="584" y="494" width="32" height="24" fill="#e6f4ea"/>
+  <text x="600" y="511" class="mid">or</text>
+  <rect x="630" y="491" width="100" height="30" rx="6" class="status"/>
+  <text x="680" y="512" class="mid code b">Failed</text>
+
+  <!-- Exchange scope -->
+  <rect x="254" y="540" width="692" height="112" rx="8" fill="#eee8fa"/>
+  <text x="600" y="565" class="sub mid exch">Scoped to the exchange, not to either stream</text>
+  <text x="290" y="592" class="b">Graceful completion</text>
+  <text x="470" y="592">both streams have closed with <tspan class="code">last</tspan></text>
+  <text x="290" y="616" class="b">Cancellation</text>
+  <text x="470" y="616">by either side; ends the whole exchange</text>
+  <text x="290" y="640" class="b">Timeout</text>
+  <text x="470" y="640">one time budget for the whole exchange</text>
+
+  <!-- Exchange metadata -->
+  <rect x="20" y="684" width="370" height="196" rx="10" fill="#eee8fa" stroke="#6b4fa3" stroke-width="2"/>
+  <text x="40" y="713" class="sub exch">Exchange metadata</text>
+  <text x="40" y="741">correlation ID</text>
+  <text x="40" y="765">invoker client ID</text>
+  <text x="40" y="789">topic tokens</text>
+  <text x="40" y="813">partition</text>
+
+  <!-- Entry anatomy -->
+  <rect x="415" y="684" width="370" height="196" rx="10" fill="#fff8e6" stroke="#a87400" stroke-width="2"/>
+  <text x="435" y="713" class="sub" style="fill:#7a5400">Each entry, in either stream</text>
+  <rect x="435" y="726" width="330" height="36" rx="6" class="entry"/>
+  <text x="600" y="750" class="mid b">payload</text>
+  <text x="600" y="779" class="mid">+</text>
+  <rect x="435" y="788" width="330" height="82" rx="6" class="entry"/>
+  <text x="600" y="811" class="mid b">message metadata</text>
+  <text x="600" y="834" class="mid">index, content type, payload format</text>
+  <text x="600" y="857" class="mid">indicator, application user properties</text>
+
+  <!-- Stream metadata -->
+  <rect x="810" y="684" width="370" height="196" rx="10" fill="#f3f4f6" stroke="#57606a" stroke-width="2"/>
+  <text x="830" y="713" class="sub">Stream metadata</text>
+  <text x="830" y="741">producer ID, a different one in each stream</text>
+
+  <!-- Legend -->
+  <rect x="250" y="896" width="26" height="18" rx="4" class="control"/>
+  <text x="286" y="911">control message</text>
+  <rect x="490" y="896" width="26" height="18" rx="4" class="entry"/>
+  <text x="526" y="911">entry (data message)</text>
+  <rect x="770" y="896" width="26" height="18" rx="4" class="status"/>
+  <text x="806" y="911">status message</text>
+</svg>
