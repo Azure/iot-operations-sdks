@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Azure.Iot.Operations.Mqtt;
@@ -530,6 +531,35 @@ namespace Azure.Iot.Operations.Protocol.Session.UnitTests
             finally
             {
                 await sessionClient.DisconnectAsync();
+            }
+        }
+
+        // A long-lived cancellation token must not keep every acknowledged message in memory.
+        [Fact]
+        public async Task MqttSessionClient_AcknowledgedPublishIsNotKeptByItsCancellationToken()
+        {
+            using MockMqttClient mockClient = new MockMqttClient();
+            await using MqttSessionClient sessionClient = new(mockClient);
+            await sessionClient.ConnectAsync(GetClientOptions());
+            using CancellationTokenSource longLived = new();
+
+            WeakReference message = await PublishAsync();
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+
+            Assert.False(message.IsAlive);
+
+            // A separate method, so that no local variable of the test keeps the message alive.
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            async Task<WeakReference> PublishAsync()
+            {
+                MqttApplicationMessage published = new("some/topic");
+                await sessionClient.PublishAsync(published, longLived.Token);
+
+                // The client's send loop refers to the last message it sent until it sends another one.
+                await sessionClient.PublishAsync(new MqttApplicationMessage("some/topic"), longLived.Token);
+                return new WeakReference(published);
             }
         }
 
