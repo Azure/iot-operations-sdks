@@ -66,18 +66,13 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         }
 
         /// <summary>
-        /// Called once per exchange, when it begins, with the request stream and the exchange handle. Returns the response stream: the SDK sends its entries, then ends it when the stream completes, or
-        /// fails it when the stream or the handler throws.
+        /// Called once per exchange, when it begins, with the request stream and the exchange handle. The SDK sends the entries it
+        /// returns. The response stream ends when they complete, and fails when they or this function throw.
         /// </summary>
         public required Func<
             IAsyncEnumerable<StreamEntry<TReq>>,
             IExecutorExchangeHandle,
             IAsyncEnumerable<StreamEntry<TResp>>> OnStreamingCommandReceived { get; set; }
-
-        /// <summary>
-        /// The executor's ID, as in the unary command executor.
-        /// </summary>
-        public string? ExecutorId { get; init; }
 
         /// <summary>
         /// The shared-subscription group of this executor; by default from the class's <see cref="ServiceGroupIdAttribute"/>. Empty
@@ -106,17 +101,25 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         public int StreamBufferLimit
         {
             get => _streamBufferLimit;
-            set => _streamBufferLimit = value >= 1 ? value : throw AkriMqttException.GetConfigurationInvalidException(nameof(StreamBufferLimit), value, "StreamBufferLimit must be at least 1", commandName: _commandName);
+            set
+            {
+                if (value < 1)
+                {
+                    throw AkriMqttException.GetConfigurationInvalidException(nameof(StreamBufferLimit), value, "StreamBufferLimit must be at least 1", commandName: _commandName);
+                }
+
+                _streamBufferLimit = value;
+            }
         }
 
         /// <summary>
-        /// How long this executor remembers an exchange it answered but did not start, and how long that answer is valid. Rounded up to whole seconds; 10 seconds by default,
-        /// at most 4,294,967 seconds.
+        /// Used in place of the exchange timeout when this executor answers a message for an exchange that it did not start. Rounded up
+        /// to whole seconds; 10 seconds by default, at most 4,294,967 seconds.
         /// </summary>
         public TimeSpan DefaultExchangeTimeout
         {
             get => _defaultExchangeTimeout;
-            set => _defaultExchangeTimeout = StreamHeaderCodec.ValidDuration(value, nameof(DefaultExchangeTimeout), _commandName);
+            set => _defaultExchangeTimeout = StreamHeaderCodec.ValidateAndRoundUp(value, nameof(DefaultExchangeTimeout), _commandName);
         }
 
         /// <summary>
@@ -139,7 +142,15 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         public bool RequireCompleteStream
         {
             get => _requireCompleteStream;
-            init => _requireCompleteStream = value || !AttributeRetriever.HasAttribute<CompleteDeliveryAttribute>(this) ? value : throw AkriMqttException.GetConfigurationInvalidException(nameof(RequireCompleteStream), value, "A command marked [CompleteDelivery] always requires a complete stream", commandName: _commandName);
+            init
+            {
+                if (!value && AttributeRetriever.HasAttribute<CompleteDeliveryAttribute>(this))
+                {
+                    throw AkriMqttException.GetConfigurationInvalidException(nameof(RequireCompleteStream), value, "A command marked [CompleteDelivery] always requires a complete stream", commandName: _commandName);
+                }
+
+                _requireCompleteStream = value;
+            }
         }
 
         /// <summary>
@@ -332,7 +343,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
 
             // Not a streaming message, for example a unary request on the same topic.
-            if (StreamHeaderCodec.Property(message, AkriSystemProperties.Stream) == null)
+            if (StreamHeaderCodec.GetProperty(message, AkriSystemProperties.Stream) == null)
             {
                 return Task.CompletedTask;
             }
@@ -342,10 +353,10 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             // number of running ones can only fall.
             ExchangeMetadata metadata = new(
                 packet.CorrelationId,
-                StreamHeaderCodec.Property(message, AkriSystemProperties.SourceId),
+                StreamHeaderCodec.GetProperty(message, AkriSystemProperties.SourceId),
                 GetTopicTokens(message.Topic),
-                StreamHeaderCodec.Property(message, StreamHeaderCodec.Partition));
-            exchange = new(this, metadata, RequireCompleteStream, StreamBufferLimit, Received(packet.Timeout) ?? DefaultExchangeTimeout, Received(packet.Liveness), DefaultHeartbeatMode, packet.ResponseTopic, null);
+                StreamHeaderCodec.GetProperty(message, StreamHeaderCodec.Partition));
+            exchange = new(this, metadata, RequireCompleteStream, StreamBufferLimit, ToSupportedDuration(packet.Timeout) ?? DefaultExchangeTimeout, ToSupportedDuration(packet.Liveness), DefaultHeartbeatMode, packet.ResponseTopic, null);
             Decision begun = exchange.Begin(packet, atCapacity);
             if (begun == default)
             {
@@ -404,6 +415,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         }
 
         // The executor uses the longest duration it supports in place of a longer received one.
-        private static TimeSpan? Received(uint? seconds) => seconds == null ? null : StreamHeaderCodec.Limit(TimeSpan.FromSeconds(seconds.Value));
+        private static TimeSpan? ToSupportedDuration(uint? seconds) => seconds == null ? null : StreamHeaderCodec.CapToMaxDuration(TimeSpan.FromSeconds(seconds.Value));
     }
 }

@@ -122,7 +122,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             bool completedBeforeCallback = true;
             AkriMqttException? reported = null;
             ExchangeStateMachine machine = null!;
-            machine = new(strict: false, error =>
+            machine = new(requireCompleteStream: false, error =>
             {
                 reported = error;
                 completedBeforeCallback = machine.Completion.IsCompleted;
@@ -192,9 +192,9 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         [Fact]
         public void CancellationErrorCarriesThePeersMessage()
         {
-            MqttApplicationMessage message = StreamHeaderCodec.Create("t", Guid.Empty.ToByteArray(), StreamHeaderCodec.Status(0), 10);
+            MqttApplicationMessage message = StreamHeaderCodec.Create("t", Guid.Empty.ToByteArray(), StreamHeaderCodec.FormatStatus(0), 10);
             StreamHeaderCodec.AddStatus(message, new StatusReply(StreamHeaderCodec.Canceled, 0, "shutting down"));
-            ExchangeStateMachine machine = new(strict: false, _ => { });
+            ExchangeStateMachine machine = new(requireCompleteStream: false, _ => { });
 
             machine.OnPacket(StreamHeaderCodec.Decode<string>(message, fromInvoker: false, Serializer)!);
 
@@ -204,7 +204,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         [Fact]
         public void OwnCancellationReasonTravelsOnEveryReissue()
         {
-            ExchangeStateMachine machine = new(strict: false, _ => { });
+            ExchangeStateMachine machine = new(requireCompleteStream: false, _ => { });
             Dictionary<string, string> reason = new() { ["reason"] = "done" };
 
             StatusReply first = machine.Cancel(reason).Reply!;
@@ -321,10 +321,10 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
                 uint index = entry.Success ? uint.Parse(entry.Groups[2].Value) : 0;
                 string stream = kind switch
                 {
-                    "d" or "bad" => StreamHeaderCodec.Data(index, producerId),
-                    "last" or "alive" => StreamHeaderCodec.Control(index, kind == "last", producerId),
-                    "first" or "badfirst" or "noresp" => StreamHeaderCodec.First(producerId, 10, null),
-                    "status" => StreamHeaderCodec.Status(0),
+                    "d" or "bad" => StreamHeaderCodec.FormatData(index, producerId),
+                    "last" or "alive" => StreamHeaderCodec.FormatControl(index, kind == "last", producerId),
+                    "first" or "badfirst" or "noresp" => StreamHeaderCodec.FormatFirst(producerId, 10, null),
+                    "status" => StreamHeaderCodec.FormatStatus(0),
                     "unread" => "d:0",
                     _ => throw new ArgumentException($"Unknown step '{step}'."),
                 };

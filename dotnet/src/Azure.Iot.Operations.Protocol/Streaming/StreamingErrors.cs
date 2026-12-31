@@ -17,14 +17,14 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         // The error a received status reports. Canceled is decided by the state machine, which knows who canceled first.
         internal static AkriMqttException FromStatus(int code, uint index, MqttApplicationMessage message)
         {
-            string? text = StreamHeaderCodec.Property(message, AkriSystemProperties.StatusMessage);
-            string? errorCode = StreamHeaderCodec.Property(message, ExtendedResponse<object>.ApplicationErrorCodeUserDataKey);
+            string? text = StreamHeaderCodec.GetProperty(message, AkriSystemProperties.StatusMessage);
+            string? errorCode = StreamHeaderCodec.GetProperty(message, ExtendedResponse<object>.ApplicationErrorCodeUserDataKey);
             return code switch
             {
-                StreamHeaderCodec.Failed when errorCode != null => ApplicationError(errorCode, StreamHeaderCodec.Property(message, ExtendedResponse<object>.ApplicationErrorPayloadUserDataKey), text),
+                StreamHeaderCodec.Failed when errorCode != null => ApplicationError(errorCode, StreamHeaderCodec.GetProperty(message, ExtendedResponse<object>.ApplicationErrorPayloadUserDataKey), text),
                 StreamHeaderCodec.Failed => ExecutionError(text),
                 StreamHeaderCodec.BadRequest or StreamHeaderCodec.UnsupportedMediaType or StreamHeaderCodec.VersionNotSupported =>
-                    ProtocolViolation(code, text, name => StreamHeaderCodec.Property(message, name), isRemote: true),
+                    ProtocolViolation(code, text, name => StreamHeaderCodec.GetProperty(message, name), isRemote: true),
                 StreamHeaderCodec.Overflow => Overflow(index, isRemote: true, text),
                 StreamHeaderCodec.Incomplete => IncompleteReceived(index, text),
                 StreamHeaderCodec.Conflict => new StreamConflictException(text ?? "The peer received messages from a second producer on this side's stream.", isRemote: true),

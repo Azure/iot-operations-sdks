@@ -233,19 +233,19 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         {
             Guid producerId = Guid.Parse(P);
 
-            Assert.Equal($"c:0:first:{P}:10", StreamHeaderCodec.First(producerId, 10, null));
-            Assert.Equal($"c:0:first:{P}:7200:10", StreamHeaderCodec.First(producerId, 7200, 10));
-            Assert.Equal($"d:3:{P}", StreamHeaderCodec.Data(3, producerId));
-            Assert.Equal($"c:4:last:{P}", StreamHeaderCodec.Control(4, last: true, producerId));
-            Assert.Equal($"c:1:alive:{P}", StreamHeaderCodec.Control(1, last: false, producerId));
-            Assert.Equal("s:0", StreamHeaderCodec.Status(0));
+            Assert.Equal($"c:0:first:{P}:10", StreamHeaderCodec.FormatFirst(producerId, 10, null));
+            Assert.Equal($"c:0:first:{P}:7200:10", StreamHeaderCodec.FormatFirst(producerId, 7200, 10));
+            Assert.Equal($"d:3:{P}", StreamHeaderCodec.FormatData(3, producerId));
+            Assert.Equal($"c:4:last:{P}", StreamHeaderCodec.FormatControl(4, last: true, producerId));
+            Assert.Equal($"c:1:alive:{P}", StreamHeaderCodec.FormatControl(1, last: false, producerId));
+            Assert.Equal("s:0", StreamHeaderCodec.FormatStatus(0));
         }
 
         [Fact]
         public void BuiltMessagesDecode()
         {
             byte[] correlation = Guid.NewGuid().ToByteArray();
-            MqttApplicationMessage data = StreamHeaderCodec.Create("t", correlation, StreamHeaderCodec.Data(9, Guid.Parse(P)), 12);
+            MqttApplicationMessage data = StreamHeaderCodec.Create("t", correlation, StreamHeaderCodec.FormatData(9, Guid.Parse(P)), 12);
             StreamHeaderCodec.AddRequestProperties(data, "clients/inv/t", "inv");
             StreamHeaderCodec.AddPayload(data, Serializer.ToBytes("x"), new() { ["k"] = "v" });
             data.AddUserProperty(AkriSystemProperties.Timestamp, Timestamp);
@@ -258,11 +258,11 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.Equal("x", packet.Payload);
             Assert.Equal(new Guid(correlation), packet.CorrelationId);
             Assert.Equal(12u, data.MessageExpiryInterval);
-            Assert.Equal("inv", StreamHeaderCodec.Property(data, "$partition"));
-            Assert.Equal("inv", StreamHeaderCodec.Property(data, "__srcId"));
-            Assert.Equal(new Dictionary<string, string> { ["k"] = "v" }, StreamHeaderCodec.UserData(data));
+            Assert.Equal("inv", StreamHeaderCodec.GetProperty(data, "$partition"));
+            Assert.Equal("inv", StreamHeaderCodec.GetProperty(data, "__srcId"));
+            Assert.Equal(new Dictionary<string, string> { ["k"] = "v" }, StreamHeaderCodec.GetUserData(data));
 
-            MqttApplicationMessage status = StreamHeaderCodec.Create("t", correlation, StreamHeaderCodec.Status(3), 1);
+            MqttApplicationMessage status = StreamHeaderCodec.Create("t", correlation, StreamHeaderCodec.FormatStatus(3), 1);
             StreamHeaderCodec.AddStatus(status, new StatusReply(429, 3, "full", new() { ["extra"] = "1" }));
 
             StreamPacket<string> statusPacket = Decode(status, fromInvoker: false);
@@ -271,8 +271,8 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.Equal(StreamForm.Status, statusPacket.Form);
             Assert.Equal(3u, statusPacket.Index);
             Assert.Equal(429, statusPacket.Status);
-            Assert.Equal("full", StreamHeaderCodec.Property(status, AkriSystemProperties.StatusMessage));
-            Assert.Equal("1", StreamHeaderCodec.Property(status, "extra"));
+            Assert.Equal("full", StreamHeaderCodec.GetProperty(status, AkriSystemProperties.StatusMessage));
+            Assert.Equal("1", StreamHeaderCodec.GetProperty(status, "extra"));
         }
 
         [Theory]
@@ -297,7 +297,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             message.AddUserProperty("AppErrCode", "e");
             message.AddUserProperty("k", "v");
 
-            Assert.Equal(new Dictionary<string, string> { ["AppErrCode"] = "e", ["k"] = "v" }, StreamHeaderCodec.UserData(message));
+            Assert.Equal(new Dictionary<string, string> { ["AppErrCode"] = "e", ["k"] = "v" }, StreamHeaderCodec.GetUserData(message));
         }
 
         [Theory]
@@ -308,7 +308,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         [InlineData(4_294_967_000, 4_294_967u)]
         public void WholeSecondsRoundsUpAndIsNeverZero(long milliseconds, uint expected)
         {
-            Assert.Equal(expected, StreamHeaderCodec.WholeSeconds(TimeSpan.FromMilliseconds(milliseconds)));
+            Assert.Equal(expected, StreamHeaderCodec.ToWholeSeconds(TimeSpan.FromMilliseconds(milliseconds)));
         }
 
         [Fact]

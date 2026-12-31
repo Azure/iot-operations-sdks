@@ -65,7 +65,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         internal ExchangeHandle(
             IExchangeOwner owner,
             ExchangeMetadata metadata,
-            bool strict,
+            bool requireCompleteStream,
             int bufferLimit,
             TimeSpan exchangeTimeout,
             TimeSpan? livenessInterval,
@@ -81,7 +81,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             _heartbeatMode = heartbeatMode;
             _publishTopic = publishTopic;
             ResponseTopic = responseTopic;
-            _machine = new ExchangeStateMachine(strict, OnEnded);
+            _machine = new ExchangeStateMachine(requireCompleteStream, OnEnded);
             _consumed = Channel.CreateBounded<StreamEntry<TIn>>(bufferLimit);
             Completion = CompleteAsync();
 
@@ -181,7 +181,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                     if (!_machine.IsTerminal)
                     {
                         _heartbeatTimer = _owner.TimeProvider.CreateTimer(_ => OnHeartbeatDue(), null, interval, Timeout.InfiniteTimeSpan);
-                        _silenceTimer = _owner.TimeProvider.CreateTimer(_ => Send(_machine.LivenessTimedOut(interval).Reply), null, StreamHeaderCodec.Limit(interval * 3), Timeout.InfiniteTimeSpan);
+                        _silenceTimer = _owner.TimeProvider.CreateTimer(_ => Send(_machine.LivenessTimedOut(interval).Reply), null, StreamHeaderCodec.CapToMaxDuration(interval * 3), Timeout.InfiniteTimeSpan);
                     }
                 }
             }
@@ -198,7 +198,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         {
             lock (_lock)
             {
-                _silenceTimer?.Change(StreamHeaderCodec.Limit(_livenessInterval!.Value * 3), Timeout.InfiniteTimeSpan);
+                _silenceTimer?.Change(StreamHeaderCodec.CapToMaxDuration(_livenessInterval!.Value * 3), Timeout.InfiniteTimeSpan);
             }
 
             Apply(packet, _machine.OnPacket(packet));
@@ -288,8 +288,9 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                     (kind, reply) = _machine.NextHeartbeat();
                 }
 
+                // The protocol does not use the timestamp, so a drifting clock must not stop the stream.
                 string? timestamp = kind is Outgoing.Status or Outgoing.Heartbeat ? null : await _owner.Clock.UpdateNowAsync(maxClockDrift: TimeSpan.MaxValue).ConfigureAwait(false);
-                MqttApplicationMessage? message = Build(kind, entry, reply, timestamp);
+                MqttApplicationMessage? message = BuildMessage(kind, entry, reply, timestamp);
                 if (message != null)
                 {
                     try
@@ -378,7 +379,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         }
 
         // Builds the next message under the gate, or returns null when the exchange may no longer send it.
-        private MqttApplicationMessage? Build(Outgoing kind, StreamEntry<TOut>? entry, StatusReply? reply, string? timestamp)
+        private MqttApplicationMessage? BuildMessage(Outgoing kind, StreamEntry<TOut>? entry, StatusReply? reply, string? timestamp)
         {
             TimeSpan remaining = _exchangeTimeout - _owner.TimeProvider.GetElapsedTime(_started);
             if (kind == Outgoing.Heartbeat || remaining <= TimeSpan.Zero || (kind is Outgoing.First or Outgoing.Data or Outgoing.Last or Outgoing.Alive && !_machine.CanProduce))
@@ -387,13 +388,13 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
 
             string topic = _publishTopic!;
-            uint expiry = StreamHeaderCodec.WholeSeconds(remaining);
+            uint expiry = StreamHeaderCodec.ToWholeSeconds(remaining);
             MqttApplicationMessage message;
             switch (kind)
             {
                 case Outgoing.First:
-                    uint? liveness = _livenessInterval is TimeSpan interval ? StreamHeaderCodec.WholeSeconds(interval) : null;
-                    message = StreamHeaderCodec.Create(topic, _correlationData, StreamHeaderCodec.First(_producerId, StreamHeaderCodec.WholeSeconds(_exchangeTimeout), liveness), expiry);
+                    uint? liveness = _livenessInterval is TimeSpan interval ? StreamHeaderCodec.ToWholeSeconds(interval) : null;
+                    message = StreamHeaderCodec.Create(topic, _correlationData, StreamHeaderCodec.FormatFirst(_producerId, StreamHeaderCodec.ToWholeSeconds(_exchangeTimeout), liveness), expiry);
                     break;
                 case Outgoing.Data:
                     // c:N counts the entries in 32 bits, so a stream that would need more ends with Failed.
@@ -408,17 +409,17 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                         throw AkriMqttException.GetArgumentInvalidException(null, nameof(entry.MessageExpiry), entryExpiry, "A stream entry's message expiry must be positive.");
                     }
 
-                    message = StreamHeaderCodec.Create(topic, _correlationData, StreamHeaderCodec.Data(_sent, _producerId), entryExpiry < remaining ? StreamHeaderCodec.WholeSeconds(entryExpiry) : expiry);
+                    message = StreamHeaderCodec.Create(topic, _correlationData, StreamHeaderCodec.FormatData(_sent, _producerId), entryExpiry < remaining ? StreamHeaderCodec.ToWholeSeconds(entryExpiry) : expiry);
                     StreamHeaderCodec.AddPayload(message, _owner.Serializer.ToBytes(entry.Payload), entry.Metadata.UserData);
                     break;
                 case Outgoing.Last or Outgoing.RepeatedLast:
-                    message = StreamHeaderCodec.Create(topic, _correlationData, StreamHeaderCodec.Control(_sent, last: true, _producerId), expiry);
+                    message = StreamHeaderCodec.Create(topic, _correlationData, StreamHeaderCodec.FormatControl(_sent, last: true, _producerId), expiry);
                     break;
                 case Outgoing.Alive:
-                    message = StreamHeaderCodec.Create(topic, _correlationData, StreamHeaderCodec.Control(_sent, last: false, _producerId), StreamHeaderCodec.WholeSeconds(_livenessInterval!.Value));
+                    message = StreamHeaderCodec.Create(topic, _correlationData, StreamHeaderCodec.FormatControl(_sent, last: false, _producerId), StreamHeaderCodec.ToWholeSeconds(_livenessInterval!.Value));
                     break;
                 default:
-                    message = StreamHeaderCodec.Create(topic, _correlationData, StreamHeaderCodec.Status(reply!.Index), expiry);
+                    message = StreamHeaderCodec.Create(topic, _correlationData, StreamHeaderCodec.FormatStatus(reply!.Index), expiry);
                     StreamHeaderCodec.AddStatus(message, reply);
                     break;
             }
@@ -474,8 +475,8 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
         }
 
-        // The terminated callback: production already stops at the gate; the steps below run in the order the design requires, and
-        // Completion resolves after them.
+        // Called once, when the exchange ends, before Completion resolves: by then the consumed stream has ended, and no timer sends
+        // anything more.
         private void OnEnded(AkriMqttException? error)
         {
             if (error != null)
@@ -490,7 +491,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 _silenceTimer?.Dispose();
                 _heartbeatTimer = null;
                 _silenceTimer = null;
-                _forgetTimer = _owner.TimeProvider.CreateTimer(_ => Forget(), null, StreamHeaderCodec.Limit(_exchangeTimeout * 2), Timeout.InfiniteTimeSpan);
+                _forgetTimer = _owner.TimeProvider.CreateTimer(_ => Forget(), null, StreamHeaderCodec.CapToMaxDuration(_exchangeTimeout * 2), Timeout.InfiniteTimeSpan);
             }
         }
 

@@ -46,7 +46,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
     internal sealed class ExchangeStateMachine
     {
         private readonly object _lock = new();
-        private readonly bool _strict;
+        private readonly bool _requireCompleteStream;
         private readonly Action<AkriMqttException?> _terminated;
         private readonly TaskCompletionSource _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private ExchangeState _state;
@@ -61,9 +61,9 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         private Dictionary<string, string>? _peerCancelProperties;
         private AkriMqttException? _error;
 
-        internal ExchangeStateMachine(bool strict, Action<AkriMqttException?> terminated)
+        internal ExchangeStateMachine(bool requireCompleteStream, Action<AkriMqttException?> terminated)
         {
-            _strict = strict;
+            _requireCompleteStream = requireCompleteStream;
             _terminated = terminated;
         }
 
@@ -216,7 +216,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                     StreamForm.Last => OnLast(packet.Index),
 
                     // A lower count is a redelivery of an alive sent before entries that have since arrived.
-                    StreamForm.Alive when _strict && packet.Index > _nextIndex => Incomplete(StreamingErrors.Incomplete((uint)_nextIndex, packet.Index)),
+                    StreamForm.Alive when _requireCompleteStream && packet.Index > _nextIndex => Incomplete(StreamingErrors.Incomplete((uint)_nextIndex, packet.Index)),
                     _ => default,
                 };
             });
@@ -360,10 +360,10 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                     packet.Index,
                     "New data after the stream's last.",
                     AkriSystemProperties.Stream,
-                    StreamHeaderCodec.Property(packet.Message, AkriSystemProperties.Stream)));
+                    StreamHeaderCodec.GetProperty(packet.Message, AkriSystemProperties.Stream)));
             }
 
-            if (_strict && packet.Index != _nextIndex)
+            if (_requireCompleteStream && packet.Index != _nextIndex)
             {
                 return Incomplete(StreamingErrors.Incomplete((uint)_nextIndex, packet.Index));
             }
@@ -379,7 +379,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 return default;
             }
 
-            if (_strict && count != _nextIndex)
+            if (_requireCompleteStream && count != _nextIndex)
             {
                 return Incomplete(StreamingErrors.Incomplete((uint)_nextIndex, count));
             }
@@ -405,11 +405,11 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         {
             if (packet.Status == StreamHeaderCodec.Canceled)
             {
-                Dictionary<string, string> reason = StreamHeaderCodec.UserData(packet.Message);
+                Dictionary<string, string> reason = StreamHeaderCodec.GetUserData(packet.Message);
                 _peerCancelProperties = reason.Count > 0 ? reason : null;
             }
 
-            string? message = _answeredPeerCancel ? StreamHeaderCodec.Property(packet.Message, AkriSystemProperties.StatusMessage) : null;
+            string? message = _answeredPeerCancel ? StreamHeaderCodec.GetProperty(packet.Message, AkriSystemProperties.StatusMessage) : null;
             return Terminate(ExchangeState.Canceled, StreamingErrors.Canceled(isRemote: _answeredPeerCancel, message));
         }
 

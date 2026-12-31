@@ -92,7 +92,8 @@ namespace Azure.Iot.Operations.Protocol
 
         /// <summary>
         /// User property carrying the RPC streaming metadata of a message (ADR 25): whether it is a data, control or status
-        /// message, its index, and, on messages from the invoker, the remaining exchange timeout and the liveness interval.
+        /// message, its index, and its producer. The message that begins an exchange also carries the exchange timeout and the
+        /// liveness interval.
         /// </summary>
         public const string Stream = ReservedPrefix + "stream";
 

@@ -59,7 +59,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             Timestamp = Timestamp,
             ContentType = Message.ContentType,
             PayloadFormatIndicator = Message.PayloadFormatIndicator,
-            UserData = StreamHeaderCodec.UserData(Message),
+            UserData = StreamHeaderCodec.GetUserData(Message),
         };
     }
 
@@ -85,14 +85,14 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         internal static readonly TimeSpan MaxDuration = TimeSpan.FromSeconds(4_294_967);
 
         // A configured duration, rounded up to whole seconds. Checked before rounding, which overflows for TimeSpan.MaxValue.
-        internal static TimeSpan ValidDuration(TimeSpan duration, string name, string commandName)
+        internal static TimeSpan ValidateAndRoundUp(TimeSpan duration, string name, string commandName)
         {
             return duration > TimeSpan.Zero && duration <= MaxDuration
                 ? TimeSpan.FromSeconds(Math.Ceiling(duration.TotalSeconds))
                 : throw AkriMqttException.GetArgumentInvalidException(commandName, name, duration, $"{name} must be positive and at most {MaxDuration.TotalSeconds} seconds");
         }
 
-        internal static TimeSpan Limit(TimeSpan duration) => duration < MaxDuration ? duration : MaxDuration;
+        internal static TimeSpan CapToMaxDuration(TimeSpan duration) => duration < MaxDuration ? duration : MaxDuration;
 
         private const int MajorProtocolVersion = 1;
         private const string ProtocolVersionValue = "1.0";
@@ -108,7 +108,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 return null;
             }
 
-            string? stream = Property(message, AkriSystemProperties.Stream);
+            string? stream = GetProperty(message, AkriSystemProperties.Stream);
             StreamHeader? header = Parse(stream);
 
             // An unreadable __stream reports index 0.
@@ -118,7 +118,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             int status = 0;
             T? payload = null;
 
-            StatusReply? violation = Validate();
+            StatusReply? violation = ParseAndValidate();
             if (violation == null && header!.Form == StreamForm.Data)
             {
                 try
@@ -151,14 +151,14 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 Violation = violation,
             };
 
-            StatusReply? Validate()
+            StatusReply? ParseAndValidate()
             {
                 if (fromInvoker && responseTopic == null)
                 {
                     return HeaderViolation(BadRequest, index, "Missing or invalid response topic.", "Response Topic", message.ResponseTopic);
                 }
 
-                string? version = Property(message, AkriSystemProperties.ProtocolVersion);
+                string? version = GetProperty(message, AkriSystemProperties.ProtocolVersion);
                 if (version == null
                     || !ProtocolVersion.TryParseProtocolVersion(version, out ProtocolVersion? protocolVersion)
                     || protocolVersion!.MajorVersion != MajorProtocolVersion)
@@ -189,7 +189,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
                 if (header.Form == StreamForm.Status)
                 {
-                    string? code = Property(message, AkriSystemProperties.Status);
+                    string? code = GetProperty(message, AkriSystemProperties.Status);
                     if (!TryParseUInt(code, out uint statusCode) || statusCode > int.MaxValue)
                     {
                         return HeaderViolation(BadRequest, index, $"Missing or invalid {AkriSystemProperties.Status}.", AkriSystemProperties.Status, code);
@@ -197,7 +197,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
                     status = (int)statusCode;
                 }
-                else if (Property(message, AkriSystemProperties.Timestamp) is string encoded)
+                else if (GetProperty(message, AkriSystemProperties.Timestamp) is string encoded)
                 {
                     try
                     {
@@ -228,13 +228,13 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             return message;
         }
 
-        internal static string First(Guid producerId, uint timeout, uint? liveness) => $"c:0:{FirstWord}:{producerId}:{timeout}{(liveness == null ? null : $":{liveness}")}";
+        internal static string FormatFirst(Guid producerId, uint timeout, uint? liveness) => $"c:0:{FirstWord}:{producerId}:{timeout}{(liveness == null ? null : $":{liveness}")}";
 
-        internal static string Data(uint index, Guid producerId) => $"d:{index}:{producerId}";
+        internal static string FormatData(uint index, Guid producerId) => $"d:{index}:{producerId}";
 
-        internal static string Control(uint count, bool last, Guid producerId) => $"c:{count}:{(last ? LastWord : AliveWord)}:{producerId}";
+        internal static string FormatControl(uint count, bool last, Guid producerId) => $"c:{count}:{(last ? LastWord : AliveWord)}:{producerId}";
 
-        internal static string Status(uint index) => $"s:{index}";
+        internal static string FormatStatus(uint index) => $"s:{index}";
 
         internal static void AddRequestProperties(MqttApplicationMessage message, string responseTopic, string clientId)
         {
@@ -289,7 +289,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         }
 
         // The properties an application set on a received message.
-        internal static Dictionary<string, string> UserData(MqttApplicationMessage message)
+        internal static Dictionary<string, string> GetUserData(MqttApplicationMessage message)
         {
             Dictionary<string, string> userData = [];
             foreach (MqttUserProperty property in message.UserProperties ?? [])
@@ -303,13 +303,13 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             return userData;
         }
 
-        internal static string? Property(MqttApplicationMessage message, string name)
+        internal static string? GetProperty(MqttApplicationMessage message, string name)
         {
             return message.UserProperties?.TryGetProperty(name, out string? value) == true ? value : null;
         }
 
         // Rounds a duration up to whole seconds, never 0, as message expiry and timeout_length require.
-        internal static uint WholeSeconds(TimeSpan duration)
+        internal static uint ToWholeSeconds(TimeSpan duration)
         {
             return (uint)Math.Max(1, Math.Ceiling(duration.TotalSeconds));
         }

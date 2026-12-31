@@ -100,7 +100,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         public TimeSpan DefaultExchangeTimeout
         {
             get => _defaultExchangeTimeout;
-            set => _defaultExchangeTimeout = StreamHeaderCodec.ValidDuration(value, nameof(DefaultExchangeTimeout), _commandName);
+            set => _defaultExchangeTimeout = StreamHeaderCodec.ValidateAndRoundUp(value, nameof(DefaultExchangeTimeout), _commandName);
         }
 
         /// <summary>
@@ -109,7 +109,15 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         public int StreamBufferLimit
         {
             get => _streamBufferLimit;
-            set => _streamBufferLimit = value >= 1 ? value : throw AkriMqttException.GetConfigurationInvalidException(nameof(StreamBufferLimit), value, "StreamBufferLimit must be at least 1", commandName: _commandName);
+            set
+            {
+                if (value < 1)
+                {
+                    throw AkriMqttException.GetConfigurationInvalidException(nameof(StreamBufferLimit), value, "StreamBufferLimit must be at least 1", commandName: _commandName);
+                }
+
+                _streamBufferLimit = value;
+            }
         }
 
         /// <summary>
@@ -120,7 +128,15 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         public bool RequireCompleteStream
         {
             get => _requireCompleteStream;
-            init => _requireCompleteStream = value || !AttributeRetriever.HasAttribute<CompleteDeliveryAttribute>(this) ? value : throw AkriMqttException.GetConfigurationInvalidException(nameof(RequireCompleteStream), value, "A command marked [CompleteDelivery] always requires a complete stream", commandName: _commandName);
+            init
+            {
+                if (!value && AttributeRetriever.HasAttribute<CompleteDeliveryAttribute>(this))
+                {
+                    throw AkriMqttException.GetConfigurationInvalidException(nameof(RequireCompleteStream), value, "A command marked [CompleteDelivery] always requires a complete stream", commandName: _commandName);
+                }
+
+                _requireCompleteStream = value;
+            }
         }
 
         /// <summary>
@@ -165,7 +181,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 throw AkriMqttException.GetArgumentInvalidException(_commandName, nameof(requests), null);
             }
 
-            (TimeSpan timeout, TimeSpan? liveness) = Durations(exchangeTimeout, livenessInterval);
+            (TimeSpan timeout, TimeSpan? liveness) = ValidateDurations(exchangeTimeout, livenessInterval);
             Dictionary<string, string> tokens = new(TopicTokenMap);
 
             // The response subscription keeps every token the invoker has a default for, so it is never wider than the invoker's
@@ -260,7 +276,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 throw AkriMqttException.GetArgumentInvalidException(_commandName, nameof(request), null);
             }
 
-            _ = Durations(exchangeTimeout, livenessInterval);
+            _ = ValidateDurations(exchangeTimeout, livenessInterval);
             return ExecuteAsync((_, _) => request, 1, null, additionalTopicTokenMap, exchangeTimeout, livenessInterval, cancellationToken);
         }
 
@@ -297,7 +313,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 throw AkriMqttException.GetArgumentInvalidException(_commandName, nameof(batchSize), batchSize, $"{nameof(batchSize)} must be at least 1 and at most {nameof(StreamBufferLimit)}");
             }
 
-            _ = Durations(exchangeTimeout, livenessInterval);
+            _ = ValidateDurations(exchangeTimeout, livenessInterval);
             return ExecuteAsync(createRequest, batchSize, Channel.CreateUnbounded<int>(), additionalTopicTokenMap, exchangeTimeout, livenessInterval, cancellationToken);
         }
 
@@ -408,11 +424,11 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         }
 
         // The exchange timeout and the liveness interval, off by default, each a whole number of seconds.
-        private (TimeSpan Timeout, TimeSpan? Liveness) Durations(TimeSpan? exchangeTimeout, TimeSpan? livenessInterval)
+        private (TimeSpan Timeout, TimeSpan? Liveness) ValidateDurations(TimeSpan? exchangeTimeout, TimeSpan? livenessInterval)
         {
             return (
-                StreamHeaderCodec.ValidDuration(exchangeTimeout ?? DefaultExchangeTimeout, nameof(exchangeTimeout), _commandName),
-                livenessInterval is TimeSpan interval ? StreamHeaderCodec.ValidDuration(interval, nameof(livenessInterval), _commandName) : null);
+                StreamHeaderCodec.ValidateAndRoundUp(exchangeTimeout ?? DefaultExchangeTimeout, nameof(exchangeTimeout), _commandName),
+                livenessInterval is TimeSpan interval ? StreamHeaderCodec.ValidateAndRoundUp(interval, nameof(livenessInterval), _commandName) : null);
         }
 
         // Both shortcuts: batches is null for a single request.
@@ -426,7 +442,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
             var (responses, exchange) = await InvokeStreamingCommandAsync(
-                Batches(createRequest, batchSize, batches?.Reader, CancellationToken.None), additionalTopicTokenMap, exchangeTimeout, livenessInterval, cancellationToken).ConfigureAwait(false);
+                CreateBatchRequests(createRequest, batchSize, batches?.Reader, CancellationToken.None), additionalTopicTokenMap, exchangeTimeout, livenessInterval, cancellationToken).ConfigureAwait(false);
             bool finished = false;
             try
             {
@@ -459,7 +475,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
         }
 
-        private static async IAsyncEnumerable<StreamEntry<TReq>> Batches(
+        private static async IAsyncEnumerable<StreamEntry<TReq>> CreateBatchRequests(
             Func<int, int, TReq> createRequest,
             int batchSize,
             ChannelReader<int>? batches,
