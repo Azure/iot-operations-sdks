@@ -485,7 +485,8 @@ public interface IExchangeHandle
 {
     ExchangeMetadata Metadata { get; }
 
-    // Completes on graceful completion, is canceled on cancellation, and faults on any other outcome.
+    // Completes on graceful completion, once the broker has accepted this side's `last`; is canceled on cancellation, and
+    // faults on any other outcome.
     Task Completion { get; }
 
     // Fires when the exchange ends in any other way than graceful completion, so that a producer can stop.

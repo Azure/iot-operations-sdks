@@ -64,8 +64,8 @@
   <text x="954" y="302">DefaultHeartbeatMode: HeartbeatMode = Automatic</text>
   <text x="954" y="324">MaxConcurrentExchanges: int?</text>
   <line x1="940" y1="334" x2="1380" y2="334" class="sep"/>
-  <text x="954" y="358" class="note">Constructor, topic settings, ServiceGroupId, and</text>
-  <text x="954" y="380" class="note">ExecutorId as in CommandExecutor</text>
+  <text x="954" y="358" class="note">Constructor, topic settings, and ServiceGroupId</text>
+  <text x="954" y="380" class="note">as in CommandExecutor</text>
   <rect x="520" y="60" width="360" height="182" rx="6" class="box"/>
   <path d="M520,114 V66 a6,6 0 0 1 6,-6 H874 a6,6 0 0 1 6,6 V114 Z" class="h-ex"/>
   <text x="700.0" y="80" class="kind mid">interface</text>
