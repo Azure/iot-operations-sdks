@@ -176,10 +176,10 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         }
 
         // Answers each request, which carries a batch size, with that many items, and ends after total items.
-        private static async IAsyncEnumerable<StreamingExtendedResponse<string>> AnswerBatches(IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests, int total)
+        private static async IAsyncEnumerable<StreamEntry<string>> AnswerBatches(IAsyncEnumerable<StreamEntry<string>> requests, int total)
         {
             int next = 0;
-            await foreach (ReceivedStreamingExtendedRequest<string> request in requests)
+            await foreach (StreamEntry<string> request in requests)
             {
                 int size = int.Parse(request.Payload.Split(':')[^1], CultureInfo.InvariantCulture);
                 for (int i = 0; i < size && next < total; i++)
@@ -195,9 +195,9 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         }
 
         // Keeps the response stream open after the request stream ended, so only a cancellation ends the exchange.
-        private static async IAsyncEnumerable<StreamingExtendedResponse<string>> ThenWait(IAsyncEnumerable<StreamingExtendedResponse<string>> responses, [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        private static async IAsyncEnumerable<StreamEntry<string>> ThenWait(IAsyncEnumerable<StreamEntry<string>> responses, [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
-            await foreach (StreamingExtendedResponse<string> response in responses.WithCancellation(cancellationToken))
+            await foreach (StreamEntry<string> response in responses.WithCancellation(cancellationToken))
             {
                 yield return response;
             }
@@ -205,7 +205,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             await Task.Delay(Timeout.Infinite, cancellationToken);
         }
 
-        private static async IAsyncEnumerable<StreamingExtendedResponse<string>> FirstThenWait([EnumeratorCancellation] CancellationToken cancellationToken = default)
+        private static async IAsyncEnumerable<StreamEntry<string>> FirstThenWait([EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
             yield return new("first");
             await Task.Delay(Timeout.Infinite, cancellationToken);

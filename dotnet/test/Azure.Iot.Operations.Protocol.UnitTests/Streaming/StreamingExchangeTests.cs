@@ -31,7 +31,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Guid correlationId = Guid.NewGuid();
 
             var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(UserDataRequests("a", "b", "c"), correlationId: correlationId);
-            List<StreamingExtendedResponse<string>> received = await ReadAllAsync(responses.Entries).WaitAsync(Wait);
+            List<StreamEntry<string>> received = await ReadAllAsync(responses.Entries).WaitAsync(Wait);
             await exchange.Completion.WaitAsync(Wait);
 
             Assert.Equal(["echo a", "echo b", "echo c"], received.Select(r => r.Payload));
@@ -85,7 +85,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
 
             var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(GatedRequests("ping 0", (first.Task, "ping 1"), (second.Task, "ping 2")));
             List<string> received = [];
-            await foreach (StreamingExtendedResponse<string> response in responses.Entries.WithCancellation(CancellationToken.None))
+            await foreach (StreamEntry<string> response in responses.Entries.WithCancellation(CancellationToken.None))
             {
                 received.Add(response.Payload);
                 (received.Count == 1 ? first : second).TrySetResult();
@@ -127,7 +127,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             List<string>[] results = await Task.WhenAll(Enumerable.Range(0, 8).Select(async i =>
             {
                 var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(Requests($"{i}.0", $"{i}.1", $"{i}.2"));
-                List<StreamingExtendedResponse<string>> received = await ReadAllAsync(responses.Entries);
+                List<StreamEntry<string>> received = await ReadAllAsync(responses.Entries);
                 await exchange.Completion;
                 return received.Select(r => r.Payload).ToList();
             })).WaitAsync(Wait);
@@ -158,7 +158,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             await executor.StartAsync();
             await using Invoker invoker = new(new(), await broker.ConnectClientAsync("invoker"));
             var (running, first) = await invoker.InvokeStreamingCommandAsync(OpenRequests("r0"));
-            await using IAsyncEnumerator<StreamingExtendedResponse<string>> runningEntries = running.Entries.GetAsyncEnumerator();
+            await using IAsyncEnumerator<StreamEntry<string>> runningEntries = running.Entries.GetAsyncEnumerator();
             Assert.True(await runningEntries.MoveNextAsync().AsTask().WaitAsync(Wait));
             Guid busyId = Guid.NewGuid();
 
@@ -199,7 +199,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         public async Task RequestStreamFailureReachesTheExecutor()
         {
             InMemoryMqttBroker broker = new();
-            TaskCompletionSource<(List<ReceivedStreamingExtendedRequest<string>>, AkriMqttException)> executorSaw = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource<(List<StreamEntry<string>>, AkriMqttException)> executorSaw = new(TaskCreationOptions.RunContinuationsAsynchronously);
             await using Executor executor = new(new(), await broker.ConnectClientAsync("executor"))
             {
                 OnStreamingCommandReceived = (requests, _, _) => Record(requests, executorSaw),
@@ -291,7 +291,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         public async Task ExecutorBufferOverflowEndsTheExchange()
         {
             InMemoryMqttBroker broker = new();
-            TaskCompletionSource<(List<ReceivedStreamingExtendedRequest<string>>, AkriMqttException)> executorSaw = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource<(List<StreamEntry<string>>, AkriMqttException)> executorSaw = new(TaskCreationOptions.RunContinuationsAsynchronously);
             await using Executor executor = new(new(), await broker.ConnectClientAsync("executor"))
             {
                 StreamBufferLimit = 1,
@@ -321,7 +321,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             await using Invoker invoker = new(new(), await broker.ConnectClientAsync("invoker"));
 
             var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(Requests("go"));
-            await using IAsyncEnumerator<StreamingExtendedResponse<string>> entries = responses.Entries.GetAsyncEnumerator();
+            await using IAsyncEnumerator<StreamEntry<string>> entries = responses.Entries.GetAsyncEnumerator();
             Assert.True(await entries.MoveNextAsync().AsTask().WaitAsync(Wait));
             await broker.WaitForIdleAsync();
             executorClient.Release.TrySetResult();
@@ -341,7 +341,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             {
                 PublishReasonOverride = m => Property(m, AkriSystemProperties.Stream)?.StartsWith("d:1:", StringComparison.Ordinal) == true ? MqttClientPublishReasonCode.NotAuthorized : null,
             };
-            TaskCompletionSource<(List<ReceivedStreamingExtendedRequest<string>>, AkriMqttException)> executorSaw = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource<(List<StreamEntry<string>>, AkriMqttException)> executorSaw = new(TaskCreationOptions.RunContinuationsAsynchronously);
             await using Executor executor = new(new(), await broker.ConnectClientAsync("executor")) { OnStreamingCommandReceived = (requests, _, _) => Record(requests, executorSaw) };
             await executor.StartAsync();
             await using Invoker invoker = new(new(), await broker.ConnectClientAsync("invoker"));
@@ -355,7 +355,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.Equal((AkriMqttErrorKind.ExecutionException, true, local.Message), (remote.Kind, remote.IsRemote, remote.Message));
         }
 
-        private static async IAsyncEnumerable<StreamingExtendedRequest<string>> UserDataRequests(params string[] payloads)
+        private static async IAsyncEnumerable<StreamEntry<string>> UserDataRequests(params string[] payloads)
         {
             foreach (string payload in payloads)
             {
@@ -364,20 +364,20 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             }
         }
 
-        private static async IAsyncEnumerable<StreamingExtendedRequest<string>> FailingRequests(string message)
+        private static async IAsyncEnumerable<StreamEntry<string>> FailingRequests(string message)
         {
             yield return new("r0");
             await Task.Yield();
             throw new InvalidOperationException(message);
         }
 
-        private static async IAsyncEnumerable<StreamingExtendedResponse<string>> DrainThenRespond(IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests)
+        private static async IAsyncEnumerable<StreamEntry<string>> DrainThenRespond(IAsyncEnumerable<StreamEntry<string>> requests)
         {
             await ReadAllAsync(requests);
             yield break;
         }
 
-        private static async IAsyncEnumerable<StreamingExtendedResponse<string>> FailingResponses(int count, bool applicationError)
+        private static async IAsyncEnumerable<StreamEntry<string>> FailingResponses(int count, bool applicationError)
         {
             for (int i = 0; i < count; i++)
             {
@@ -388,26 +388,26 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             throw applicationError ? new StreamingApplicationException("sourceOffline", "{\"tag\":7}", "historian lost") : new InvalidOperationException("page failed");
         }
 
-        private static async IAsyncEnumerable<StreamingExtendedResponse<string>> Record(
-            IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests,
-            TaskCompletionSource<(List<ReceivedStreamingExtendedRequest<string>>, AkriMqttException)> saw)
+        private static async IAsyncEnumerable<StreamEntry<string>> Record(
+            IAsyncEnumerable<StreamEntry<string>> requests,
+            TaskCompletionSource<(List<StreamEntry<string>>, AkriMqttException)> saw)
         {
             saw.TrySetResult(await ReadUntilErrorAsync(requests));
             yield break;
         }
 
         // Reads the request stream only after the exchange ended, so every request after the first overflows the buffer.
-        private static async IAsyncEnumerable<StreamingExtendedResponse<string>> ReadAfterEnd(
-            IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests,
+        private static async IAsyncEnumerable<StreamEntry<string>> ReadAfterEnd(
+            IAsyncEnumerable<StreamEntry<string>> requests,
             IExchangeHandle exchange,
-            TaskCompletionSource<(List<ReceivedStreamingExtendedRequest<string>>, AkriMqttException)> saw)
+            TaskCompletionSource<(List<StreamEntry<string>>, AkriMqttException)> saw)
         {
             await Assert.ThrowsAnyAsync<AkriMqttException>(() => exchange.Completion);
             saw.TrySetResult(await ReadUntilErrorAsync(requests));
             yield break;
         }
 
-        private static async IAsyncEnumerable<StreamingExtendedResponse<string>> LoggedResponses(int count, ConcurrentQueue<string> log)
+        private static async IAsyncEnumerable<StreamEntry<string>> LoggedResponses(int count, ConcurrentQueue<string> log)
         {
             for (int i = 0; i < count; i++)
             {
@@ -417,7 +417,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             }
         }
 
-        private static async IAsyncEnumerable<StreamingExtendedRequest<string>> SlowSecondRequest(ManualResetEventSlim produced)
+        private static async IAsyncEnumerable<StreamEntry<string>> SlowSecondRequest(ManualResetEventSlim produced)
         {
             yield return new("r0");
             produced.Wait();

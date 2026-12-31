@@ -99,17 +99,17 @@ public partial class StreamingPocTests
         }
     }
 
-    private static async IAsyncEnumerable<StreamingExtendedResponse<string>> RecordedProducer(
-        IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests, int count, Action<string> record)
+    private static async IAsyncEnumerable<StreamEntry<string>> RecordedProducer(
+        IAsyncEnumerable<StreamEntry<string>> requests, int count, Action<string> record)
     {
-        await foreach (ReceivedStreamingExtendedRequest<string> _ in requests)
+        await foreach (StreamEntry<string> _ in requests)
         {
         }
 
         for (int i = 0; i < count; i++)
         {
             record($"producer: yields item {i}");
-            yield return new StreamingExtendedResponse<string>($"item {i}");
+            yield return new StreamEntry<string>($"item {i}");
         }
     }
 
@@ -149,7 +149,7 @@ public partial class StreamingPocTests
         List<string> received = new();
         StreamOverflowException streamError = await Assert.ThrowsAsync<StreamOverflowException>(async () =>
         {
-            await foreach (StreamingExtendedResponse<string> response in responses.Entries)
+            await foreach (StreamEntry<string> response in responses.Entries)
             {
                 received.Add(response.Payload);
             }
@@ -169,17 +169,17 @@ public partial class StreamingPocTests
         Assert.True(Volatile.Read(ref produced) < wouldProduce, "the executor kept producing after the overflow");
     }
 
-    private static async IAsyncEnumerable<StreamingExtendedResponse<string>> SteadyProducer(
-        IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests, int count, Action onProduced)
+    private static async IAsyncEnumerable<StreamEntry<string>> SteadyProducer(
+        IAsyncEnumerable<StreamEntry<string>> requests, int count, Action onProduced)
     {
-        await foreach (ReceivedStreamingExtendedRequest<string> _ in requests)
+        await foreach (StreamEntry<string> _ in requests)
         {
         }
 
         for (int i = 0; i < count; i++)
         {
             onProduced();
-            yield return new StreamingExtendedResponse<string>($"item {i}");
+            yield return new StreamEntry<string>($"item {i}");
             await Task.Delay(20);
         }
     }
@@ -198,7 +198,7 @@ public partial class StreamingPocTests
         await using MqttSessionClient executorClient = await ClientFactory.CreateSessionClientFromEnvAsync();
         await using MqttSessionClient invokerClient = await ClientFactory.CreateSessionClientFromEnvAsync();
 
-        TaskCompletionSource<(IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> Requests, IExchangeHandle Exchange)> handlerArguments = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<(IAsyncEnumerable<StreamEntry<string>> Requests, IExchangeHandle Exchange)> handlerArguments = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         await using ExecutorOverflowExecutor executor = new(appContext, executorClient)
         {
@@ -221,20 +221,20 @@ public partial class StreamingPocTests
 
         StreamOverflowException remoteOverflow = await Assert.ThrowsAsync<StreamOverflowException>(async () =>
         {
-            await foreach (StreamingExtendedResponse<string> _ in responses.Entries)
+            await foreach (StreamEntry<string> _ in responses.Entries)
             {
             }
         });
         Assert.Same(remoteOverflow, await Assert.ThrowsAsync<StreamOverflowException>(() => exchange.Completion));
 
-        (IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> handlerRequests, IExchangeHandle executorSide) = await handlerArguments.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        (IAsyncEnumerable<StreamEntry<string>> handlerRequests, IExchangeHandle executorSide) = await handlerArguments.Task.WaitAsync(TimeSpan.FromSeconds(10));
         await Assert.ThrowsAsync<StreamOverflowException>(() => executorSide.Completion.WaitAsync(TimeSpan.FromSeconds(10)));
 
         // The buffered requests are still readable after the exchange ended, followed by the overflow error.
         List<string> handlerReceived = new();
         Exception handlerError = await Assert.ThrowsAsync<StreamOverflowException>(async () =>
         {
-            await foreach (ReceivedStreamingExtendedRequest<string> request in handlerRequests)
+            await foreach (StreamEntry<string> request in handlerRequests)
             {
                 handlerReceived.Add(request.Payload);
             }
@@ -251,7 +251,7 @@ public partial class StreamingPocTests
         Assert.Equal(Enumerable.Range(0, bufferLimit).Select(i => $"chunk {i}"), handlerReceived);
     }
 
-    private static async IAsyncEnumerable<StreamingExtendedResponse<string>> WaitForExchangeEnd(IExchangeHandle exchange)
+    private static async IAsyncEnumerable<StreamEntry<string>> WaitForExchangeEnd(IExchangeHandle exchange)
     {
         try
         {
@@ -265,12 +265,12 @@ public partial class StreamingPocTests
         yield break;
     }
 
-    private static async IAsyncEnumerable<StreamingExtendedRequest<string>> SteadyRequests(int count, Action onPulled)
+    private static async IAsyncEnumerable<StreamEntry<string>> SteadyRequests(int count, Action onPulled)
     {
         for (int i = 0; i < count; i++)
         {
             onPulled();
-            yield return new StreamingExtendedRequest<string>($"chunk {i}");
+            yield return new StreamEntry<string>($"chunk {i}");
             await Task.Delay(20);
         }
     }
@@ -302,7 +302,7 @@ public partial class StreamingPocTests
             exchangeTimeout: TimeSpan.FromMinutes(1));
 
         List<string> received = new();
-        await foreach (StreamingExtendedResponse<string> response in responses.Entries)
+        await foreach (StreamEntry<string> response in responses.Entries)
         {
             received.Add(response.Payload);
             await Task.Delay(10);
@@ -349,16 +349,16 @@ public partial class StreamingPocTests
         Assert.Equal(Enumerable.Range(0, total).Select(i => $"item {i}"), received);
     }
 
-    private static async IAsyncEnumerable<StreamingExtendedResponse<string>> AnswerBatchesUntil(
-        IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests, int total)
+    private static async IAsyncEnumerable<StreamEntry<string>> AnswerBatchesUntil(
+        IAsyncEnumerable<StreamEntry<string>> requests, int total)
     {
         int next = 0;
-        await foreach (ReceivedStreamingExtendedRequest<string> request in requests)
+        await foreach (StreamEntry<string> request in requests)
         {
             int size = int.Parse(request.Payload, System.Globalization.CultureInfo.InvariantCulture);
             for (int i = 0; i < size && next < total; i++)
             {
-                yield return new StreamingExtendedResponse<string>($"item {next++}");
+                yield return new StreamEntry<string>($"item {next++}");
             }
 
             if (next == total)
@@ -368,25 +368,25 @@ public partial class StreamingPocTests
         }
     }
 
-    private static async IAsyncEnumerable<StreamingExtendedRequest<string>> AskForBatches(int batches, int batchSize, SemaphoreSlim batchConsumed)
+    private static async IAsyncEnumerable<StreamEntry<string>> AskForBatches(int batches, int batchSize, SemaphoreSlim batchConsumed)
     {
         for (int b = 0; b < batches; b++)
         {
-            yield return new StreamingExtendedRequest<string>(batchSize.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            yield return new StreamEntry<string>(batchSize.ToString(System.Globalization.CultureInfo.InvariantCulture));
             await batchConsumed.WaitAsync();
         }
     }
 
-    private static async IAsyncEnumerable<StreamingExtendedResponse<string>> AnswerBatches(
-        IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests)
+    private static async IAsyncEnumerable<StreamEntry<string>> AnswerBatches(
+        IAsyncEnumerable<StreamEntry<string>> requests)
     {
         int next = 0;
-        await foreach (ReceivedStreamingExtendedRequest<string> request in requests)
+        await foreach (StreamEntry<string> request in requests)
         {
             int size = int.Parse(request.Payload, System.Globalization.CultureInfo.InvariantCulture);
             for (int i = 0; i < size; i++)
             {
-                yield return new StreamingExtendedResponse<string>($"item {next++}");
+                yield return new StreamEntry<string>($"item {next++}");
             }
         }
     }

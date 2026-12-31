@@ -43,7 +43,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         [CompleteDelivery]
         internal sealed class SharedStrictExecutor(ApplicationContext context, IMqttPubSubClient client) : StreamingCommandExecutor<string, string>(context, client, "echo", Serializer);
 
-        internal static async IAsyncEnumerable<StreamingExtendedRequest<string>> Requests(params string[] payloads)
+        internal static async IAsyncEnumerable<StreamEntry<string>> Requests(params string[] payloads)
         {
             foreach (string payload in payloads)
             {
@@ -53,7 +53,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         }
 
         // Yields one request, then each next one once its gate is released.
-        internal static async IAsyncEnumerable<StreamingExtendedRequest<string>> GatedRequests(string first, params (Task Gate, string Payload)[] next)
+        internal static async IAsyncEnumerable<StreamEntry<string>> GatedRequests(string first, params (Task Gate, string Payload)[] next)
         {
             yield return new(first);
             foreach ((Task gate, string payload) in next)
@@ -64,21 +64,21 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         }
 
         // Never ends unless canceled.
-        internal static async IAsyncEnumerable<StreamingExtendedRequest<string>> OpenRequests(string first, [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        internal static async IAsyncEnumerable<StreamEntry<string>> OpenRequests(string first, [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
             yield return new(first);
             await Task.Delay(Timeout.Infinite, cancellationToken);
         }
 
-        internal static async IAsyncEnumerable<StreamingExtendedResponse<string>> Echo(IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests)
+        internal static async IAsyncEnumerable<StreamEntry<string>> Echo(IAsyncEnumerable<StreamEntry<string>> requests)
         {
-            await foreach (ReceivedStreamingExtendedRequest<string> request in requests)
+            await foreach (StreamEntry<string> request in requests)
             {
                 yield return new($"echo {request.Payload}", new StreamMessageMetadata { UserData = request.Metadata.UserData });
             }
         }
 
-        internal static async IAsyncEnumerable<StreamingExtendedResponse<string>> Responses(params string[] payloads)
+        internal static async IAsyncEnumerable<StreamEntry<string>> Responses(params string[] payloads)
         {
             foreach (string payload in payloads)
             {

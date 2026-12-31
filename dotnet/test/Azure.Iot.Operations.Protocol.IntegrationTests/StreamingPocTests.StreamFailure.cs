@@ -74,18 +74,18 @@ public partial class StreamingPocTests
         Assert.Equal("Historian connection lost.", error.Message);
     }
 
-    private static async IAsyncEnumerable<StreamingExtendedResponse<string>> BackfillThenSourceOffline(
-        IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests, int recordsBeforeFailure)
+    private static async IAsyncEnumerable<StreamEntry<string>> BackfillThenSourceOffline(
+        IAsyncEnumerable<StreamEntry<string>> requests, int recordsBeforeFailure)
     {
         string tag = string.Empty;
-        await foreach (ReceivedStreamingExtendedRequest<string> request in requests)
+        await foreach (StreamEntry<string> request in requests)
         {
             tag = request.Payload;
         }
 
         for (int i = 0; i < recordsBeforeFailure; i++)
         {
-            yield return new StreamingExtendedResponse<string>($"{tag} record {i}");
+            yield return new StreamEntry<string>($"{tag} record {i}");
         }
 
         throw new StreamingApplicationException("sourceOffline", $"{{\"tag\":\"{tag}\",\"lastIndex\":{recordsBeforeFailure - 1}}}", "Historian connection lost.");
@@ -116,7 +116,7 @@ public partial class StreamingPocTests
         List<string> received = new();
         AkriMqttException error = await Assert.ThrowsAsync<AkriMqttException>(async () =>
         {
-            await foreach (StreamingExtendedResponse<string> response in responses.Entries)
+            await foreach (StreamEntry<string> response in responses.Entries)
             {
                 received.Add(response.Payload);
             }
@@ -133,16 +133,16 @@ public partial class StreamingPocTests
         Assert.Same(error, completionError);
     }
 
-    private static async IAsyncEnumerable<StreamingExtendedResponse<string>> ItemsThenCrash(
-        IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests, int itemsBeforeFailure)
+    private static async IAsyncEnumerable<StreamEntry<string>> ItemsThenCrash(
+        IAsyncEnumerable<StreamEntry<string>> requests, int itemsBeforeFailure)
     {
-        await foreach (ReceivedStreamingExtendedRequest<string> _ in requests)
+        await foreach (StreamEntry<string> _ in requests)
         {
         }
 
         for (int i = 0; i < itemsBeforeFailure; i++)
         {
-            yield return new StreamingExtendedResponse<string>($"node {i}");
+            yield return new StreamEntry<string>($"node {i}");
         }
 
         throw new InvalidOperationException("Address space read failed.");
@@ -175,7 +175,7 @@ public partial class StreamingPocTests
         // The SDK reports the request stream's failure as a local AkriMqttException wrapping the original error.
         AkriMqttException localError = await Assert.ThrowsAsync<AkriMqttException>(async () =>
         {
-            await foreach (StreamingExtendedResponse<string> _ in responses.Entries)
+            await foreach (StreamEntry<string> _ in responses.Entries)
             {
             }
         });
@@ -194,11 +194,11 @@ public partial class StreamingPocTests
         Assert.Equal("Upload source closed.", executionError.Message);
     }
 
-    private static async IAsyncEnumerable<StreamingExtendedResponse<string>> EchoUntilRequestStreamFails(
-        IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests, List<string> received, TaskCompletionSource<Exception> saw)
+    private static async IAsyncEnumerable<StreamEntry<string>> EchoUntilRequestStreamFails(
+        IAsyncEnumerable<StreamEntry<string>> requests, List<string> received, TaskCompletionSource<Exception> saw)
     {
         // A yield can't sit inside a try with a catch, so the request stream is advanced by hand to observe its error.
-        await using IAsyncEnumerator<ReceivedStreamingExtendedRequest<string>> enumerator = requests.GetAsyncEnumerator();
+        await using IAsyncEnumerator<StreamEntry<string>> enumerator = requests.GetAsyncEnumerator();
         while (true)
         {
             bool moved;
@@ -219,20 +219,20 @@ public partial class StreamingPocTests
             }
 
             received.Add(enumerator.Current.Payload);
-            yield return new StreamingExtendedResponse<string>($"ack {enumerator.Current.Payload}");
+            yield return new StreamEntry<string>($"ack {enumerator.Current.Payload}");
         }
     }
 
-    private static async IAsyncEnumerable<StreamingExtendedRequest<string>> OneRequest(string payload)
+    private static async IAsyncEnumerable<StreamEntry<string>> OneRequest(string payload)
     {
         await Task.Yield();
-        yield return new StreamingExtendedRequest<string>(payload);
+        yield return new StreamEntry<string>(payload);
     }
 
-    private static async IAsyncEnumerable<StreamingExtendedRequest<string>> OneRequestThenThrow(string payload, string error)
+    private static async IAsyncEnumerable<StreamEntry<string>> OneRequestThenThrow(string payload, string error)
     {
         await Task.Yield();
-        yield return new StreamingExtendedRequest<string>(payload);
+        yield return new StreamEntry<string>(payload);
 
         // Give the first entry time to reach the executor before the stream fails.
         await Task.Delay(200);

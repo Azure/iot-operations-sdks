@@ -124,7 +124,7 @@ public partial class StreamingPocTests(ITestOutputHelper output)
             AsyncPingStream(count), correlationId: correlationId);
 
         List<string> received = new();
-        await foreach (StreamingExtendedResponse<string> response in responses.Entries)
+        await foreach (StreamEntry<string> response in responses.Entries)
         {
             received.Add(response.Payload);
         }
@@ -138,27 +138,27 @@ public partial class StreamingPocTests(ITestOutputHelper output)
         }
     }
 
-    private IAsyncEnumerable<StreamingExtendedResponse<string>> PingPongHandler(
-        IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests,
+    private IAsyncEnumerable<StreamEntry<string>> PingPongHandler(
+        IAsyncEnumerable<StreamEntry<string>> requests,
         RequestStreamMetadata requestMetadata,
         IExchangeHandle exchange) =>
         PongResponses(requests);
 
-    private async IAsyncEnumerable<StreamingExtendedResponse<string>> PongResponses(
-        IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests)
+    private async IAsyncEnumerable<StreamEntry<string>> PongResponses(
+        IAsyncEnumerable<StreamEntry<string>> requests)
     {
-        await foreach (ReceivedStreamingExtendedRequest<string> request in requests)
+        await foreach (StreamEntry<string> request in requests)
         {
-            yield return new StreamingExtendedResponse<string>(request.Payload.Replace("ping", "pong"));
+            yield return new StreamEntry<string>(request.Payload.Replace("ping", "pong"));
         }
     }
 
-    private async IAsyncEnumerable<StreamingExtendedRequest<string>> AsyncPingStream(int count)
+    private async IAsyncEnumerable<StreamEntry<string>> AsyncPingStream(int count)
     {
         for (int i = 0; i < count; i++)
         {
             await Task.Yield();
-            yield return new StreamingExtendedRequest<string>($"ping {i}");
+            yield return new StreamEntry<string>($"ping {i}");
         }
     }
 
@@ -191,7 +191,7 @@ public partial class StreamingPocTests(ITestOutputHelper output)
             SyncPingStream(count, pongReceived), correlationId: correlationId);
 
         List<string> received = new();
-        await foreach (StreamingExtendedResponse<string> response in responses.Entries)
+        await foreach (StreamEntry<string> response in responses.Entries)
         {
             received.Add(response.Payload);
             pongReceived.Release();
@@ -207,12 +207,12 @@ public partial class StreamingPocTests(ITestOutputHelper output)
     }
 
     // Yields "ping i", then blocks until its "pong i" has been received before yielding the next ping.
-    private async IAsyncEnumerable<StreamingExtendedRequest<string>> SyncPingStream(int count, SemaphoreSlim pongReceived)
+    private async IAsyncEnumerable<StreamEntry<string>> SyncPingStream(int count, SemaphoreSlim pongReceived)
     {
         for (int i = 0; i < count; i++)
         {
             Log($"invoker: sending ping {i}, will wait for its pong before the next");
-            yield return new StreamingExtendedRequest<string>($"ping {i}");
+            yield return new StreamEntry<string>($"ping {i}");
             await pongReceived.WaitAsync();
         }
     }
@@ -247,7 +247,7 @@ public partial class StreamingPocTests(ITestOutputHelper output)
             NumberStream(numbers), correlationId: correlationId);
 
         List<int> received = new();
-        await foreach (StreamingExtendedResponse<string> response in responses.Entries)
+        await foreach (StreamEntry<string> response in responses.Entries)
         {
             received.Add(int.Parse(response.Payload));
         }
@@ -257,17 +257,17 @@ public partial class StreamingPocTests(ITestOutputHelper output)
         Assert.Equal(expected, received);
     }
 
-    private IAsyncEnumerable<StreamingExtendedResponse<string>> SortHandler(
-        IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests,
+    private IAsyncEnumerable<StreamEntry<string>> SortHandler(
+        IAsyncEnumerable<StreamEntry<string>> requests,
         RequestStreamMetadata requestMetadata,
         IExchangeHandle exchange) =>
         SortResponses(requests);
 
-    private async IAsyncEnumerable<StreamingExtendedResponse<string>> SortResponses(
-        IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests)
+    private async IAsyncEnumerable<StreamEntry<string>> SortResponses(
+        IAsyncEnumerable<StreamEntry<string>> requests)
     {
         List<int> numbers = new();
-        await foreach (ReceivedStreamingExtendedRequest<string> request in requests)
+        await foreach (StreamEntry<string> request in requests)
         {
             numbers.Add(int.Parse(request.Payload));
         }
@@ -277,16 +277,16 @@ public partial class StreamingPocTests(ITestOutputHelper output)
 
         foreach (int value in numbers)
         {
-            yield return new StreamingExtendedResponse<string>(value.ToString());
+            yield return new StreamEntry<string>(value.ToString());
         }
     }
 
-    private async IAsyncEnumerable<StreamingExtendedRequest<string>> NumberStream(int[] numbers)
+    private async IAsyncEnumerable<StreamEntry<string>> NumberStream(int[] numbers)
     {
         foreach (int value in numbers)
         {
             await Task.Yield();
-            yield return new StreamingExtendedRequest<string>(value.ToString());
+            yield return new StreamEntry<string>(value.ToString());
         }
     }
 
@@ -323,7 +323,7 @@ public partial class StreamingPocTests(ITestOutputHelper output)
             exchangeTimeout: TimeSpan.FromMinutes(5));
 
         List<string> received = new();
-        await foreach (StreamingExtendedResponse<string> response in responses.Entries)
+        await foreach (StreamEntry<string> response in responses.Entries)
         {
             received.Add(response.Payload);
         }
@@ -340,26 +340,26 @@ public partial class StreamingPocTests(ITestOutputHelper output)
     }
 
     // A short request stream: the file to transfer, then the chunking mode the invoker wants.
-    private async IAsyncEnumerable<StreamingExtendedRequest<string>> FileRequestStream(string relativePath)
+    private async IAsyncEnumerable<StreamEntry<string>> FileRequestStream(string relativePath)
     {
         await Task.Yield();
-        yield return new StreamingExtendedRequest<string>(relativePath);
+        yield return new StreamEntry<string>(relativePath);
         await Task.Yield();
-        yield return new StreamingExtendedRequest<string>("lines");
+        yield return new StreamEntry<string>("lines");
     }
 
-    private IAsyncEnumerable<StreamingExtendedResponse<string>> FileTransferHandler(
-        IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests,
+    private IAsyncEnumerable<StreamEntry<string>> FileTransferHandler(
+        IAsyncEnumerable<StreamEntry<string>> requests,
         RequestStreamMetadata requestMetadata,
         IExchangeHandle exchange) =>
         FileLineResponses(requests);
 
-    private async IAsyncEnumerable<StreamingExtendedResponse<string>> FileLineResponses(
-        IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests)
+    private async IAsyncEnumerable<StreamEntry<string>> FileLineResponses(
+        IAsyncEnumerable<StreamEntry<string>> requests)
     {
         // Buffer the (short) request stream first: entry 0 names the file, entry 1 selects the chunking mode.
         List<string> requestEntries = new();
-        await foreach (ReceivedStreamingExtendedRequest<string> request in requests)
+        await foreach (StreamEntry<string> request in requests)
         {
             requestEntries.Add(request.Payload);
         }
@@ -383,7 +383,7 @@ public partial class StreamingPocTests(ITestOutputHelper output)
 
         foreach (string line in lines)
         {
-            yield return new StreamingExtendedResponse<string>(line);
+            yield return new StreamEntry<string>(line);
         }
     }
 
@@ -429,17 +429,17 @@ public partial class StreamingPocTests(ITestOutputHelper output)
         }
     }
 
-    private IAsyncEnumerable<StreamingExtendedResponse<string>> BrowseHandler(
-        IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests,
+    private IAsyncEnumerable<StreamEntry<string>> BrowseHandler(
+        IAsyncEnumerable<StreamEntry<string>> requests,
         RequestStreamMetadata requestMetadata,
         IExchangeHandle exchange) =>
         BrowseResponses(requests);
 
-    private async IAsyncEnumerable<StreamingExtendedResponse<string>> BrowseResponses(
-        IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests)
+    private async IAsyncEnumerable<StreamEntry<string>> BrowseResponses(
+        IAsyncEnumerable<StreamEntry<string>> requests)
     {
         int nodeCount = 0;
-        await foreach (ReceivedStreamingExtendedRequest<string> request in requests)
+        await foreach (StreamEntry<string> request in requests)
         {
             nodeCount = int.Parse(request.Payload);
         }
@@ -451,7 +451,7 @@ public partial class StreamingPocTests(ITestOutputHelper output)
             await Task.Delay(10);
             string node = $"ns=2;s=Node{i}";
             Log($"handler: discovered {node}, streaming it immediately");
-            yield return new StreamingExtendedResponse<string>(node);
+            yield return new StreamEntry<string>(node);
         }
     }
 
@@ -494,17 +494,17 @@ public partial class StreamingPocTests(ITestOutputHelper output)
         }
     }
 
-    private IAsyncEnumerable<StreamingExtendedResponse<string>> HistoricReadHandler(
-        IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests,
+    private IAsyncEnumerable<StreamEntry<string>> HistoricReadHandler(
+        IAsyncEnumerable<StreamEntry<string>> requests,
         RequestStreamMetadata requestMetadata,
         IExchangeHandle exchange) =>
         HistoricReadResponses(requests);
 
-    private async IAsyncEnumerable<StreamingExtendedResponse<string>> HistoricReadResponses(
-        IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests)
+    private async IAsyncEnumerable<StreamEntry<string>> HistoricReadResponses(
+        IAsyncEnumerable<StreamEntry<string>> requests)
     {
         int recordCount = 0;
-        await foreach (ReceivedStreamingExtendedRequest<string> request in requests)
+        await foreach (StreamEntry<string> request in requests)
         {
             recordCount = int.Parse(request.Payload);
         }
@@ -512,7 +512,7 @@ public partial class StreamingPocTests(ITestOutputHelper output)
         Log($"handler: replaying {recordCount} historian record(s) in original order");
         for (int i = 0; i < recordCount; i++)
         {
-            yield return new StreamingExtendedResponse<string>($"record {i} @2024-01-01T00:{i / 60:D2}:{i % 60:D2}Z");
+            yield return new StreamEntry<string>($"record {i} @2024-01-01T00:{i / 60:D2}:{i % 60:D2}Z");
         }
     }
 
@@ -555,17 +555,17 @@ public partial class StreamingPocTests(ITestOutputHelper output)
         }
     }
 
-    private IAsyncEnumerable<StreamingExtendedResponse<string>> WotTdHandler(
-        IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests,
+    private IAsyncEnumerable<StreamEntry<string>> WotTdHandler(
+        IAsyncEnumerable<StreamEntry<string>> requests,
         RequestStreamMetadata requestMetadata,
         IExchangeHandle exchange) =>
         WotTdResponses(requests);
 
-    private async IAsyncEnumerable<StreamingExtendedResponse<string>> WotTdResponses(
-        IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests)
+    private async IAsyncEnumerable<StreamEntry<string>> WotTdResponses(
+        IAsyncEnumerable<StreamEntry<string>> requests)
     {
         int thingCount = 0;
-        await foreach (ReceivedStreamingExtendedRequest<string> request in requests)
+        await foreach (StreamEntry<string> request in requests)
         {
             thingCount = int.Parse(request.Payload);
         }
@@ -576,7 +576,7 @@ public partial class StreamingPocTests(ITestOutputHelper output)
             await Task.Delay(10);
             string td = $"{{\"id\":\"urn:thing:{i}\",\"title\":\"Thing {i}\"}}";
             Log($"handler: discovered Thing Description {td}");
-            yield return new StreamingExtendedResponse<string>(td);
+            yield return new StreamEntry<string>(td);
         }
     }
 
@@ -629,17 +629,17 @@ public partial class StreamingPocTests(ITestOutputHelper output)
         }
     }
 
-    private IAsyncEnumerable<StreamingExtendedResponse<string>> OpenUsdHandler(
-        IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests,
+    private IAsyncEnumerable<StreamEntry<string>> OpenUsdHandler(
+        IAsyncEnumerable<StreamEntry<string>> requests,
         RequestStreamMetadata requestMetadata,
         IExchangeHandle exchange) =>
         OpenUsdLayerResponses(requests);
 
-    private async IAsyncEnumerable<StreamingExtendedResponse<string>> OpenUsdLayerResponses(
-        IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests)
+    private async IAsyncEnumerable<StreamEntry<string>> OpenUsdLayerResponses(
+        IAsyncEnumerable<StreamEntry<string>> requests)
     {
         int primCount = 0;
-        await foreach (ReceivedStreamingExtendedRequest<string> request in requests)
+        await foreach (StreamEntry<string> request in requests)
         {
             primCount = int.Parse(request.Payload);
         }
@@ -649,7 +649,7 @@ public partial class StreamingPocTests(ITestOutputHelper output)
             // Simulates prims becoming available over time (authored, loaded, or converted on the server).
             await Task.Delay(10);
             Log($"handler: streaming layer for /World/Machine{i}");
-            yield return new StreamingExtendedResponse<string>(BuildOpenUsdPrimLayer(i));
+            yield return new StreamEntry<string>(BuildOpenUsdPrimLayer(i));
         }
     }
 

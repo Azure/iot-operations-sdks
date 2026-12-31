@@ -92,7 +92,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
                 exchangeTimeout: TimeSpan.FromSeconds(20),
                 livenessInterval: livenessInterval);
 
-            List<StreamingExtendedResponse<string>> received = await ReadAllAsync(responses.Entries);
+            List<StreamEntry<string>> received = await ReadAllAsync(responses.Entries);
             await exchange.Completion.WaitAsync(Wait);
             elapsed.Stop();
 
@@ -262,7 +262,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
 
             // (a) A multi-entry exchange completes under strict completeness on both sides.
             var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(GetStringRequestStream(3), exchangeTimeout: TimeSpan.FromSeconds(20));
-            List<StreamingExtendedResponse<string>> received = await ReadAllAsync(responses.Entries);
+            List<StreamEntry<string>> received = await ReadAllAsync(responses.Entries);
             await exchange.Completion.WaitAsync(Wait);
 
             Assert.Equal(["echo Message 0", "echo Message 1", "echo Message 2"], received.Select(r => r.Payload));
@@ -275,7 +275,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             var (emptyResponses, emptyExchange) = await invoker.InvokeStreamingCommandAsync(
                 GetSingleRequest(EmptyResponseRequest),
                 exchangeTimeout: TimeSpan.FromSeconds(20));
-            List<StreamingExtendedResponse<string>> emptyReceived = await ReadAllAsync(emptyResponses.Entries);
+            List<StreamEntry<string>> emptyReceived = await ReadAllAsync(emptyResponses.Entries);
             await emptyExchange.Completion.WaitAsync(Wait);
 
             Assert.Empty(emptyReceived);
@@ -521,20 +521,20 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             return (received, new StreamFault(null, sinceLastEntry.Elapsed));
         }
 
-        private static async IAsyncEnumerable<StreamingExtendedRequest<string>> GetSingleRequest(string payload)
+        private static async IAsyncEnumerable<StreamEntry<string>> GetSingleRequest(string payload)
         {
             await Task.Yield();
             yield return new(payload);
         }
 
-        private static async IAsyncEnumerable<StreamingExtendedRequest<string>> GetTwoRequestsSecondGated(TaskCompletionSource gate)
+        private static async IAsyncEnumerable<StreamEntry<string>> GetTwoRequestsSecondGated(TaskCompletionSource gate)
         {
             yield return new("request 0");
             await gate.Task.WaitAsync(Wait);
             yield return new("request 1");
         }
 
-        private static async IAsyncEnumerable<StreamingExtendedResponse<string>> QuietThenRespond(
+        private static async IAsyncEnumerable<StreamEntry<string>> QuietThenRespond(
             TimeSpan quietPeriod,
             int responseCount,
             [EnumeratorCancellation] CancellationToken cancellationToken = default)
@@ -546,7 +546,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             }
         }
 
-        private static async IAsyncEnumerable<StreamingExtendedResponse<string>> RespondOnceReportProgressThenHang(IExchangeHandle exchange)
+        private static async IAsyncEnumerable<StreamEntry<string>> RespondOnceReportProgressThenHang(IExchangeHandle exchange)
         {
             yield return new("d0");
             await Task.Delay(TimeSpan.FromMilliseconds(800), exchange.CancellationToken);
@@ -556,18 +556,18 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             await Task.Delay(Timeout.Infinite, exchange.CancellationToken);
         }
 
-        private static async IAsyncEnumerable<StreamingExtendedResponse<string>> RespondOnceThenStall([EnumeratorCancellation] CancellationToken cancellationToken = default)
+        private static async IAsyncEnumerable<StreamEntry<string>> RespondOnceThenStall([EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
             yield return new("d0");
             await Task.Delay(Timeout.Infinite, cancellationToken);
         }
 
-        private static async IAsyncEnumerable<StreamingExtendedResponse<string>> EchoUnlessEmptyRequested(
-            IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests,
+        private static async IAsyncEnumerable<StreamEntry<string>> EchoUnlessEmptyRequested(
+            IAsyncEnumerable<StreamEntry<string>> requests,
             [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
             List<string> payloads = new();
-            await foreach (ReceivedStreamingExtendedRequest<string> request in requests.WithCancellation(cancellationToken))
+            await foreach (StreamEntry<string> request in requests.WithCancellation(cancellationToken))
             {
                 payloads.Add(request.Payload);
             }
@@ -583,12 +583,12 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             }
         }
 
-        private static async IAsyncEnumerable<StreamingExtendedResponse<string>> TakeFirstRequestThenStall(
-            IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests,
+        private static async IAsyncEnumerable<StreamEntry<string>> TakeFirstRequestThenStall(
+            IAsyncEnumerable<StreamEntry<string>> requests,
             TaskCompletionSource<string> firstRequest,
             [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
-            await using (IAsyncEnumerator<ReceivedStreamingExtendedRequest<string>> enumerator = requests.GetAsyncEnumerator(cancellationToken))
+            await using (IAsyncEnumerator<StreamEntry<string>> enumerator = requests.GetAsyncEnumerator(cancellationToken))
             {
                 if (await enumerator.MoveNextAsync())
                 {
@@ -600,13 +600,13 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             yield break;
         }
 
-        private static async IAsyncEnumerable<StreamingExtendedResponse<string>> DrainRequestsThenStall(
-            IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests,
+        private static async IAsyncEnumerable<StreamEntry<string>> DrainRequestsThenStall(
+            IAsyncEnumerable<StreamEntry<string>> requests,
             TaskCompletionSource<int> requestStreamClosed,
             [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
             int count = 0;
-            await foreach (ReceivedStreamingExtendedRequest<string> request in requests.WithCancellation(cancellationToken))
+            await foreach (StreamEntry<string> request in requests.WithCancellation(cancellationToken))
             {
                 count++;
             }

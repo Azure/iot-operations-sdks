@@ -7,7 +7,6 @@ using System.Diagnostics;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
-using Azure.Iot.Operations.Protocol.Events;
 using Azure.Iot.Operations.Protocol.Models;
 
 namespace Azure.Iot.Operations.Protocol.Streaming
@@ -27,14 +26,13 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         void Forget(Guid correlationId, IExchangeHandle exchange);
     }
 
-    // One exchange on one side, from its first message until its tombstone is forgotten. It consumes TIn payloads as TEntry entries
-    // and produces TOut payloads. The state machine decides; this class does the I/O those decisions call for.
+    // One exchange on one side, from its first message until its tombstone is forgotten. It consumes TIn payloads and produces TOut
+    // payloads. The state machine decides; this class does the I/O those decisions call for.
 #pragma warning disable CA1001 // Types that own disposable fields should be disposable. Reason: the application may read CancellationToken after the exchange is forgotten, and none of these fields holds unmanaged resources once the exchange timeout has passed.
-    internal sealed class ExchangeHandle<TIn, TOut, TEntry> : IExchangeHandle, IResponseStream<TEntry>
+    internal sealed class ExchangeHandle<TIn, TOut> : IExchangeHandle, IResponseStream<StreamEntry<TIn>>
 #pragma warning restore CA1001
         where TIn : class
         where TOut : class
-        where TEntry : class
     {
         private readonly object _lock = new();
         private readonly IExchangeOwner _owner;
@@ -44,15 +42,11 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
         // Null when liveness is off.
         private readonly TimeSpan? _livenessInterval;
-        private readonly Func<StreamPacket<TIn>, Func<CancellationToken, Task>?, TEntry> _createEntry;
-
-        // Executor only, when the handler acknowledges request entries itself.
-        private readonly ManualAckTracker? _acks;
 
         // Executor only: frees the concurrency slot a running handler holds, synchronously, when the exchange ends.
         private Action? _releaseSlot;
         private readonly ExchangeStateMachine _machine;
-        private readonly Channel<TEntry> _consumed;
+        private readonly Channel<StreamEntry<TIn>> _consumed;
         private readonly SemaphoreSlim _gate = new(1, 1);
         private readonly CancellationTokenSource _canceled = new();
         private readonly TaskCompletionSource<ResponseStreamMetadata> _responseMetadata = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -76,10 +70,8 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             TimeSpan exchangeTimeout,
             TimeSpan? livenessInterval,
             LivenessMode livenessMode,
-            bool manualAck,
             string? publishTopic,
-            string? responseTopic,
-            Func<StreamPacket<TIn>, Func<CancellationToken, Task>?, TEntry> createEntry)
+            string? responseTopic)
         {
             _owner = owner;
             _correlationId = correlationId;
@@ -87,12 +79,10 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             _exchangeTimeout = exchangeTimeout;
             _livenessInterval = livenessInterval;
             _livenessMode = livenessMode;
-            _acks = manualAck ? new ManualAckTracker() : null;
             _publishTopic = publishTopic;
             ResponseTopic = responseTopic;
-            _createEntry = createEntry;
             _machine = new ExchangeStateMachine(isExecutor: responseTopic == null, strict, OnEnded);
-            _consumed = Channel.CreateBounded<TEntry>(bufferLimit);
+            _consumed = Channel.CreateBounded<StreamEntry<TIn>>(bufferLimit);
         }
 
         public Task Completion => _machine.Completion;
@@ -103,7 +93,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
         public bool HasTimedOut => _machine.HasTimedOut;
 
-        public IAsyncEnumerable<TEntry> Entries => _consumed.Reader.ReadAllAsync();
+        public IAsyncEnumerable<StreamEntry<TIn>> Entries => _consumed.Reader.ReadAllAsync();
 
         public Task<ResponseStreamMetadata> StreamMetadata => _responseMetadata.Task;
 
@@ -207,7 +197,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         internal void HoldSlot(Action release) => _releaseSlot = release;
 
         // Runs on the MQTT receive callback, so it never waits and never runs application code.
-        internal void OnMessage(StreamPacket<TIn> packet, MqttApplicationMessageReceivedEventArgs args)
+        internal void OnMessage(StreamPacket<TIn> packet)
         {
             lock (_lock)
             {
@@ -219,18 +209,15 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 _silenceTimer?.Change(StreamHeaderCodec.Limit(_livenessInterval!.Value * 3), Timeout.InfiniteTimeSpan);
             }
 
-            Apply(packet, _machine.OnPacket(packet), args);
+            Apply(packet, _machine.OnPacket(packet));
         }
 
-        internal void Apply(StreamPacket<TIn> packet, Decision decision, MqttApplicationMessageReceivedEventArgs args)
+        internal void Apply(StreamPacket<TIn> packet, Decision decision)
         {
             if (decision.Effect == Effect.Deliver)
             {
                 _responseMetadata.TrySetResult(new ResponseStreamMetadata(packet.Message));
-
-                // Held before the entry is buffered, so the handler cannot acknowledge it first.
-                Func<CancellationToken, Task>? acknowledge = _acks?.Hold(packet.Index, packet.Timestamp!, args);
-                if (!_consumed.Writer.TryWrite(_createEntry(packet, acknowledge)))
+                if (!_consumed.Writer.TryWrite(new(packet.Payload!, packet.Metadata)))
                 {
                     decision = _machine.Overflow(packet.Index);
                 }
@@ -239,10 +226,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             {
                 _responseMetadata.TrySetResult(new ResponseStreamMetadata(packet.Message));
                 _consumed.Writer.TryComplete();
-            }
-            else if (packet.Form == StreamForm.Data && packet.Timestamp != null)
-            {
-                _acks?.NotDelivered(packet.Index, packet.Timestamp, args);
             }
 
             Send(decision.Reply);
@@ -254,11 +237,11 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         internal void End(AkriMqttException error) => _machine.Failed(error);
 
         // Executor: runs the application's handler and produces the stream it returns.
-        internal void Run(Func<IAsyncEnumerable<IStreamEntry<TOut>>> handler)
+        internal void Run(Func<IAsyncEnumerable<StreamEntry<TOut>>> handler)
         {
             _ = Task.Run(async () =>
             {
-                IAsyncEnumerator<IStreamEntry<TOut>> entries;
+                IAsyncEnumerator<StreamEntry<TOut>> entries;
                 try
                 {
                     entries = handler().GetAsyncEnumerator(_canceled.Token);
@@ -275,7 +258,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
         // Sends the remaining entries one at a time, each once the broker accepted the previous one, then last. It first returns to
         // the caller, so an invoker's call returns after its first request.
-        internal async Task ProduceAsync(IAsyncEnumerator<IStreamEntry<TOut>> entries)
+        internal async Task ProduceAsync(IAsyncEnumerator<StreamEntry<TOut>> entries)
         {
             await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
             try
@@ -307,11 +290,11 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
         }
 
-        internal Task<bool> SendAsync(IStreamEntry<TOut> entry) => SendAsync(Outgoing.Data, entry);
+        internal Task<bool> SendAsync(StreamEntry<TOut> entry) => SendAsync(Outgoing.Data, entry);
 
         // Every message on this side's topic passes the gate, so it reaches the MQTT client in the order decided, and c:N counts only
         // entries already handed over. Returns whether the broker accepted the message; false when nothing was sent.
-        private async Task<bool> SendAsync(Outgoing kind, IStreamEntry<TOut>? entry = null, StatusReply? reply = null)
+        private async Task<bool> SendAsync(Outgoing kind, StreamEntry<TOut>? entry = null, StatusReply? reply = null)
         {
             Task<MqttClientPublishResult>? puback = null;
             Exception? failure = null;
@@ -405,7 +388,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         }
 
         // Builds the next message under the gate, or returns null when the exchange may no longer send it.
-        private MqttApplicationMessage? Build(Outgoing kind, IStreamEntry<TOut>? entry, StatusReply? reply, string? timestamp)
+        private MqttApplicationMessage? Build(Outgoing kind, StreamEntry<TOut>? entry, StatusReply? reply, string? timestamp)
         {
             TimeSpan remaining = _exchangeTimeout - _owner.TimeProvider.GetElapsedTime(_started);
             if (kind == Outgoing.Heartbeat || remaining <= TimeSpan.Zero || (kind is Outgoing.Data or Outgoing.Last or Outgoing.Alive && !_machine.CanProduce))
@@ -515,7 +498,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
 
             _consumed.Writer.TryComplete(_machine.StreamError);
-            _acks?.ReleaseAll();
             _releaseSlot?.Invoke();
             lock (_lock)
             {

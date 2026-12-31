@@ -28,7 +28,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         private readonly string _commandName;
         private readonly IPayloadSerializer _serializer;
         private readonly HashSet<string> _subscribedTopics = [];
-        private readonly Dictionary<Guid, ExchangeHandle<TResp, TReq, StreamingExtendedResponse<TResp>>> _exchanges = [];
+        private readonly Dictionary<Guid, ExchangeHandle<TResp, TReq>> _exchanges = [];
         private readonly bool _requireCompleteStream;
         private int _streamBufferLimit = 1000;
         private bool _attached;
@@ -131,8 +131,8 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         /// <param name="cancellationToken">Cancels the call until it returns. Afterwards, cancel the exchange through its handle.</param>
         /// <returns>The response stream and the exchange handle.</returns>
         /// <exception cref="NoAvailableStreamingExecutorException">No executor is subscribed to the command topic.</exception>
-        public async Task<(IResponseStream<StreamingExtendedResponse<TResp>> Responses, IExchangeHandle Exchange)> InvokeStreamingCommandAsync(
-            IAsyncEnumerable<StreamingExtendedRequest<TReq>> requests,
+        public async Task<(IResponseStream<StreamEntry<TResp>> Responses, IExchangeHandle Exchange)> InvokeStreamingCommandAsync(
+            IAsyncEnumerable<StreamEntry<TReq>> requests,
             Dictionary<string, string>? additionalTopicTokenMap = null,
             TimeSpan? exchangeTimeout = default,
             TimeSpan? livenessInterval = default,
@@ -184,7 +184,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 throw StreamingErrors.Canceled(isRemote: false);
             }
 
-            ExchangeHandle<TResp, TReq, StreamingExtendedResponse<TResp>> exchange;
+            ExchangeHandle<TResp, TReq> exchange;
             lock (_lock)
             {
                 ObjectDisposedException.ThrowIf(_disposed, this);
@@ -200,11 +200,11 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                     };
                 }
 
-                exchange = new(this, id, RequireCompleteStream, StreamBufferLimit, timeout, liveness, LivenessMode.Automatic, manualAck: false, requestTopic, responseTopic, CreateEntry);
+                exchange = new(this, id, RequireCompleteStream, StreamBufferLimit, timeout, liveness, LivenessMode.Automatic, requestTopic, responseTopic);
                 _exchanges[id] = exchange;
             }
 
-            IAsyncEnumerator<IStreamEntry<TReq>>? entries = null;
+            IAsyncEnumerator<StreamEntry<TReq>>? entries = null;
             bool started = false;
             try
             {
@@ -399,7 +399,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         /// <param name="cancellationToken">Cancellation token.</param>
         protected virtual async ValueTask DisposeAsyncCore(bool disposing, CancellationToken cancellationToken)
         {
-            List<ExchangeHandle<TResp, TReq, StreamingExtendedResponse<TResp>>> running;
+            List<ExchangeHandle<TResp, TReq>> running;
             lock (_lock)
             {
                 if (_disposed)
@@ -413,7 +413,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 _exchanges.Clear();
             }
 
-            foreach (ExchangeHandle<TResp, TReq, StreamingExtendedResponse<TResp>> exchange in running)
+            foreach (ExchangeHandle<TResp, TReq> exchange in running)
             {
                 exchange.Abort();
             }
@@ -434,8 +434,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 }
             }
         }
-
-        private static StreamingExtendedResponse<TResp> CreateEntry(StreamPacket<TResp> packet, Func<CancellationToken, Task>? acknowledge) => new(packet.Payload!, packet.Metadata);
 
         // The exchange timeout, 10 s by default, and the liveness interval, off by default, each a whole number of seconds.
         private (TimeSpan Timeout, TimeSpan? Liveness) Durations(TimeSpan? exchangeTimeout, TimeSpan? livenessInterval)
@@ -468,7 +466,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             bool finished = false;
             try
             {
-                IAsyncEnumerator<StreamingExtendedResponse<TResp>> entries = responses.Entries.GetAsyncEnumerator(cancellationToken);
+                IAsyncEnumerator<StreamEntry<TResp>> entries = responses.Entries.GetAsyncEnumerator(cancellationToken);
                 await using ConfiguredAsyncDisposable disposeEntries = entries.ConfigureAwait(false);
                 for (int taken = 1; await NextAsync(entries, cancellationToken).ConfigureAwait(false); taken++)
                 {
@@ -495,7 +493,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
         }
 
-        private static async IAsyncEnumerable<StreamingExtendedRequest<TReq>> Batches(
+        private static async IAsyncEnumerable<StreamEntry<TReq>> Batches(
             Func<int, int, TReq> batchRequestFactory,
             int batchSize,
             ChannelReader<int>? batches,
@@ -512,7 +510,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         }
 
         // Ends the shortcut's enumeration with a cancellation error, rather than a bare OperationCanceledException, when its caller cancels.
-        private static async Task<bool> NextAsync(IAsyncEnumerator<StreamingExtendedResponse<TResp>> entries, CancellationToken cancellationToken)
+        private static async Task<bool> NextAsync(IAsyncEnumerator<StreamEntry<TResp>> entries, CancellationToken cancellationToken)
         {
             try
             {
@@ -534,7 +532,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 return Task.CompletedTask;
             }
 
-            ExchangeHandle<TResp, TReq, StreamingExtendedResponse<TResp>>? exchange;
+            ExchangeHandle<TResp, TReq>? exchange;
             lock (_lock)
             {
                 // An invoker never takes over an exchange: a message for no exchange of its own is acknowledged and discarded. Its own
@@ -545,20 +543,20 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 }
             }
 
-            exchange.OnMessage(StreamHeaderCodec.Decode<TResp>(message, fromInvoker: false, _serializer)!, args);
+            exchange.OnMessage(StreamHeaderCodec.Decode<TResp>(message, fromInvoker: false, _serializer)!);
             return Task.CompletedTask;
         }
 
         private Task OnSessionLostAsync(MqttClientDisconnectedEventArgs args)
         {
             AkriMqttException error = StreamingErrors.SessionLost(args);
-            List<ExchangeHandle<TResp, TReq, StreamingExtendedResponse<TResp>>> running;
+            List<ExchangeHandle<TResp, TReq>> running;
             lock (_lock)
             {
                 running = [.. _exchanges.Values];
             }
 
-            foreach (ExchangeHandle<TResp, TReq, StreamingExtendedResponse<TResp>> exchange in running)
+            foreach (ExchangeHandle<TResp, TReq> exchange in running)
             {
                 exchange.End(error);
             }

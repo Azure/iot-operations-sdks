@@ -3,8 +3,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Threading;
-using System.Threading.Tasks;
 
 namespace Azure.Iot.Operations.Protocol.Streaming
 {
@@ -30,17 +28,17 @@ namespace Azure.Iot.Operations.Protocol.Streaming
     }
 
     /// <summary>
-    /// A request stream entry.
+    /// One entry of a request or response stream.
     /// </summary>
-    /// <param name="payload">The request.</param>
-    /// <param name="metadata">The entry's user properties; the SDK sets its index and timestamp.</param>
-    public class StreamingExtendedRequest<TReq>(TReq payload, StreamMessageMetadata? metadata = null) : IStreamEntry<TReq>
-        where TReq : class
+    /// <param name="payload">The payload.</param>
+    /// <param name="metadata">The entry's user properties; the SDK sets everything else.</param>
+    public class StreamEntry<T>(T payload, StreamMessageMetadata? metadata = null)
+        where T : class
     {
         /// <summary>
-        /// The request.
+        /// The payload.
         /// </summary>
-        public TReq Payload { get; set; } = payload;
+        public T Payload { get; set; } = payload;
 
         /// <summary>
         /// The entry's metadata.
@@ -52,64 +50,5 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         /// whole seconds.
         /// </summary>
         public TimeSpan? MessageExpiry { get; set; }
-    }
-
-    /// <summary>
-    /// A response stream entry.
-    /// </summary>
-    /// <param name="payload">The response.</param>
-    /// <param name="metadata">The entry's user properties; the SDK sets its index and timestamp.</param>
-    public class StreamingExtendedResponse<TResp>(TResp payload, StreamMessageMetadata? metadata = null) : IStreamEntry<TResp>
-        where TResp : class
-    {
-        /// <summary>
-        /// The response.
-        /// </summary>
-        public TResp Payload { get; set; } = payload;
-
-        /// <summary>
-        /// The entry's metadata.
-        /// </summary>
-        public StreamMessageMetadata Metadata { get; set; } = metadata ?? new();
-
-        /// <summary>
-        /// The message expiry to send the entry with: by default the exchange's remaining timeout, and never more, rounded up to
-        /// whole seconds.
-        /// </summary>
-        public TimeSpan? MessageExpiry { get; set; }
-    }
-
-    /// <summary>
-    /// A request entry received by a streaming command executor.
-    /// </summary>
-    public class ReceivedStreamingExtendedRequest<TReq> : StreamingExtendedRequest<TReq>
-        where TReq : class
-    {
-        private readonly Func<CancellationToken, Task>? _acknowledge;
-
-        internal ReceivedStreamingExtendedRequest(TReq payload, StreamMessageMetadata metadata, Func<CancellationToken, Task>? acknowledge)
-            : base(payload, metadata)
-        {
-            _acknowledge = acknowledge;
-        }
-
-        /// <summary>
-        /// Signals that the handler is done with this entry, when <c>AutomaticallyAcknowledgeRequests</c> is false: its MQTT
-        /// acknowledgement waits until then, so the broker redelivers it if the executor crashes first. Acknowledge each entry as
-        /// soon as it is processed, since a held acknowledgement also holds back those of every later message on the client. The SDK
-        /// acknowledges any entry still held when the exchange ends. Does nothing for an entry already acknowledged.
-        /// </summary>
-        /// <param name="cancellationToken">Cancellation token.</param>
-        public Task AcknowledgeAsync(CancellationToken cancellationToken = default) => _acknowledge?.Invoke(cancellationToken) ?? Task.CompletedTask;
-    }
-
-    // A produced entry as the exchange reads it.
-    internal interface IStreamEntry<out T>
-    {
-        T Payload { get; }
-
-        StreamMessageMetadata Metadata { get; }
-
-        TimeSpan? MessageExpiry { get; }
     }
 }

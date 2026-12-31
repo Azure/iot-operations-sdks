@@ -783,16 +783,16 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
 
         private static StreamingCommandExecutor<string, string> SharedExecutorFor(bool strict, IMqttPubSubClient client, TaskCompletionSource<uint> firstIndex)
         {
-            Func<IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>>, RequestStreamMetadata, IExchangeHandle, IAsyncEnumerable<StreamingExtendedResponse<string>>> handler =
+            Func<IAsyncEnumerable<StreamEntry<string>>, RequestStreamMetadata, IExchangeHandle, IAsyncEnumerable<StreamEntry<string>>> handler =
                 (requests, _, _) => RecordFirstIndex(requests, firstIndex);
             return strict
                 ? new SharedStrictExecutor(new(), client) { OnStreamingCommandReceived = handler }
                 : new SharedExecutor(new(), client) { OnStreamingCommandReceived = handler };
         }
 
-        private static async IAsyncEnumerable<StreamingExtendedResponse<string>> RecordFirstIndex(IAsyncEnumerable<ReceivedStreamingExtendedRequest<string>> requests, TaskCompletionSource<uint> firstIndex)
+        private static async IAsyncEnumerable<StreamEntry<string>> RecordFirstIndex(IAsyncEnumerable<StreamEntry<string>> requests, TaskCompletionSource<uint> firstIndex)
         {
-            await foreach (ReceivedStreamingExtendedRequest<string> request in requests)
+            await foreach (StreamEntry<string> request in requests)
             {
                 firstIndex.TrySetResult(request.Metadata.Index);
             }
@@ -800,14 +800,14 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             yield break;
         }
 
-        private static async IAsyncEnumerable<StreamingExtendedResponse<string>> RespondAfter(Task gate)
+        private static async IAsyncEnumerable<StreamEntry<string>> RespondAfter(Task gate)
         {
             yield return new("before");
             await gate;
             yield return new("after");
         }
 
-        private static async IAsyncEnumerable<StreamingExtendedRequest<string>> ExpiringRequests(Task advanced)
+        private static async IAsyncEnumerable<StreamEntry<string>> ExpiringRequests(Task advanced)
         {
             yield return new("r0");
             await advanced;
@@ -815,27 +815,27 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             yield return new("r2") { MessageExpiry = TimeSpan.FromMinutes(1) };
         }
 
-        private static async IAsyncEnumerable<StreamingExtendedRequest<string>> BadExpiryRequests()
+        private static async IAsyncEnumerable<StreamEntry<string>> BadExpiryRequests()
         {
             yield return new("r0");
             await Task.Yield();
             yield return new("r1") { MessageExpiry = TimeSpan.Zero };
         }
 
-        private static async IAsyncEnumerable<StreamingExtendedRequest<string>> FirstRequestAfter(Task gate)
+        private static async IAsyncEnumerable<StreamEntry<string>> FirstRequestAfter(Task gate)
         {
             await gate;
             yield return new("r0");
         }
 
         // Waits for its first request until the exchange token is canceled.
-        private static async IAsyncEnumerable<StreamingExtendedRequest<string>> NoFirstRequest([EnumeratorCancellation] CancellationToken cancellationToken = default)
+        private static async IAsyncEnumerable<StreamEntry<string>> NoFirstRequest([EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
             await Task.Delay(Timeout.Infinite, cancellationToken);
             yield return new("never");
         }
 
-        private static async IAsyncEnumerable<StreamingExtendedRequest<string>> FailAfterFirst()
+        private static async IAsyncEnumerable<StreamEntry<string>> FailAfterFirst()
         {
             yield return new("r0");
             await Task.Yield();

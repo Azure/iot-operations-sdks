@@ -22,7 +22,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         private readonly IMqttPubSubClient _mqttClient;
         private readonly string _commandName;
         private readonly IPayloadSerializer _serializer;
-        private readonly Dictionary<Guid, ExchangeHandle<TReq, TResp, ReceivedStreamingExtendedRequest<TReq>>> _exchanges = [];
+        private readonly Dictionary<Guid, ExchangeHandle<TReq, TResp>> _exchanges = [];
         private readonly bool _requireCompleteStream;
         private int _streamBufferLimit = 1000;
 
@@ -63,10 +63,10 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         /// fails it when the stream or the handler throws.
         /// </summary>
         public required Func<
-            IAsyncEnumerable<ReceivedStreamingExtendedRequest<TReq>>,
+            IAsyncEnumerable<StreamEntry<TReq>>,
             RequestStreamMetadata,
             IExchangeHandle,
-            IAsyncEnumerable<StreamingExtendedResponse<TResp>>> OnStreamingCommandReceived { get; set; }
+            IAsyncEnumerable<StreamEntry<TResp>>> OnStreamingCommandReceived { get; set; }
 
         /// <summary>
         /// The executor's ID, as in the unary command executor.
@@ -108,13 +108,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         /// through <see cref="IExchangeHandle.LivenessMode"/>.
         /// </summary>
         public LivenessMode DefaultLivenessMode { get; set; } = LivenessMode.Automatic;
-
-        /// <summary>
-        /// True (default) to acknowledge each request entry as it enters the buffer. False to hold each entry's MQTT acknowledgement
-        /// until the handler calls <see cref="ReceivedStreamingExtendedRequest{TReq}.AcknowledgeAsync"/>, so an entry the executor
-        /// had not processed when it crashed is redelivered; the SDK acknowledges any entry still held when the exchange ends.
-        /// </summary>
-        public bool AutomaticallyAcknowledgeRequests { get; set; } = true;
 
         /// <summary>
         /// The most exchanges this executor runs at once; a message that would begin another is answered with <c>Busy</c> (503), which
@@ -243,7 +236,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         /// <param name="cancellationToken">Cancellation token.</param>
         protected virtual async ValueTask DisposeAsyncCore(bool disposing, CancellationToken cancellationToken)
         {
-            List<ExchangeHandle<TReq, TResp, ReceivedStreamingExtendedRequest<TReq>>> running;
+            List<ExchangeHandle<TReq, TResp>> running;
             lock (_lock)
             {
                 if (_disposed)
@@ -257,7 +250,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 _exchanges.Clear();
             }
 
-            foreach (ExchangeHandle<TReq, TResp, ReceivedStreamingExtendedRequest<TReq>> exchange in running)
+            foreach (ExchangeHandle<TReq, TResp> exchange in running)
             {
                 exchange.Abort();
             }
@@ -281,8 +274,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
         private string FullTopicPattern => TopicNamespace != null ? $"{TopicNamespace}/{RequestTopicPattern}" : RequestTopicPattern;
 
-        private static ReceivedStreamingExtendedRequest<TReq> CreateEntry(StreamPacket<TReq> packet, Func<CancellationToken, Task>? acknowledge) => new(packet.Payload!, packet.Metadata, acknowledge);
-
         private Task OnMessageReceivedAsync(MqttApplicationMessageReceivedEventArgs args)
         {
             MqttApplicationMessage message = args.ApplicationMessage;
@@ -299,7 +290,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 return Task.CompletedTask;
             }
 
-            ExchangeHandle<TReq, TResp, ReceivedStreamingExtendedRequest<TReq>>? exchange;
+            ExchangeHandle<TReq, TResp>? exchange;
             bool atCapacity;
             lock (_lock)
             {
@@ -314,14 +305,14 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
             if (exchange != null)
             {
-                exchange.OnMessage(packet, args);
+                exchange.OnMessage(packet);
                 return Task.CompletedTask;
             }
 
             // Begin decides on a handle no one else can reach yet, so it, and the end of the exchange it may cause, run outside the
             // lock. The receive callback takes one message at a time: no other one registers this correlation meanwhile, and the
             // running count can only fall.
-            exchange = new(this, packet.CorrelationId, RequireCompleteStream, StreamBufferLimit, Received(packet.Timeout) ?? StreamHeaderCodec.DefaultExchangeTimeout, Received(packet.Liveness), DefaultLivenessMode, !AutomaticallyAcknowledgeRequests, packet.ResponseTopic, null, CreateEntry);
+            exchange = new(this, packet.CorrelationId, RequireCompleteStream, StreamBufferLimit, Received(packet.Timeout) ?? StreamHeaderCodec.DefaultExchangeTimeout, Received(packet.Liveness), DefaultLivenessMode, packet.ResponseTopic, null);
             Decision begun = exchange.Begin(packet, atCapacity);
             if (begun == default)
             {
@@ -348,24 +339,24 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             if (begun.Effect == Effect.Deliver)
             {
                 RequestStreamMetadata metadata = new(message, packet.CorrelationId, FullTopicPattern);
-                ExchangeHandle<TReq, TResp, ReceivedStreamingExtendedRequest<TReq>> started = exchange;
+                ExchangeHandle<TReq, TResp> started = exchange;
                 started.Run(() => OnStreamingCommandReceived(started.Entries, metadata, started));
             }
 
-            exchange.Apply(packet, begun, args);
+            exchange.Apply(packet, begun);
             return Task.CompletedTask;
         }
 
         private Task OnSessionLostAsync(MqttClientDisconnectedEventArgs args)
         {
             AkriMqttException error = StreamingErrors.SessionLost(args);
-            List<ExchangeHandle<TReq, TResp, ReceivedStreamingExtendedRequest<TReq>>> running;
+            List<ExchangeHandle<TReq, TResp>> running;
             lock (_lock)
             {
                 running = [.. _exchanges.Values];
             }
 
-            foreach (ExchangeHandle<TReq, TResp, ReceivedStreamingExtendedRequest<TReq>> exchange in running)
+            foreach (ExchangeHandle<TReq, TResp> exchange in running)
             {
                 exchange.End(error);
             }

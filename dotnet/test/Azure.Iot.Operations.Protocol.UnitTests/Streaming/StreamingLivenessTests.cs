@@ -329,7 +329,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.Equal(["d:0", "c:1:last"], fakeInvoker.Streams(TapResponses));
         }
 
-        private static async IAsyncEnumerable<StreamingExtendedResponse<string>> EndAfter(Task gate)
+        private static async IAsyncEnumerable<StreamEntry<string>> EndAfter(Task gate)
         {
             try
             {
@@ -342,7 +342,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             yield break;
         }
 
-        private static async IAsyncEnumerable<StreamingExtendedRequest<string>> SecondThenOpen(Task second, [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        private static async IAsyncEnumerable<StreamEntry<string>> SecondThenOpen(Task second, [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
             yield return new("r0");
             await second;
@@ -350,7 +350,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             await Task.Delay(Timeout.Infinite, cancellationToken);
         }
 
-        private static async IAsyncEnumerable<StreamingExtendedResponse<string>> RespondThenWait(Task respond, [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        private static async IAsyncEnumerable<StreamEntry<string>> RespondThenWait(Task respond, [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
             await respond;
             yield return new("first");
