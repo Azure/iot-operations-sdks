@@ -1,7 +1,6 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using Azure.Iot.Operations.Protocol.Events;
@@ -239,52 +238,5 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
 
             return message;
         }
-    }
-
-    // Holds the PUBACK of the messages hold selects until Release completes, and every SUBACK until SubscribeGate completes.
-    internal sealed class HeldClient(IMqttPubSubClient inner, Func<MqttApplicationMessage, bool> hold, ConcurrentQueue<string> log) : IMqttPubSubClient
-    {
-        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        public event Func<MqttApplicationMessageReceivedEventArgs, Task>? ApplicationMessageReceivedAsync
-        {
-            add => inner.ApplicationMessageReceivedAsync += value;
-            remove => inner.ApplicationMessageReceivedAsync -= value;
-        }
-
-        public string? ClientId => inner.ClientId;
-
-        public MqttProtocolVersion ProtocolVersion => inner.ProtocolVersion;
-
-        public async Task<MqttClientPublishResult> PublishAsync(MqttApplicationMessage applicationMessage, CancellationToken cancellationToken = default)
-        {
-            MqttClientPublishResult result = await inner.PublishAsync(applicationMessage, cancellationToken);
-            if (hold(applicationMessage))
-            {
-                await Release.Task;
-                log.Enqueue($"accepted {StreamingKit.WithoutProducer(StreamingKit.Property(applicationMessage, AkriSystemProperties.Stream))}");
-            }
-
-            return result;
-        }
-
-        public Task SubscribeGate { get; init; } = Task.CompletedTask;
-
-        public async Task<MqttClientSubscribeResult> SubscribeAsync(MqttClientSubscribeOptions options, CancellationToken cancellationToken = default)
-        {
-            MqttClientSubscribeResult result = await inner.SubscribeAsync(options, cancellationToken);
-            await SubscribeGate.WaitAsync(cancellationToken);
-            return result;
-        }
-
-        public Task<MqttClientUnsubscribeResult> UnsubscribeAsync(MqttClientUnsubscribeOptions options, CancellationToken cancellationToken = default) => inner.UnsubscribeAsync(options, cancellationToken);
-
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
-
-        public ValueTask DisposeAsync(bool disposing) => ValueTask.CompletedTask;
-
-        public ValueTask DisposeAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
-
-        public ValueTask DisposeAsync(bool disposing, CancellationToken cancellationToken) => ValueTask.CompletedTask;
     }
 }

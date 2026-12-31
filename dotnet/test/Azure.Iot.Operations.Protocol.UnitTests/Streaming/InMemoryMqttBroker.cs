@@ -137,6 +137,12 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
 
         public MqttProtocolVersion ProtocolVersion => MqttProtocolVersion.V500;
 
+        // Runs after the broker took a message and before its PUBACK, so that a test can hold the PUBACK back.
+        internal Func<MqttApplicationMessage, CancellationToken, Task>? BeforePuback { get; set; }
+
+        // Every SUBACK waits for this task.
+        internal Task SubscribeGate { get; set; } = Task.CompletedTask;
+
         internal HashSet<string> Subscriptions { get; } = [];
 
         internal ChannelWriter<MqttApplicationMessage> Inbox => _inbox.Writer;
@@ -151,16 +157,23 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             }
         }
 
-        public Task<MqttClientPublishResult> PublishAsync(MqttApplicationMessage applicationMessage, CancellationToken cancellationToken = default)
+        public async Task<MqttClientPublishResult> PublishAsync(MqttApplicationMessage applicationMessage, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            return Task.FromResult(new MqttClientPublishResult(0, _broker.Publish(applicationMessage), string.Empty, []));
+            MqttClientPublishReasonCode reason = _broker.Publish(applicationMessage);
+            if (BeforePuback != null)
+            {
+                await BeforePuback(applicationMessage, cancellationToken).ConfigureAwait(false);
+            }
+
+            return new MqttClientPublishResult(0, reason, string.Empty, []);
         }
 
-        public Task<MqttClientSubscribeResult> SubscribeAsync(MqttClientSubscribeOptions options, CancellationToken cancellationToken = default)
+        public async Task<MqttClientSubscribeResult> SubscribeAsync(MqttClientSubscribeOptions options, CancellationToken cancellationToken = default)
         {
             _broker.ChangeSubscriptions(() => Subscriptions.UnionWith(options.TopicFilters.Select(f => f.Topic)));
-            return Task.FromResult(new MqttClientSubscribeResult(0, [.. options.TopicFilters.Select(f => new MqttClientSubscribeResultItem(f, MqttClientSubscribeReasonCode.GrantedQoS1))], string.Empty, []));
+            await SubscribeGate.WaitAsync(cancellationToken);
+            return new MqttClientSubscribeResult(0, [.. options.TopicFilters.Select(f => new MqttClientSubscribeResultItem(f, MqttClientSubscribeReasonCode.GrantedQoS1))], string.Empty, []);
         }
 
         public Task<MqttClientUnsubscribeResult> UnsubscribeAsync(MqttClientUnsubscribeOptions options, CancellationToken cancellationToken = default)

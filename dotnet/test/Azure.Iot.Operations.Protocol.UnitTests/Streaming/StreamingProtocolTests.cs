@@ -386,14 +386,16 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             InMemoryMqttBroker broker = new();
             await using Executor executor = new(new(), await broker.ConnectClientAsync("executor")) { OnStreamingCommandReceived = (_, _) => Responses() };
             await executor.StartAsync();
-            HeldClient client = new(await broker.ConnectClientAsync("invoker"), m => Property(m, AkriSystemProperties.Stream)!.Contains(":last:", StringComparison.Ordinal), new());
+            TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            InMemoryMqttClient client = await broker.ConnectClientAsync("invoker");
+            client.BeforePuback = (message, _) => Property(message, AkriSystemProperties.Stream)!.Contains(":last:", StringComparison.Ordinal) ? release.Task : Task.CompletedTask;
             await using Invoker invoker = new(new(), client);
 
             var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(Requests("a"));
             await ReadAllAsync(responses).WaitAsync(Wait);
             await broker.WaitForIdleAsync();
             Assert.False(exchange.Completion.IsCompleted);
-            client.Release.TrySetResult();
+            release.TrySetResult();
 
             await exchange.Completion.WaitAsync(Wait);
         }
@@ -462,12 +464,23 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         {
             InMemoryMqttBroker broker = new();
             ManualTimeProvider time = new();
-            UnackedClient client = new(await broker.ConnectClientAsync("invoker"));
+            TaskCompletionSource published = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            InMemoryMqttClient client = await broker.ConnectClientAsync("invoker");
+            client.BeforePuback = (_, cancellationToken) =>
+            {
+                // Unlike Task.Delay, this resumes the publish inline when canceled.
+                TaskCompletionSource puback = new();
+                cancellationToken.Register(() => puback.TrySetCanceled(cancellationToken));
+                published.TrySetResult();
+                return puback.Task;
+            };
             await using Invoker invoker = new(new(), client) { TimeProvider = time };
 
             Task call = invoker.InvokeStreamingCommandAsync(Requests("a"), exchangeTimeout: TimeSpan.FromSeconds(10));
-            await client.Published.Task.WaitAsync(Wait);
-            time.Advance(TimeSpan.FromSeconds(10));
+            await published.Task.WaitAsync(Wait);
+
+            // On the thread pool, as a real timer; on the test's own context the client would not resume inline.
+            await Task.Run(() => time.Advance(TimeSpan.FromSeconds(10)));
 
             AkriMqttException error = await Assert.ThrowsAsync<AkriMqttException>(() => call.WaitAsync(Wait));
             Assert.Equal((AkriMqttErrorKind.Timeout, "ExchangeTimeout"), (error.Kind, error.TimeoutName));
@@ -655,7 +668,8 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             InMemoryMqttBroker broker = new();
             WireTap tap = await WireTap.CreateAsync(broker, Topic);
             TaskCompletionSource subscribed = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            HeldClient client = new(await broker.ConnectClientAsync("invoker"), _ => false, new()) { SubscribeGate = subscribed.Task };
+            InMemoryMqttClient client = await broker.ConnectClientAsync("invoker");
+            client.SubscribeGate = subscribed.Task;
             Invoker invoker = new(new(), client);
 
             Task invocation = invoker.InvokeStreamingCommandAsync(Requests("a"));
@@ -675,12 +689,16 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         {
             InMemoryMqttBroker broker = new();
             WireTap tap = await WireTap.CreateAsync(broker, Topic);
-            HeldClient client = new(await broker.ConnectClientAsync("invoker"), _ => false, new()) { SubscribeGate = stage == "subscribe" ? new TaskCompletionSource().Task : Task.CompletedTask };
+            InMemoryMqttClient client = await broker.ConnectClientAsync("invoker");
             await using Invoker invoker = new(new(), client);
             using CancellationTokenSource canceled = new();
             if (stage == "before")
             {
                 await canceled.CancelAsync();
+            }
+            else
+            {
+                client.SubscribeGate = new TaskCompletionSource().Task;
             }
 
             Task invocation = invoker.InvokeStreamingCommandAsync(Requests("a"), cancellationToken: canceled.Token);
@@ -699,7 +717,9 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             TaskCompletionSource<IExecutorExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
             await using Executor executor = new(new(), await broker.ConnectClientAsync("executor")) { OnStreamingCommandReceived = EchoAndCapture(executorExchange) };
             await executor.StartAsync();
-            HeldClient client = new(await broker.ConnectClientAsync("invoker"), IsFirst, new());
+            TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            InMemoryMqttClient client = await broker.ConnectClientAsync("invoker");
+            client.BeforePuback = (message, _) => IsFirst(message) ? release.Task : Task.CompletedTask;
             await using Invoker invoker = new(new(), client);
             using CancellationTokenSource canceled = new();
 
@@ -709,7 +729,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
 
             Assert.Equal(AkriMqttErrorKind.Cancellation, (await Assert.ThrowsAsync<AkriMqttException>(() => call.WaitAsync(Wait))).Kind);
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => executorSide.Completion.WaitAsync(Wait));
-            client.Release.TrySetResult();
+            release.TrySetResult();
         }
 
         // The defaults apply to a call without an exchange timeout, and to the reply for an exchange the executor did not start.
@@ -838,42 +858,6 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             public TimeSpan Step { get; set; }
 
             public override DateTimeOffset GetUtcNow() => base.GetUtcNow() + Step;
-        }
-
-        // Never acknowledges a publish, and completes it inline when its token is canceled.
-        private sealed class UnackedClient(IMqttPubSubClient inner) : IMqttPubSubClient
-        {
-            public TaskCompletionSource Published { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-            public event Func<MqttApplicationMessageReceivedEventArgs, Task>? ApplicationMessageReceivedAsync
-            {
-                add => inner.ApplicationMessageReceivedAsync += value;
-                remove => inner.ApplicationMessageReceivedAsync -= value;
-            }
-
-            public string? ClientId => inner.ClientId;
-
-            public MqttProtocolVersion ProtocolVersion => inner.ProtocolVersion;
-
-            public Task<MqttClientPublishResult> PublishAsync(MqttApplicationMessage applicationMessage, CancellationToken cancellationToken = default)
-            {
-                TaskCompletionSource<MqttClientPublishResult> puback = new();
-                cancellationToken.Register(() => puback.TrySetCanceled(cancellationToken));
-                Published.TrySetResult();
-                return puback.Task;
-            }
-
-            public Task<MqttClientSubscribeResult> SubscribeAsync(MqttClientSubscribeOptions options, CancellationToken cancellationToken = default) => inner.SubscribeAsync(options, cancellationToken);
-
-            public Task<MqttClientUnsubscribeResult> UnsubscribeAsync(MqttClientUnsubscribeOptions options, CancellationToken cancellationToken = default) => inner.UnsubscribeAsync(options, cancellationToken);
-
-            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
-
-            public ValueTask DisposeAsync(bool disposing) => ValueTask.CompletedTask;
-
-            public ValueTask DisposeAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
-
-            public ValueTask DisposeAsync(bool disposing, CancellationToken cancellationToken) => ValueTask.CompletedTask;
         }
 
         [CommandTopic(Topic)]

@@ -295,7 +295,16 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         {
             InMemoryMqttBroker broker = new();
             ConcurrentQueue<string> log = new();
-            HeldClient executorClient = new(await broker.ConnectClientAsync("executor"), m => WithoutProducer(Property(m, AkriSystemProperties.Stream)) == "d:0", log);
+            TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            InMemoryMqttClient executorClient = await broker.ConnectClientAsync("executor");
+            executorClient.BeforePuback = async (message, _) =>
+            {
+                if (WithoutProducer(Property(message, AkriSystemProperties.Stream)) == "d:0")
+                {
+                    await release.Task;
+                    log.Enqueue("accepted d:0");
+                }
+            };
             await using Executor executor = new(new(), executorClient) { OnStreamingCommandReceived = (_, _) => LoggedResponses(3, log) };
             await executor.StartAsync();
             await using Invoker invoker = new(new(), await broker.ConnectClientAsync("invoker"));
@@ -304,7 +313,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             await using IAsyncEnumerator<StreamEntry<string>> entries = responses.GetAsyncEnumerator();
             Assert.True(await entries.MoveNextAsync().AsTask().WaitAsync(Wait));
             await broker.WaitForIdleAsync();
-            executorClient.Release.TrySetResult();
+            release.TrySetResult();
             while (await entries.MoveNextAsync().AsTask().WaitAsync(Wait))
             {
             }
