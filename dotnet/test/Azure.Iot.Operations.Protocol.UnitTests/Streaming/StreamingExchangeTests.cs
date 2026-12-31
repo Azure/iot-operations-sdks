@@ -204,7 +204,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         public async Task ResponseStreamFailureReachesTheInvoker(string failure, int entriesBefore)
         {
             InMemoryMqttBroker broker = new();
-            TaskCompletionSource<IExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource<IExecutorExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
             await using Executor executor = new(new(), await broker.ConnectClientAsync("executor"))
             {
                 OnStreamingCommandReceived = (_, exchange) =>
@@ -244,7 +244,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         public async Task InvokerBufferOverflowEndsTheExchange()
         {
             InMemoryMqttBroker broker = new();
-            TaskCompletionSource<IExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource<IExecutorExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
             await using Executor executor = new(new(), await broker.ConnectClientAsync("executor"))
             {
                 OnStreamingCommandReceived = (_, exchange) =>

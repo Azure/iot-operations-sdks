@@ -14,38 +14,6 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests;
 // an entry arrives while it is full. A consumer that needs to set the pace asks for batches on the request stream.
 public partial class StreamingPocTests
 {
-    [CommandTopic("rpc/streaming/poc/flow/pacing")]
-    private sealed class PacingInvoker(ApplicationContext appContext, IMqttPubSubClient mqttClient)
-        : StreamingCommandInvoker<string, string>(appContext, mqttClient, "pacing", new Utf8JsonSerializer());
-
-    [CommandTopic("rpc/streaming/poc/flow/pacing")]
-    private sealed class PacingExecutor(ApplicationContext appContext, IMqttPubSubClient mqttClient)
-        : StreamingCommandExecutor<string, string>(appContext, mqttClient, "pacing", new Utf8JsonSerializer());
-
-    [CommandTopic("rpc/streaming/poc/flow/invokeroverflow")]
-    private sealed class InvokerOverflowInvoker(ApplicationContext appContext, IMqttPubSubClient mqttClient)
-        : StreamingCommandInvoker<string, string>(appContext, mqttClient, "invokeroverflow", new Utf8JsonSerializer());
-
-    [CommandTopic("rpc/streaming/poc/flow/invokeroverflow")]
-    private sealed class InvokerOverflowExecutor(ApplicationContext appContext, IMqttPubSubClient mqttClient)
-        : StreamingCommandExecutor<string, string>(appContext, mqttClient, "invokeroverflow", new Utf8JsonSerializer());
-
-    [CommandTopic("rpc/streaming/poc/flow/executoroverflow")]
-    private sealed class ExecutorOverflowInvoker(ApplicationContext appContext, IMqttPubSubClient mqttClient)
-        : StreamingCommandInvoker<string, string>(appContext, mqttClient, "executoroverflow", new Utf8JsonSerializer());
-
-    [CommandTopic("rpc/streaming/poc/flow/executoroverflow")]
-    private sealed class ExecutorOverflowExecutor(ApplicationContext appContext, IMqttPubSubClient mqttClient)
-        : StreamingCommandExecutor<string, string>(appContext, mqttClient, "executoroverflow", new Utf8JsonSerializer());
-
-    [CommandTopic("rpc/streaming/poc/flow/pull")]
-    private sealed class PullInvoker(ApplicationContext appContext, IMqttPubSubClient mqttClient)
-        : StreamingCommandInvoker<string, string>(appContext, mqttClient, "pull", new Utf8JsonSerializer());
-
-    [CommandTopic("rpc/streaming/poc/flow/pull")]
-    private sealed class PullExecutor(ApplicationContext appContext, IMqttPubSubClient mqttClient)
-        : StreamingCommandExecutor<string, string>(appContext, mqttClient, "pull", new Utf8JsonSerializer());
-
     // The executor's handler produces entries as fast as it is asked. The SDK asks for entry i only after the broker
     // accepted entry i-1, so the producer never runs ahead of the broker.
     [Fact]
@@ -53,7 +21,6 @@ public partial class StreamingPocTests
     {
         const int count = 20;
         LogScenario($"SCENARIO flow control, producer pacing: the executor's handler yields {count} entries; each is taken only after the broker accepted the previous one.");
-        ApplicationContext appContext = new();
         await using MqttSessionClient executorClient = await ClientFactory.CreateSessionClientFromEnvAsync();
         await using MqttSessionClient invokerClient = await ClientFactory.CreateSessionClientFromEnvAsync();
 
@@ -67,15 +34,15 @@ public partial class StreamingPocTests
             }
         }
 
-        // The SDK no longer logs, so the executor's PUBACKs are recorded by wrapping its MQTT client.
+        // Records when the broker accepts each response, by wrapping the executor's MQTT client.
         PubAckRecordingClient recordingClient = new(executorClient, Record);
-        await using PacingExecutor executor = new(appContext, recordingClient)
+        await using PocExecutor executor = new(recordingClient)
         {
             OnStreamingCommandReceived = (requests, _) => RecordedProducer(requests, count, Record),
         };
         await executor.StartAsync();
 
-        await using PacingInvoker invoker = new(appContext, invokerClient);
+        await using PocInvoker invoker = new(invokerClient);
 
         List<string> received = new();
         await foreach (string item in invoker.ExecuteStreamingAsync("go"))
@@ -122,14 +89,13 @@ public partial class StreamingPocTests
         const int bufferLimit = 5;
         const int wouldProduce = 50;
         LogScenario($"SCENARIO flow control, invoker overflow: the caller doesn't read; its buffer holds {bufferLimit} responses; entry {bufferLimit} ends the exchange with Overflow (429).");
-        ApplicationContext appContext = new();
         await using MqttSessionClient executorClient = await ClientFactory.CreateSessionClientFromEnvAsync();
         await using MqttSessionClient invokerClient = await ClientFactory.CreateSessionClientFromEnvAsync();
 
         TaskCompletionSource<IExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
         int produced = 0;
 
-        await using InvokerOverflowExecutor executor = new(appContext, executorClient)
+        await using PocExecutor executor = new(executorClient)
         {
             OnStreamingCommandReceived = (requests, exchange) =>
             {
@@ -139,7 +105,7 @@ public partial class StreamingPocTests
         };
         await executor.StartAsync();
 
-        await using InvokerOverflowInvoker invoker = new(appContext, invokerClient) { StreamBufferLimit = bufferLimit };
+        await using PocInvoker invoker = new(invokerClient) { StreamBufferLimit = bufferLimit };
 
         var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(OneRequest("tags"), exchangeTimeout: TimeSpan.FromMinutes(1));
 
@@ -194,13 +160,12 @@ public partial class StreamingPocTests
         const int bufferLimit = 3;
         const int wouldSend = 20;
         LogScenario($"SCENARIO flow control, executor overflow: the handler doesn't read; its buffer holds {bufferLimit} requests; request {bufferLimit} ends the exchange with Overflow (429).");
-        ApplicationContext appContext = new();
         await using MqttSessionClient executorClient = await ClientFactory.CreateSessionClientFromEnvAsync();
         await using MqttSessionClient invokerClient = await ClientFactory.CreateSessionClientFromEnvAsync();
 
         TaskCompletionSource<(IAsyncEnumerable<StreamEntry<string>> Requests, IExchangeHandle Exchange)> handlerArguments = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        await using ExecutorOverflowExecutor executor = new(appContext, executorClient)
+        await using PocExecutor executor = new(executorClient)
         {
             OnStreamingCommandReceived = (requests, exchange) =>
             {
@@ -212,7 +177,7 @@ public partial class StreamingPocTests
         };
         await executor.StartAsync();
 
-        await using ExecutorOverflowInvoker invoker = new(appContext, invokerClient);
+        await using PocInvoker invoker = new(invokerClient);
 
         int pulled = 0;
         var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(
@@ -284,17 +249,16 @@ public partial class StreamingPocTests
         const int batchSize = 5;
         const int batches = 6;
         LogScenario($"SCENARIO flow control, consumer-paced pull: the invoker asks for {batches} batches of {batchSize}; its buffer holds one batch; a slow reader never overflows.");
-        ApplicationContext appContext = new();
         await using MqttSessionClient executorClient = await ClientFactory.CreateSessionClientFromEnvAsync();
         await using MqttSessionClient invokerClient = await ClientFactory.CreateSessionClientFromEnvAsync();
 
-        await using PullExecutor executor = new(appContext, executorClient)
+        await using PocExecutor executor = new(executorClient)
         {
             OnStreamingCommandReceived = (requests, _) => AnswerBatches(requests),
         };
         await executor.StartAsync();
 
-        await using PullInvoker invoker = new(appContext, invokerClient) { StreamBufferLimit = batchSize };
+        await using PocInvoker invoker = new(invokerClient) { StreamBufferLimit = batchSize };
 
         using SemaphoreSlim batchConsumed = new(0);
         var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(
@@ -324,17 +288,16 @@ public partial class StreamingPocTests
         const int batchSize = 5;
         const int total = 23;
         LogScenario($"SCENARIO flow control, batch-pull shortcut: the invoker pulls {total} items in batches of {batchSize}; its buffer holds one batch; a slow reader never overflows.");
-        ApplicationContext appContext = new();
         await using MqttSessionClient executorClient = await ClientFactory.CreateSessionClientFromEnvAsync();
         await using MqttSessionClient invokerClient = await ClientFactory.CreateSessionClientFromEnvAsync();
 
-        await using PullExecutor executor = new(appContext, executorClient)
+        await using PocExecutor executor = new(executorClient)
         {
             OnStreamingCommandReceived = (requests, _) => AnswerBatchesUntil(requests, total),
         };
         await executor.StartAsync();
 
-        await using PullInvoker invoker = new(appContext, invokerClient) { StreamBufferLimit = batchSize };
+        await using PocInvoker invoker = new(invokerClient) { StreamBufferLimit = batchSize };
 
         List<string> received = new();
         await foreach (string item in invoker.ExecuteStreamingBatchedAsync(

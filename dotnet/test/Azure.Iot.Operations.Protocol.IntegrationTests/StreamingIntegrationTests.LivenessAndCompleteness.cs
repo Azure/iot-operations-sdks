@@ -17,52 +17,6 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
     // topic token so concurrent runs against the same broker never share a topic or a shared-subscription group.
     public partial class StreamingIntegrationTests
     {
-        [CommandTopic("rpc/streaming/it/liveness/{testId}")]
-        internal sealed class LivenessItInvoker(ApplicationContext applicationContext, IMqttPubSubClient mqttClient)
-            : StreamingCommandInvoker<string, string>(applicationContext, mqttClient, "livenessIt", new Utf8JsonSerializer());
-
-        [CommandTopic("rpc/streaming/it/liveness/{testId}")]
-        internal sealed class LivenessItExecutor(ApplicationContext applicationContext, IMqttPubSubClient mqttClient)
-            : StreamingCommandExecutor<string, string>(applicationContext, mqttClient, "livenessIt", new Utf8JsonSerializer());
-
-        [CommandTopic("rpc/streaming/it/timeout/{testId}")]
-        internal sealed class TimeoutItInvoker(ApplicationContext applicationContext, IMqttPubSubClient mqttClient)
-            : StreamingCommandInvoker<string, string>(applicationContext, mqttClient, "timeoutIt", new Utf8JsonSerializer());
-
-        [CommandTopic("rpc/streaming/it/timeout/{testId}")]
-        internal sealed class TimeoutItExecutor(ApplicationContext applicationContext, IMqttPubSubClient mqttClient)
-            : StreamingCommandExecutor<string, string>(applicationContext, mqttClient, "timeoutIt", new Utf8JsonSerializer());
-
-        [CommandTopic("rpc/streaming/it/complete/{testId}")]
-        [CompleteDelivery]
-        internal sealed class CompleteDeliveryItInvoker(ApplicationContext applicationContext, IMqttPubSubClient mqttClient)
-            : StreamingCommandInvoker<string, string>(applicationContext, mqttClient, "completeIt", new Utf8JsonSerializer());
-
-        [CommandTopic("rpc/streaming/it/complete/{testId}")]
-        [CompleteDelivery]
-        internal sealed class CompleteDeliveryItExecutor(ApplicationContext applicationContext, IMqttPubSubClient mqttClient)
-            : StreamingCommandExecutor<string, string>(applicationContext, mqttClient, "completeIt", new Utf8JsonSerializer());
-
-        [CommandTopic("rpc/streaming/it/failover-strict/{testId}")]
-        [CompleteDelivery]
-        internal sealed class StrictFailoverItInvoker(ApplicationContext applicationContext, IMqttPubSubClient mqttClient)
-            : StreamingCommandInvoker<string, string>(applicationContext, mqttClient, "failoverStrictIt", new Utf8JsonSerializer());
-
-        [CommandTopic("rpc/streaming/it/failover-strict/{testId}")]
-        [CompleteDelivery]
-        [ServiceGroupId("failover-strict")]
-        internal sealed class StrictFailoverItExecutor(ApplicationContext applicationContext, IMqttPubSubClient mqttClient)
-            : StreamingCommandExecutor<string, string>(applicationContext, mqttClient, "failoverStrictIt", new Utf8JsonSerializer());
-
-        [CommandTopic("rpc/streaming/it/failover-permissive/{testId}")]
-        internal sealed class PermissiveFailoverItInvoker(ApplicationContext applicationContext, IMqttPubSubClient mqttClient)
-            : StreamingCommandInvoker<string, string>(applicationContext, mqttClient, "failoverPermissiveIt", new Utf8JsonSerializer());
-
-        [CommandTopic("rpc/streaming/it/failover-permissive/{testId}")]
-        [ServiceGroupId("failover-permissive")]
-        internal sealed class PermissiveFailoverItExecutor(ApplicationContext applicationContext, IMqttPubSubClient mqttClient)
-            : StreamingCommandExecutor<string, string>(applicationContext, mqttClient, "failoverPermissiveIt", new Utf8JsonSerializer());
-
         // An executor in automatic liveness mode stays silent for longer than 3x the liveness interval before producing; only
         // its SDK-generated c:0:alive heartbeats, relayed by the broker, keep the invoker's liveness timer from firing.
         [Fact]
@@ -74,18 +28,16 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
 
             await using MqttSessionClient invokerMqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
             await using MqttSessionClient executorMqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
-            await using WireTap responseTap = await WireTap.CreateAsync($"clients/{invokerMqttClient.ClientId}/rpc/streaming/it/liveness/{testId}");
+            await using WireTap responseTap = await WireTap.CreateAsync($"clients/{invokerMqttClient.ClientId}/rpc/streaming/it/{testId}");
 
-            await using LivenessItExecutor executor = new(new(), executorMqttClient)
+            await using TestExecutor executor = new(executorMqttClient, testId)
             {
                 DefaultHeartbeatMode = HeartbeatMode.Automatic,
                 OnStreamingCommandReceived = (_, exchange) => QuietThenRespond(quietPeriod, 3, exchange.CancellationToken),
             };
-            executor.TopicTokenMap["testId"] = testId;
             await executor.StartAsync();
 
-            await using LivenessItInvoker invoker = new(new(), invokerMqttClient);
-            invoker.TopicTokenMap["testId"] = testId;
+            await using TestInvoker invoker = new(invokerMqttClient, testId);
 
             Stopwatch elapsed = Stopwatch.StartNew();
             var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(
@@ -127,12 +79,12 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
 
             await using MqttSessionClient invokerMqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
             await using MqttSessionClient executorMqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
-            await using WireTap requestTap = await WireTap.CreateAsync($"rpc/streaming/it/liveness/{testId}");
-            await using WireTap responseTap = await WireTap.CreateAsync($"clients/{invokerMqttClient.ClientId}/rpc/streaming/it/liveness/{testId}");
+            await using WireTap requestTap = await WireTap.CreateAsync($"rpc/streaming/it/{testId}");
+            await using WireTap responseTap = await WireTap.CreateAsync($"clients/{invokerMqttClient.ClientId}/rpc/streaming/it/{testId}");
 
             TaskCompletionSource<IExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            await using LivenessItExecutor executor = new(new(), executorMqttClient)
+            await using TestExecutor executor = new(executorMqttClient, testId)
             {
                 DefaultHeartbeatMode = HeartbeatMode.Automatic,
                 OnStreamingCommandReceived = (_, exchange) =>
@@ -142,11 +94,9 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
                     return RespondOnceReportProgressThenHang(exchange);
                 },
             };
-            executor.TopicTokenMap["testId"] = testId;
             await executor.StartAsync();
 
-            await using LivenessItInvoker invoker = new(new(), invokerMqttClient);
-            invoker.TopicTokenMap["testId"] = testId;
+            await using TestInvoker invoker = new(invokerMqttClient, testId);
 
             var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(
                 GetStringRequestStream(1),
@@ -191,12 +141,12 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
 
             await using MqttSessionClient invokerMqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
             await using MqttSessionClient executorMqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
-            await using WireTap requestTap = await WireTap.CreateAsync($"rpc/streaming/it/timeout/{testId}");
-            await using WireTap responseTap = await WireTap.CreateAsync($"clients/{invokerMqttClient.ClientId}/rpc/streaming/it/timeout/{testId}");
+            await using WireTap requestTap = await WireTap.CreateAsync($"rpc/streaming/it/{testId}");
+            await using WireTap responseTap = await WireTap.CreateAsync($"clients/{invokerMqttClient.ClientId}/rpc/streaming/it/{testId}");
 
             TaskCompletionSource<IExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            await using TimeoutItExecutor executor = new(new(), executorMqttClient)
+            await using TestExecutor executor = new(executorMqttClient, testId)
             {
                 OnStreamingCommandReceived = (_, exchange) =>
                 {
@@ -204,11 +154,9 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
                     return RespondOnceThenStall(exchange.CancellationToken);
                 },
             };
-            executor.TopicTokenMap["testId"] = testId;
             await executor.StartAsync();
 
-            await using TimeoutItInvoker invoker = new(new(), invokerMqttClient);
-            invoker.TopicTokenMap["testId"] = testId;
+            await using TestInvoker invoker = new(invokerMqttClient, testId);
 
             Stopwatch elapsed = Stopwatch.StartNew();
             var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(GetStringRequestStream(1), exchangeTimeout: TimeSpan.FromSeconds(2));
@@ -244,16 +192,14 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             await using MqttSessionClient invokerMqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
             await using MqttSessionClient executorMqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
 
-            await using CompleteDeliveryItExecutor executor = new(new(), executorMqttClient)
+            await using CompleteDeliveryExecutor executor = new(executorMqttClient, testId)
             {
                 OnStreamingCommandReceived = (requests, exchange) => EchoUnlessEmptyRequested(requests, exchange.CancellationToken),
             };
-            executor.TopicTokenMap["testId"] = testId;
             Assert.True(executor.RequireCompleteStream);
             await executor.StartAsync();
 
-            await using CompleteDeliveryItInvoker invoker = new(new(), invokerMqttClient);
-            invoker.TopicTokenMap["testId"] = testId;
+            await using CompleteDeliveryInvoker invoker = new(invokerMqttClient, testId);
             Assert.True(invoker.RequireCompleteStream);
 
             // (a) A multi-entry exchange completes under strict completeness on both sides.
@@ -275,12 +221,12 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             Assert.Empty(emptyReceived);
 
             // (c) Strict completeness cannot be turned off for a complete-delivery command, on either side.
-            AkriMqttException invokerConfigError = Assert.Throws<AkriMqttException>(() => new CompleteDeliveryItInvoker(new(), invokerMqttClient) { RequireCompleteStream = false });
+            AkriMqttException invokerConfigError = Assert.Throws<AkriMqttException>(() => new CompleteDeliveryInvoker(invokerMqttClient) { RequireCompleteStream = false });
             Assert.Equal(AkriMqttErrorKind.ConfigurationInvalid, invokerConfigError.Kind);
             Assert.True(invokerConfigError.IsShallow);
             Assert.False(invokerConfigError.IsRemote);
 
-            AkriMqttException executorConfigError = Assert.Throws<AkriMqttException>(() => new CompleteDeliveryItExecutor(new(), executorMqttClient)
+            AkriMqttException executorConfigError = Assert.Throws<AkriMqttException>(() => new CompleteDeliveryExecutor(executorMqttClient)
             {
                 OnStreamingCommandReceived = (_, _) => throw new InvalidOperationException("never invoked"),
                 RequireCompleteStream = false,
@@ -300,32 +246,31 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             await using MqttSessionClient invokerMqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
             await using MqttSessionClient executor1MqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
             await using MqttSessionClient executor2MqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
-            await using WireTap responseTap = await WireTap.CreateAsync($"clients/{invokerMqttClient.ClientId}/rpc/streaming/it/failover-strict/{testId}");
+            await using WireTap responseTap = await WireTap.CreateAsync($"clients/{invokerMqttClient.ClientId}/rpc/streaming/it/{testId}");
 
             TaskCompletionSource<string> executor1FirstRequest = new(TaskCreationOptions.RunContinuationsAsynchronously);
             TaskCompletionSource releaseSecondRequest = new(TaskCreationOptions.RunContinuationsAsynchronously);
             int executor2Invocations = 0;
 
-            await using StrictFailoverItExecutor executor1 = new(new(), executor1MqttClient)
+            await using CompleteDeliveryExecutor executor1 = new(executor1MqttClient, testId)
             {
+                ServiceGroupId = "failover",
                 OnStreamingCommandReceived = (requests, exchange) => TakeFirstRequestThenStall(requests, executor1FirstRequest, exchange.CancellationToken),
             };
-            executor1.TopicTokenMap["testId"] = testId;
 
-            await using StrictFailoverItExecutor executor2 = new(new(), executor2MqttClient)
+            await using CompleteDeliveryExecutor executor2 = new(executor2MqttClient, testId)
             {
+                ServiceGroupId = "failover",
                 OnStreamingCommandReceived = (_, _) =>
                 {
                     Interlocked.Increment(ref executor2Invocations);
                     return GetStringResponseStream(1);
                 },
             };
-            executor2.TopicTokenMap["testId"] = testId;
 
             await executor1.StartAsync();
 
-            await using StrictFailoverItInvoker invoker = new(new(), invokerMqttClient);
-            invoker.TopicTokenMap["testId"] = testId;
+            await using CompleteDeliveryInvoker invoker = new(invokerMqttClient, testId);
 
             var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(
                 GetTwoRequestsSecondGated(releaseSecondRequest),
@@ -358,7 +303,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
         public async Task PermissiveMode_OrphanedPostLastHeartbeatToReplacementExecutorReturnsIncomplete()
         {
             string testId = Guid.NewGuid().ToString("N");
-            string requestTopic = $"rpc/streaming/it/failover-permissive/{testId}";
+            string requestTopic = $"rpc/streaming/it/{testId}";
 
             await using MqttSessionClient invokerMqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
             await using MqttSessionClient executor1MqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
@@ -373,27 +318,26 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             TaskCompletionSource<int> executor1RequestStreamClosed = new(TaskCreationOptions.RunContinuationsAsynchronously);
             int executor2Invocations = 0;
 
-            await using PermissiveFailoverItExecutor executor1 = new(new(), executor1MqttClient)
+            await using TestExecutor executor1 = new(executor1MqttClient, testId)
             {
+                ServiceGroupId = "failover",
                 OnStreamingCommandReceived = (requests, exchange) => DrainRequestsThenStall(requests, executor1RequestStreamClosed, exchange.CancellationToken),
             };
-            executor1.TopicTokenMap["testId"] = testId;
             Assert.False(executor1.RequireCompleteStream);
 
-            await using PermissiveFailoverItExecutor executor2 = new(new(), executor2MqttClient)
+            await using TestExecutor executor2 = new(executor2MqttClient, testId)
             {
+                ServiceGroupId = "failover",
                 OnStreamingCommandReceived = (_, _) =>
                 {
                     Interlocked.Increment(ref executor2Invocations);
                     return GetStringResponseStream(1);
                 },
             };
-            executor2.TopicTokenMap["testId"] = testId;
 
             await executor1.StartAsync();
 
-            await using PermissiveFailoverItInvoker invoker = new(new(), invokerMqttClient);
-            invoker.TopicTokenMap["testId"] = testId;
+            await using TestInvoker invoker = new(invokerMqttClient, testId);
             Assert.False(invoker.RequireCompleteStream);
 
             var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(

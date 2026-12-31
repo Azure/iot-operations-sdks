@@ -19,21 +19,13 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
     public partial class StreamingIntegrationTests
     {
         // The wire names of the ADR 25 user properties; the SDK's own constants for most of them are internal.
-        private const string CpProtocolVersionProperty = "__protVer";
-        private const string CpStreamProperty = "__stream";
-        private const string CpStatusProperty = "__stat";
-        private const string CpSupportedMajorVersionsProperty = "__supProtMajVer";
-        private const string CpPartitionProperty = "$partition";
+        private const string ProtocolVersionProperty = "__protVer";
+        private const string StreamProperty = "__stream";
+        private const string StatusProperty = "__stat";
+        private const string SupportedMajorVersionsProperty = "__supProtMajVer";
+        private const string PartitionProperty = "$partition";
 
-        private static readonly TimeSpan CpQuietPeriod = TimeSpan.FromSeconds(1);
-
-        [CommandTopic("rpc/streaming/it/nms/{testId}")]
-        internal sealed class NoSubscriberStreamingInvoker(ApplicationContext applicationContext, IMqttPubSubClient mqttClient)
-            : StreamingCommandInvoker<string, string>(applicationContext, mqttClient, "noSubscriber", new Utf8JsonSerializer());
-
-        [CommandTopic("rpc/streaming/it/nms/{testId}")]
-        internal sealed class NoSubscriberStreamingExecutor(ApplicationContext applicationContext, IMqttPubSubClient mqttClient)
-            : StreamingCommandExecutor<string, string>(applicationContext, mqttClient, "noSubscriber", new Utf8JsonSerializer());
+        private static readonly TimeSpan QuietPeriod = TimeSpan.FromSeconds(1);
 
         [CommandTopic("rpc/streaming/it/conc/{testId}/{tenant}/{device}")]
         internal sealed class ConcurrencyStreamingInvoker(ApplicationContext applicationContext, IMqttPubSubClient mqttClient)
@@ -45,33 +37,13 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
         internal sealed class ConcurrencyStreamingExecutor(ApplicationContext applicationContext, IMqttPubSubClient mqttClient)
             : StreamingCommandExecutor<string, string>(applicationContext, mqttClient, "concurrency", new Utf8JsonSerializer());
 
-        [CommandTopic("rpc/streaming/it/sl/{testId}")]
-        internal sealed class SessionLostStreamingInvoker(ApplicationContext applicationContext, IMqttPubSubClient mqttClient)
-            : StreamingCommandInvoker<string, string>(applicationContext, mqttClient, "sessionLost", new Utf8JsonSerializer());
-
-        [CommandTopic("rpc/streaming/it/sl/{testId}")]
-        internal sealed class SessionLostStreamingExecutor(ApplicationContext applicationContext, IMqttPubSubClient mqttClient)
-            : StreamingCommandExecutor<string, string>(applicationContext, mqttClient, "sessionLost", new Utf8JsonSerializer());
-
-        [CommandTopic("rpc/streaming/it/viol/{testId}")]
-        internal sealed class ViolationStreamingExecutor(ApplicationContext applicationContext, IMqttPubSubClient mqttClient)
-            : StreamingCommandExecutor<string, string>(applicationContext, mqttClient, "violation", new Utf8JsonSerializer());
-
-        [CommandTopic("rpc/streaming/it/coexist/{testId}")]
+        [CommandTopic("rpc/streaming/it/{testId}")]
         internal sealed class CoexistUnaryInvoker(ApplicationContext applicationContext, IMqttPubSubClient mqttClient)
             : CommandInvoker<string, string>(applicationContext, mqttClient, "coexistUnary", new Utf8JsonSerializer());
 
-        [CommandTopic("rpc/streaming/it/coexist/{testId}")]
+        [CommandTopic("rpc/streaming/it/{testId}")]
         internal sealed class CoexistUnaryExecutor(ApplicationContext applicationContext, IMqttPubSubClient mqttClient)
             : CommandExecutor<string, string>(applicationContext, mqttClient, "coexistUnary", new Utf8JsonSerializer());
-
-        [CommandTopic("rpc/streaming/it/coexist/{testId}")]
-        internal sealed class CoexistStreamingInvoker(ApplicationContext applicationContext, IMqttPubSubClient mqttClient)
-            : StreamingCommandInvoker<string, string>(applicationContext, mqttClient, "coexistStreaming", new Utf8JsonSerializer());
-
-        [CommandTopic("rpc/streaming/it/coexist/{testId}")]
-        internal sealed class CoexistStreamingExecutor(ApplicationContext applicationContext, IMqttPubSubClient mqttClient)
-            : StreamingCommandExecutor<string, string>(applicationContext, mqttClient, "coexistStreaming", new Utf8JsonSerializer());
 
         [CommandTopic("rpc/streaming/it/levels/{site}")]
         internal sealed class MultiLevelStreamingInvoker(ApplicationContext applicationContext, IMqttPubSubClient mqttClient)
@@ -81,42 +53,15 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
         internal sealed class MultiLevelStreamingExecutor(ApplicationContext applicationContext, IMqttPubSubClient mqttClient)
             : StreamingCommandExecutor<string, string>(applicationContext, mqttClient, "multiLevel", new Utf8JsonSerializer());
 
-        private sealed record CpPlan(int Ordinal, string Tenant, string Device, int RequestCount, int ResponseCount)
+        private sealed record Plan(int Ordinal, string Tenant, string Device, int RequestCount, int ResponseCount)
         {
             public string Key => $"{Tenant}/{Device}";
         }
 
-        private sealed record CpExchangeResult(
-            CpPlan Plan,
+        private sealed record ExchangeResult(
+            Plan Plan,
             ExchangeMetadata Metadata,
             List<StreamEntry<string>> Responses);
-
-        // ---------------------------------------------------------------------------------------------------------------------
-        // 1. `no matching subscribers` (PUBACK reason code 16) on the first request, a later request, and the response topic
-        // ---------------------------------------------------------------------------------------------------------------------
-
-        [Theory]
-        [InlineData("FirstRequest")]
-        [InlineData("LaterRequest")]
-        [InlineData("ResponseTopic")]
-        public async Task NoMatchingSubscribers_FirstRequestLaterRequestAndResponseTopic(string scenario)
-        {
-            string testId = Guid.NewGuid().ToString("N");
-            switch (scenario)
-            {
-                case "FirstRequest":
-                    await NoMatchingSubscribersOnFirstRequestAsync(testId);
-                    break;
-                case "LaterRequest":
-                    await NoMatchingSubscribersOnLaterRequestAsync(testId);
-                    break;
-                case "ResponseTopic":
-                    await NoMatchingSubscribersOnResponseTopicAsync(testId);
-                    break;
-                default:
-                    throw new ArgumentOutOfRangeException(nameof(scenario), scenario, null);
-            }
-        }
 
         // The broker drops a message that has no subscriber: a client that subscribes afterwards never receives it. ADR 25 relies on
         // this (see "No matching subscribers broker assumption"), and MQTT 5 does not require it.
@@ -148,69 +93,69 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
 
             Assert.Equal(MqttClientPublishReasonCode.NoMatchingSubscribers, (await publisher.PublishAsync(Message("first"))).ReasonCode);
             await subscriber.SubscribeAsync(new MqttClientSubscribeOptions(topic, MqttQualityOfServiceLevel.AtLeastOnce));
-            await Task.Delay(CpQuietPeriod);
+            await Task.Delay(QuietPeriod);
             await publisher.PublishAsync(Message("second"));
 
             await second.Task.WaitAsync(Wait);
             Assert.Equal(["second"], received);
         }
 
-        private static async Task NoMatchingSubscribersOnFirstRequestAsync(string testId)
+        [Fact]
+        public async Task NoMatchingSubscribers_ForFirstFailsTheInvocation()
         {
+            string testId = Guid.NewGuid().ToString("N");
             await using MqttSessionClient invokerMqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
             await using MqttSessionClient executorMqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
 
-            await using NoSubscriberStreamingInvoker invoker = new(new(), invokerMqttClient);
-            invoker.TopicTokenMap["testId"] = testId;
+            await using TestInvoker invoker = new(invokerMqttClient, testId);
 
             // No executor is subscribed: the broker answers the first request with reason code 16, and the invocation fails
             // before an exchange is returned.
             NoAvailableStreamingExecutorException noExecutor = await Assert.ThrowsAsync<NoAvailableStreamingExecutorException>(
-                () => invoker.InvokeStreamingCommandAsync(CpRequests("first", 1)).WaitAsync(Wait));
+                () => invoker.InvokeStreamingCommandAsync(Requests("first", 1)).WaitAsync(Wait));
             Assert.Equal(AkriMqttErrorKind.MqttError, noExecutor.Kind);
             Assert.False(noExecutor.IsRemote);
 
             // The failed invocation left no state behind: once an executor subscribes, the same topic works.
-            await using NoSubscriberStreamingExecutor executor = new(new(), executorMqttClient)
+            await using TestExecutor executor = new(executorMqttClient, testId)
             {
-                OnStreamingCommandReceived = (requests, _) => CpEcho(requests, "echo:"),
+                OnStreamingCommandReceived = (requests, _) => Echo(requests, "echo:"),
             };
-            executor.TopicTokenMap["testId"] = testId;
             await executor.StartAsync();
 
-            var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(CpRequests("control", 1));
+            var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(Requests("control", 1));
             List<StreamEntry<string>> received = await ReadAllAsync(responses);
             await exchange.Completion.WaitAsync(Wait);
             Assert.Equal(["echo:control:req0"], received.Select(r => r.Payload));
         }
 
-        private static async Task NoMatchingSubscribersOnLaterRequestAsync(string testId)
+        [Fact]
+        public async Task NoMatchingSubscribers_ForALaterRequestEndsTheExchange()
         {
+            string testId = Guid.NewGuid().ToString("N");
             await using MqttSessionClient invokerMqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
             await using MqttSessionClient executorMqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
 
             TaskCompletionSource executorStopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
             TaskCompletionSource<IExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            NoSubscriberStreamingExecutor? executorRef = null;
+            TestExecutor? executorRef = null;
 
-            await using NoSubscriberStreamingExecutor executor = new(new(), executorMqttClient)
+            await using TestExecutor executor = new(executorMqttClient, testId)
             {
                 OnStreamingCommandReceived = (requests, exchange) =>
                 {
                     executorExchange.TrySetResult(exchange);
-                    return CpStopAfterFirstRequest(requests, () => executorRef!.StopAsync(), executorStopped, exchange.CancellationToken);
+                    return StopAfterFirstRequest(requests, () => executorRef!.StopAsync(), executorStopped, exchange.CancellationToken);
                 },
             };
             executorRef = executor;
-            executor.TopicTokenMap["testId"] = testId;
             await executor.StartAsync();
 
-            await using NoSubscriberStreamingInvoker invoker = new(new(), invokerMqttClient);
-            invoker.TopicTokenMap["testId"] = testId;
+            await using TestInvoker invoker = new(invokerMqttClient, testId);
 
             // request[1] is produced only once the executor received request[0] and unsubscribed from the command topic.
             var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(
-                CpRequestsAfterGate("later", executorStopped.Task),
+                RequestsAfterGate("later", executorStopped.Task),
                 exchangeTimeout: TimeSpan.FromSeconds(30));
 
             await executorStopped.Task.WaitAsync(Wait);
@@ -224,12 +169,14 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
 
             // Nothing was sent to the executor: its exchange is still running.
             IExchangeHandle executorSide = await executorExchange.Task.WaitAsync(Wait);
-            await Task.Delay(CpQuietPeriod);
+            await Task.Delay(QuietPeriod);
             Assert.False(executorSide.Completion.IsCompleted);
         }
 
-        private static async Task NoMatchingSubscribersOnResponseTopicAsync(string testId)
+        [Fact]
+        public async Task NoMatchingSubscribers_OnTheResponseTopicEndsTheExecutorsExchange()
         {
+            string testId = Guid.NewGuid().ToString("N");
             await using MqttSessionClient invokerMqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
             await using MqttSessionClient executorMqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
             await using OrderedAckMqttClient probeClient = await ClientFactory.CreateClientAsyncFromEnvAsync(string.Empty);
@@ -237,21 +184,19 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             TaskCompletionSource invokerGone = new(TaskCreationOptions.RunContinuationsAsynchronously);
             TaskCompletionSource<IExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            await using NoSubscriberStreamingExecutor executor = new(new(), executorMqttClient)
+            await using TestExecutor executor = new(executorMqttClient, testId)
             {
                 OnStreamingCommandReceived = (_, exchange) =>
                 {
                     executorExchange.TrySetResult(exchange);
-                    return CpRespondThenRespondAfterGate(invokerGone.Task, exchange.CancellationToken);
+                    return RespondThenRespondAfterGate(invokerGone.Task, exchange.CancellationToken);
                 },
             };
-            executor.TopicTokenMap["testId"] = testId;
             await executor.StartAsync();
 
-            await using NoSubscriberStreamingInvoker invoker = new(new(), invokerMqttClient);
-            invoker.TopicTokenMap["testId"] = testId;
+            await using TestInvoker invoker = new(invokerMqttClient, testId);
 
-            string responseTopic = $"clients/{invokerMqttClient.ClientId}/rpc/streaming/it/nms/{testId}";
+            string responseTopic = $"clients/{invokerMqttClient.ClientId}/rpc/streaming/it/{testId}";
 
             var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(GetStuckStringRequestStream(), exchangeTimeout: TimeSpan.FromSeconds(60));
             await using IAsyncEnumerator<StreamEntry<string>> entries = responses.GetAsyncEnumerator();
@@ -267,7 +212,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             Assert.Equal(AkriMqttErrorKind.MqttError, sessionLost.Kind);
             Assert.False(sessionLost.IsRemote);
 
-            await CpWaitForNoSubscribersAsync(probeClient, responseTopic);
+            await WaitForNoSubscribersAsync(probeClient, responseTopic);
             invokerGone.TrySetResult();
 
             // response[1] is answered with reason code 16: the executor ends its exchange with NoAvailableStreamingInvoker.
@@ -279,10 +224,6 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             Assert.True(executorSide.CancellationToken.IsCancellationRequested);
         }
 
-        // ---------------------------------------------------------------------------------------------------------------------
-        // 2. Concurrent exchanges on one invoker and one executor, routed by topic tokens
-        // ---------------------------------------------------------------------------------------------------------------------
-
         [Fact]
         public async Task ConcurrentExchanges_SharedInvokerAndExecutorWithTopicTokensAndMetadata()
         {
@@ -292,10 +233,10 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             await using MqttSessionClient invokerMqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
             await using MqttSessionClient executorMqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
 
-            List<CpPlan> plans = Enumerable.Range(0, exchangeCount)
-                .Select(i => new CpPlan(i, $"tenant{i % 3}-{testId}", $"device{i}", RequestCount: 1 + (i % 4), ResponseCount: i % 6))
+            List<Plan> plans = Enumerable.Range(0, exchangeCount)
+                .Select(i => new Plan(i, $"tenant{i % 3}-{testId}", $"device{i}", RequestCount: 1 + (i % 4), ResponseCount: i % 6))
                 .ToList();
-            Dictionary<string, CpPlan> plansByKey = plans.ToDictionary(p => p.Key);
+            Dictionary<string, Plan> plansByKey = plans.ToDictionary(p => p.Key);
 
             ConcurrentDictionary<Guid, ExchangeMetadata> executorMetadata = new();
             ConcurrentDictionary<Guid, List<StreamEntry<string>>> executorRequests = new();
@@ -307,9 +248,9 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
                 {
                     ExchangeMetadata metadata = exchange.Metadata;
                     executorMetadata[metadata.CorrelationId] = metadata;
-                    CpPlan plan = plansByKey[$"{metadata.TopicTokens["tenant"]}/{metadata.TopicTokens["device"]}"];
+                    Plan plan = plansByKey[$"{metadata.TopicTokens["tenant"]}/{metadata.TopicTokens["device"]}"];
                     List<StreamEntry<string>> received = executorRequests.GetOrAdd(metadata.CorrelationId, _ => new());
-                    return CpInterleavedResponses(requests, received, plan.Key, plan.ResponseCount, exchange.CancellationToken);
+                    return InterleavedResponses(requests, received, plan.Key, plan.ResponseCount, exchange.CancellationToken);
                 },
             };
 
@@ -325,26 +266,26 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             invoker.TopicTokenMap["testId"] = testId;
 
             TaskCompletionSource go = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            List<Task<CpExchangeResult>> runs = plans.Select(plan => Task.Run(async () =>
+            List<Task<ExchangeResult>> runs = plans.Select(plan => Task.Run(async () =>
             {
                 await go.Task;
                 var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(
-                    CpPlannedRequests(plan),
+                    PlannedRequests(plan),
                     new Dictionary<string, string> { ["tenant"] = plan.Tenant, ["device"] = plan.Device },
                     exchangeTimeout: TimeSpan.FromSeconds(30));
 
                 List<StreamEntry<string>> received = await ReadAllAsync(responses);
                 await exchange.Completion.WaitAsync(Wait);
-                return new CpExchangeResult(plan, exchange.Metadata, received);
+                return new ExchangeResult(plan, exchange.Metadata, received);
             })).ToList();
 
             go.TrySetResult();
-            CpExchangeResult[] results = await Task.WhenAll(runs).WaitAsync(Wait);
+            ExchangeResult[] results = await Task.WhenAll(runs).WaitAsync(Wait);
 
             Assert.Equal(exchangeCount, executorMetadata.Count);
-            foreach (CpExchangeResult result in results)
+            foreach (ExchangeResult result in results)
             {
-                CpPlan plan = result.Plan;
+                Plan plan = result.Plan;
 
                 // The executor saw exactly this exchange's requests, in order, with their per-message user data.
                 Guid correlationId = result.Metadata.CorrelationId;
@@ -358,7 +299,6 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
                     Assert.Equal(plan.Device, metadata.TopicTokens["device"]);
                 }
 
-
                 List<StreamEntry<string>> requests = executorRequests[correlationId];
                 Assert.Equal(plan.RequestCount, requests.Count);
                 for (int j = 0; j < requests.Count; j++)
@@ -371,7 +311,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
                     Assert.Equal(Utf8JsonSerializer.PayloadFormatIndicator, requests[j].Metadata.PayloadFormatIndicator);
                 }
 
-                CpAssertStrictlyIncreasing(requests.Select(r => r.Metadata.Timestamp));
+                AssertStrictlyIncreasing(requests.Select(r => r.Metadata.Timestamp));
 
                 // The invoker received exactly this exchange's responses.
                 Assert.Equal(plan.ResponseCount, result.Responses.Count);
@@ -386,13 +326,9 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
                     Assert.Equal(Utf8JsonSerializer.PayloadFormatIndicator, response.Metadata.PayloadFormatIndicator);
                 }
 
-                CpAssertStrictlyIncreasing(result.Responses.Select(r => r.Metadata.Timestamp));
+                AssertStrictlyIncreasing(result.Responses.Select(r => r.Metadata.Timestamp));
             }
         }
-
-        // ---------------------------------------------------------------------------------------------------------------------
-        // 3. Session loss ends the local exchange with MqttError and sends nothing to the peer
-        // ---------------------------------------------------------------------------------------------------------------------
 
         [Theory]
         [InlineData(true)]
@@ -400,7 +336,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
         public async Task SessionLost_TerminatesActiveExchangeLocallyWithoutWireStatus(bool disconnectInvoker)
         {
             string testId = Guid.NewGuid().ToString("N");
-            string commandTopic = $"rpc/streaming/it/sl/{testId}";
+            string commandTopic = $"rpc/streaming/it/{testId}";
 
             await using MqttSessionClient invokerMqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
             await using MqttSessionClient executorMqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
@@ -410,10 +346,10 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             ConcurrentQueue<string> statuses = new();
             sniffer.ApplicationMessageReceivedAsync += args =>
             {
-                string? stream = CpGetUserProperty(args.ApplicationMessage, CpStreamProperty);
+                string? stream = GetUserProperty(args.ApplicationMessage, StreamProperty);
                 if (stream != null && stream.StartsWith("s:", StringComparison.Ordinal))
                 {
-                    statuses.Enqueue($"{args.ApplicationMessage.Topic} {stream} {CpGetUserProperty(args.ApplicationMessage, CpStatusProperty)}");
+                    statuses.Enqueue($"{args.ApplicationMessage.Topic} {stream} {GetUserProperty(args.ApplicationMessage, StatusProperty)}");
                 }
 
                 return Task.CompletedTask;
@@ -422,19 +358,17 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             await sniffer.SubscribeAsync(new MqttClientSubscribeOptions($"clients/+/{commandTopic}", MqttQualityOfServiceLevel.AtLeastOnce));
 
             TaskCompletionSource<IExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            await using SessionLostStreamingExecutor executor = new(new(), executorMqttClient)
+            await using TestExecutor executor = new(executorMqttClient, testId)
             {
                 OnStreamingCommandReceived = (_, exchange) =>
                 {
                     executorExchange.TrySetResult(exchange);
-                    return CpOneResponseThenWait(exchange.CancellationToken);
+                    return OneResponseThenWait(exchange.CancellationToken);
                 },
             };
-            executor.TopicTokenMap["testId"] = testId;
             await executor.StartAsync();
 
-            await using SessionLostStreamingInvoker invoker = new(new(), invokerMqttClient);
-            invoker.TopicTokenMap["testId"] = testId;
+            await using TestInvoker invoker = new(invokerMqttClient, testId);
 
             var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(GetStuckStringRequestStream(), exchangeTimeout: TimeSpan.FromSeconds(60));
             IExchangeHandle executorSide = await executorExchange.Task.WaitAsync(Wait);
@@ -465,20 +399,16 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             }
 
             // Nothing went on the wire: the peer's exchange is still running and no status was published.
-            await Task.Delay(CpQuietPeriod);
+            await Task.Delay(QuietPeriod);
             Assert.False(remoteSide.Completion.IsCompleted);
             Assert.Empty(statuses);
         }
-
-        // ---------------------------------------------------------------------------------------------------------------------
-        // 4. Protocol violations sent by a raw MQTT client to a live executor
-        // ---------------------------------------------------------------------------------------------------------------------
 
         [Fact]
         public async Task ProtocolViolations_LiveBroker400And415And505AndPostLastData()
         {
             string testId = Guid.NewGuid().ToString("N");
-            string commandTopic = $"rpc/streaming/it/viol/{testId}";
+            string commandTopic = $"rpc/streaming/it/{testId}";
             string rawResponseTopic = $"it/raw/{testId}/responses";
             Guid producerId = Guid.NewGuid();
             string first = $"c:0:first:{producerId}:30";
@@ -495,7 +425,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             rawClient.ApplicationMessageReceivedAsync += args =>
             {
                 MqttApplicationMessage message = args.ApplicationMessage;
-                string? stream = CpGetUserProperty(message, CpStreamProperty);
+                string? stream = GetUserProperty(message, StreamProperty);
                 if (message.CorrelationData is { Length: 16 } correlation && stream != null && stream.StartsWith("s:", StringComparison.Ordinal))
                 {
                     StatusFor(new Guid(correlation)).TrySetResult(message);
@@ -509,7 +439,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             TaskCompletionSource requestStreamClosed = new(TaskCreationOptions.RunContinuationsAsynchronously);
             TaskCompletionSource<IExchangeHandle> postLastExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            await using ViolationStreamingExecutor executor = new(new(), executorMqttClient)
+            await using TestExecutor executor = new(executorMqttClient, testId)
             {
                 OnStreamingCommandReceived = (requests, exchange) =>
                 {
@@ -519,10 +449,9 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
                         postLastExchange.TrySetResult(exchange);
                     }
 
-                    return CpDrainThenWait(requests, requestStreamClosed, exchange.CancellationToken);
+                    return DrainThenWait(requests, requestStreamClosed, exchange.CancellationToken);
                 },
             };
-            executor.TopicTokenMap["testId"] = testId;
             await executor.StartAsync();
 
             async Task<MqttApplicationMessage> SendAndAwaitStatusAsync(MqttApplicationMessage request, Guid correlationId)
@@ -535,45 +464,45 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             // Missing __protVer: 505, answered without invoking the handler.
             Guid missingVersion = Guid.NewGuid();
             MqttApplicationMessage reply = await SendAndAwaitStatusAsync(
-                CpRawRequest(commandTopic, rawResponseTopic, missingVersion, partition, first, protocolVersion: null),
+                RawRequest(commandTopic, rawResponseTopic, missingVersion, partition, first, protocolVersion: null),
                 missingVersion);
-            CpAssertStatus(reply, "s:0", "505");
-            Assert.Equal("1", CpGetUserProperty(reply, CpSupportedMajorVersionsProperty));
+            AssertStatus(reply, "s:0", "505");
+            Assert.Equal("1", GetUserProperty(reply, SupportedMajorVersionsProperty));
 
             // An unsupported major version: 505.
             Guid unsupportedVersion = Guid.NewGuid();
             reply = await SendAndAwaitStatusAsync(
-                CpRawRequest(commandTopic, rawResponseTopic, unsupportedVersion, partition, first, protocolVersion: "2.0"),
+                RawRequest(commandTopic, rawResponseTopic, unsupportedVersion, partition, first, protocolVersion: "2.0"),
                 unsupportedVersion);
-            CpAssertStatus(reply, "s:0", "505");
-            Assert.Equal("1", CpGetUserProperty(reply, CpSupportedMajorVersionsProperty));
+            AssertStatus(reply, "s:0", "505");
+            Assert.Equal("1", GetUserProperty(reply, SupportedMajorVersionsProperty));
 
             // Published at QoS 0: 400.
             Guid qos0 = Guid.NewGuid();
             reply = await SendAndAwaitStatusAsync(
-                CpRawRequest(commandTopic, rawResponseTopic, qos0, partition, first, qos: MqttQualityOfServiceLevel.AtMostOnce),
+                RawRequest(commandTopic, rawResponseTopic, qos0, partition, first, qos: MqttQualityOfServiceLevel.AtMostOnce),
                 qos0);
-            CpAssertStatus(reply, "s:0", "400");
+            AssertStatus(reply, "s:0", "400");
 
             // An entry with an unsupported content type: 415.
             Guid unsupportedMedia = Guid.NewGuid();
-            await rawClient.PublishAsync(CpRawRequest(commandTopic, rawResponseTopic, unsupportedMedia, partition, first));
+            await rawClient.PublishAsync(RawRequest(commandTopic, rawResponseTopic, unsupportedMedia, partition, first));
             reply = await SendAndAwaitStatusAsync(
-                CpRawRequest(commandTopic, rawResponseTopic, unsupportedMedia, partition, $"d:0:{producerId}", jsonPayload: "\"hello\"", contentType: "application/x-unknown"),
+                RawRequest(commandTopic, rawResponseTopic, unsupportedMedia, partition, $"d:0:{producerId}", jsonPayload: "\"hello\"", contentType: "application/x-unknown"),
                 unsupportedMedia);
-            CpAssertStatus(reply, "s:0", "415");
+            AssertStatus(reply, "s:0", "415");
 
             // A valid exchange whose request stream closes with `last`, followed by new data: a sequencing break (400 at index 1).
             TaskCompletionSource<MqttApplicationMessage> postLastStatus = StatusFor(postLast);
-            await rawClient.PublishAsync(CpRawRequest(commandTopic, rawResponseTopic, postLast, partition, first));
-            await rawClient.PublishAsync(CpRawRequest(commandTopic, rawResponseTopic, postLast, partition, $"d:0:{producerId}", jsonPayload: "\"first\"", contentType: Utf8JsonSerializer.ContentType));
-            await rawClient.PublishAsync(CpRawRequest(commandTopic, rawResponseTopic, postLast, partition, $"c:1:last:{producerId}"));
+            await rawClient.PublishAsync(RawRequest(commandTopic, rawResponseTopic, postLast, partition, first));
+            await rawClient.PublishAsync(RawRequest(commandTopic, rawResponseTopic, postLast, partition, $"d:0:{producerId}", jsonPayload: "\"first\"", contentType: Utf8JsonSerializer.ContentType));
+            await rawClient.PublishAsync(RawRequest(commandTopic, rawResponseTopic, postLast, partition, $"c:1:last:{producerId}"));
             await requestStreamClosed.Task.WaitAsync(Wait);
             Assert.False(postLastStatus.Task.IsCompleted);
 
-            await rawClient.PublishAsync(CpRawRequest(commandTopic, rawResponseTopic, postLast, partition, $"d:1:{producerId}", jsonPayload: "\"after last\"", contentType: Utf8JsonSerializer.ContentType));
+            await rawClient.PublishAsync(RawRequest(commandTopic, rawResponseTopic, postLast, partition, $"d:1:{producerId}", jsonPayload: "\"after last\"", contentType: Utf8JsonSerializer.ContentType));
             reply = await postLastStatus.Task.WaitAsync(Wait);
-            CpAssertStatus(reply, "s:1", "400");
+            AssertStatus(reply, "s:1", "400");
 
             IExchangeHandle executorSide = await postLastExchange.Task.WaitAsync(Wait);
             AkriMqttException violation = await Assert.ThrowsAnyAsync<AkriMqttException>(() => executorSide.Completion.WaitAsync(Wait));
@@ -584,10 +513,6 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             // Only the exchanges that began with a valid first reached the handler.
             Assert.Equal(new[] { unsupportedMedia, postLast }, handlerInvocations.ToList());
         }
-
-        // ---------------------------------------------------------------------------------------------------------------------
-        // 5. Unary and streaming commands sharing the same clients and the same command topic
-        // ---------------------------------------------------------------------------------------------------------------------
 
         [Fact]
         public async Task UnaryAndStreamingCoexistence_SameClientsAndTopicOverLiveBroker()
@@ -613,11 +538,10 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             };
             unaryExecutor.TopicTokenMap["testId"] = testId;
 
-            await using CoexistStreamingExecutor streamingExecutor = new(new(), executorMqttClient)
+            await using TestExecutor streamingExecutor = new(executorMqttClient, testId)
             {
-                OnStreamingCommandReceived = (requests, _) => CpEcho(requests, "stream:", streamingSeen),
+                OnStreamingCommandReceived = (requests, _) => Echo(requests, "stream:", streamingSeen),
             };
-            streamingExecutor.TopicTokenMap["testId"] = testId;
 
             await unaryExecutor.StartAsync();
             await streamingExecutor.StartAsync();
@@ -625,8 +549,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             await using CoexistUnaryInvoker unaryInvoker = new(new(), invokerMqttClient);
             unaryInvoker.TopicTokenMap["testId"] = testId;
 
-            await using CoexistStreamingInvoker streamingInvoker = new(new(), invokerMqttClient);
-            streamingInvoker.TopicTokenMap["testId"] = testId;
+            await using TestInvoker streamingInvoker = new(invokerMqttClient, testId);
 
             TaskCompletionSource go = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -640,7 +563,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             List<Task<List<string>>> streamingRuns = Enumerable.Range(0, streamingExchanges).Select(i => Task.Run(async () =>
             {
                 await go.Task;
-                var (responses, exchange) = await streamingInvoker.InvokeStreamingCommandAsync(CpRequests($"s{i}", requestsPerExchange), exchangeTimeout: TimeSpan.FromSeconds(30));
+                var (responses, exchange) = await streamingInvoker.InvokeStreamingCommandAsync(Requests($"s{i}", requestsPerExchange), exchangeTimeout: TimeSpan.FromSeconds(30));
                 List<StreamEntry<string>> received = await ReadAllAsync(responses);
                 await exchange.Completion.WaitAsync(Wait);
                 return received.Select(r => r.Payload).ToList();
@@ -665,10 +588,6 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
                 streamingSeen.OrderBy(s => s, StringComparer.Ordinal));
         }
 
-        // ---------------------------------------------------------------------------------------------------------------------
-        // 6. Concurrent exchanges whose call-only token values span two levels share the invoker's "+/+" response subscription
-        // ---------------------------------------------------------------------------------------------------------------------
-
         [Fact]
         public async Task MultiLevelTopicTokens_ConcurrentExchangesShareOneWildcardSubscription()
         {
@@ -681,9 +600,9 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             await using MqttSessionClient eastMqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
 
             // Each executor subscribes to its concrete site, since a '+' in its filter would match one level only.
-            await using MultiLevelStreamingExecutor westExecutor = new(new(), westMqttClient) { OnStreamingCommandReceived = (requests, _) => CpEcho(requests, "west:") };
+            await using MultiLevelStreamingExecutor westExecutor = new(new(), westMqttClient) { OnStreamingCommandReceived = (requests, _) => Echo(requests, "west:") };
             westExecutor.TopicTokenMap["site"] = west;
-            await using MultiLevelStreamingExecutor eastExecutor = new(new(), eastMqttClient) { OnStreamingCommandReceived = (requests, _) => CpEcho(requests, "east:") };
+            await using MultiLevelStreamingExecutor eastExecutor = new(new(), eastMqttClient) { OnStreamingCommandReceived = (requests, _) => Echo(requests, "east:") };
             eastExecutor.TopicTokenMap["site"] = east;
             await westExecutor.StartAsync();
             await eastExecutor.StartAsync();
@@ -693,7 +612,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
 
             async Task<List<string>> RunAsync(string site, string prefix)
             {
-                var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(CpRequests(prefix, 3), new Dictionary<string, string> { ["site"] = site }, exchangeTimeout: TimeSpan.FromSeconds(30));
+                var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(Requests(prefix, 3), new Dictionary<string, string> { ["site"] = site }, exchangeTimeout: TimeSpan.FromSeconds(30));
                 List<StreamEntry<string>> received = await ReadAllAsync(responses);
                 await exchange.Completion.WaitAsync(Wait);
                 return received.Select(r => r.Payload).ToList();
@@ -705,11 +624,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             Assert.Equal(["east:e:req0", "east:e:req1", "east:e:req2"], results[1]);
         }
 
-        // ---------------------------------------------------------------------------------------------------------------------
-        // Helpers
-        // ---------------------------------------------------------------------------------------------------------------------
-
-        private static async IAsyncEnumerable<StreamEntry<string>> CpRequests(string prefix, int count)
+        private static async IAsyncEnumerable<StreamEntry<string>> Requests(string prefix, int count)
         {
             for (int i = 0; i < count; i++)
             {
@@ -718,7 +633,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             }
         }
 
-        private static async IAsyncEnumerable<StreamEntry<string>> CpRequestsAfterGate(string prefix, Task gate)
+        private static async IAsyncEnumerable<StreamEntry<string>> RequestsAfterGate(string prefix, Task gate)
         {
             yield return new($"{prefix}:req0");
             await gate.WaitAsync(Wait);
@@ -726,7 +641,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             yield return new($"{prefix}:req2");
         }
 
-        private static async IAsyncEnumerable<StreamEntry<string>> CpPlannedRequests(CpPlan plan)
+        private static async IAsyncEnumerable<StreamEntry<string>> PlannedRequests(Plan plan)
         {
             for (int j = 0; j < plan.RequestCount; j++)
             {
@@ -738,7 +653,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             }
         }
 
-        private static async IAsyncEnumerable<StreamEntry<string>> CpEcho(
+        private static async IAsyncEnumerable<StreamEntry<string>> Echo(
             IAsyncEnumerable<StreamEntry<string>> requests,
             string prefix,
             ConcurrentQueue<string>? seen = null)
@@ -751,7 +666,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
         }
 
         // Answers each request with one response while it has responses left, then sends the rest once the request stream ends.
-        private static async IAsyncEnumerable<StreamEntry<string>> CpInterleavedResponses(
+        private static async IAsyncEnumerable<StreamEntry<string>> InterleavedResponses(
             IAsyncEnumerable<StreamEntry<string>> requests,
             List<StreamEntry<string>> received,
             string key,
@@ -764,23 +679,23 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
                 received.Add(request);
                 if (sent < responseCount)
                 {
-                    yield return CpPlannedResponse(key, sent++);
+                    yield return PlannedResponse(key, sent++);
                 }
             }
 
             while (sent < responseCount)
             {
-                yield return CpPlannedResponse(key, sent++);
+                yield return PlannedResponse(key, sent++);
             }
         }
 
-        private static StreamEntry<string> CpPlannedResponse(string key, int index) =>
+        private static StreamEntry<string> PlannedResponse(string key, int index) =>
             new($"{key}:resp{index}", new StreamMessageMetadata
             {
                 UserData = new() { ["exchange"] = key, ["resp"] = index.ToString() },
             });
 
-        private static async IAsyncEnumerable<StreamEntry<string>> CpStopAfterFirstRequest(
+        private static async IAsyncEnumerable<StreamEntry<string>> StopAfterFirstRequest(
             IAsyncEnumerable<StreamEntry<string>> requests,
             Func<Task> stopExecutor,
             TaskCompletionSource stopped,
@@ -793,28 +708,28 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
                 stopped.TrySetResult();
             }
 
-            await CpWaitUntilEndedAsync(cancellationToken);
+            await WaitUntilEndedAsync(cancellationToken);
             yield break;
         }
 
-        private static async IAsyncEnumerable<StreamEntry<string>> CpRespondThenRespondAfterGate(
+        private static async IAsyncEnumerable<StreamEntry<string>> RespondThenRespondAfterGate(
             Task gate,
             [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
             yield return new("response 0");
             await gate.WaitAsync(Wait, cancellationToken);
             yield return new("response 1");
-            await CpWaitUntilEndedAsync(cancellationToken);
+            await WaitUntilEndedAsync(cancellationToken);
         }
 
-        private static async IAsyncEnumerable<StreamEntry<string>> CpOneResponseThenWait([EnumeratorCancellation] CancellationToken cancellationToken = default)
+        private static async IAsyncEnumerable<StreamEntry<string>> OneResponseThenWait([EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
             yield return new("response 0");
-            await CpWaitUntilEndedAsync(cancellationToken);
+            await WaitUntilEndedAsync(cancellationToken);
         }
 
         // Keeps the response stream open (no `last`) after the request stream closes, so the exchange stays active.
-        private static async IAsyncEnumerable<StreamEntry<string>> CpDrainThenWait(
+        private static async IAsyncEnumerable<StreamEntry<string>> DrainThenWait(
             IAsyncEnumerable<StreamEntry<string>> requests,
             TaskCompletionSource requestStreamClosed,
             [EnumeratorCancellation] CancellationToken cancellationToken = default)
@@ -832,10 +747,10 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
                 yield break;
             }
 
-            await CpWaitUntilEndedAsync(cancellationToken);
+            await WaitUntilEndedAsync(cancellationToken);
         }
 
-        private static async Task CpWaitUntilEndedAsync(CancellationToken cancellationToken)
+        private static async Task WaitUntilEndedAsync(CancellationToken cancellationToken)
         {
             try
             {
@@ -847,7 +762,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
         }
 
         // Publishes QoS 1 probes until the broker answers `no matching subscribers` (reason code 16) for the topic.
-        private static async Task CpWaitForNoSubscribersAsync(OrderedAckMqttClient probeClient, string topic)
+        private static async Task WaitForNoSubscribersAsync(OrderedAckMqttClient probeClient, string topic)
         {
             using CancellationTokenSource timeout = new(Wait);
             while (true)
@@ -862,7 +777,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             }
         }
 
-        private static MqttApplicationMessage CpRawRequest(
+        private static MqttApplicationMessage RawRequest(
             string topic,
             string responseTopic,
             Guid correlationId,
@@ -882,11 +797,11 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
 
             if (protocolVersion != null)
             {
-                message.AddUserProperty(CpProtocolVersionProperty, protocolVersion);
+                message.AddUserProperty(ProtocolVersionProperty, protocolVersion);
             }
 
-            message.AddUserProperty(CpStreamProperty, stream);
-            message.AddUserProperty(CpPartitionProperty, partition);
+            message.AddUserProperty(StreamProperty, stream);
+            message.AddUserProperty(PartitionProperty, partition);
 
             if (jsonPayload != null)
             {
@@ -898,18 +813,18 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             return message;
         }
 
-        private static string? CpGetUserProperty(MqttApplicationMessage message, string name) =>
+        private static string? GetUserProperty(MqttApplicationMessage message, string name) =>
             message.UserProperties?.FirstOrDefault(p => p.Name == name)?.Value;
 
-        private static void CpAssertStatus(MqttApplicationMessage reply, string expectedStream, string expectedStatus)
+        private static void AssertStatus(MqttApplicationMessage reply, string expectedStream, string expectedStatus)
         {
-            Assert.Equal(expectedStream, CpGetUserProperty(reply, CpStreamProperty));
-            Assert.Equal(expectedStatus, CpGetUserProperty(reply, CpStatusProperty));
-            Assert.Equal("1.0", CpGetUserProperty(reply, CpProtocolVersionProperty));
+            Assert.Equal(expectedStream, GetUserProperty(reply, StreamProperty));
+            Assert.Equal(expectedStatus, GetUserProperty(reply, StatusProperty));
+            Assert.Equal("1.0", GetUserProperty(reply, ProtocolVersionProperty));
             Assert.True(reply.Payload.IsEmpty);
         }
 
-        private static void CpAssertStrictlyIncreasing(IEnumerable<HybridLogicalClock?> timestamps)
+        private static void AssertStrictlyIncreasing(IEnumerable<HybridLogicalClock?> timestamps)
         {
             HybridLogicalClock? previous = null;
             foreach (HybridLogicalClock? timestamp in timestamps)

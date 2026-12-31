@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using Azure.Iot.Operations.Mqtt.Session;
@@ -16,69 +17,26 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests;
 // read backfill, WoT Thing Description discovery, and OpenUSD scene composition), which use ExecuteStreamingAsync.
 public partial class StreamingPocTests(ITestOutputHelper output)
 {
-    [CommandTopic("rpc/streaming/poc/asyncpingpong")]
-    private sealed class AsyncPingPongInvoker(ApplicationContext appContext, IMqttPubSubClient mqttClient)
-        : StreamingCommandInvoker<string, string>(appContext, mqttClient, "asyncpingpong", new Utf8JsonSerializer());
+    // One command for all scenarios; the topic token is the name of the test.
+    [CommandTopic("rpc/streaming/poc/{scenario}")]
+    private sealed class PocInvoker : StreamingCommandInvoker<string, string>
+    {
+        public PocInvoker(IMqttPubSubClient client, [CallerMemberName] string scenario = "")
+            : base(new(), client, "scenario", new Utf8JsonSerializer())
+        {
+            TopicTokenMap["scenario"] = scenario;
+        }
+    }
 
-    [CommandTopic("rpc/streaming/poc/asyncpingpong")]
-    private sealed class AsyncPingPongExecutor(ApplicationContext appContext, IMqttPubSubClient mqttClient)
-        : StreamingCommandExecutor<string, string>(appContext, mqttClient, "asyncpingpong", new Utf8JsonSerializer());
-
-    [CommandTopic("rpc/streaming/poc/syncpingpong")]
-    private sealed class SyncPingPongInvoker(ApplicationContext appContext, IMqttPubSubClient mqttClient)
-        : StreamingCommandInvoker<string, string>(appContext, mqttClient, "syncpingpong", new Utf8JsonSerializer());
-
-    [CommandTopic("rpc/streaming/poc/syncpingpong")]
-    private sealed class SyncPingPongExecutor(ApplicationContext appContext, IMqttPubSubClient mqttClient)
-        : StreamingCommandExecutor<string, string>(appContext, mqttClient, "syncpingpong", new Utf8JsonSerializer());
-
-    [CommandTopic("rpc/streaming/poc/sort")]
-    private sealed class SortInvoker(ApplicationContext appContext, IMqttPubSubClient mqttClient)
-        : StreamingCommandInvoker<string, string>(appContext, mqttClient, "sort", new Utf8JsonSerializer());
-
-    [CommandTopic("rpc/streaming/poc/sort")]
-    private sealed class SortExecutor(ApplicationContext appContext, IMqttPubSubClient mqttClient)
-        : StreamingCommandExecutor<string, string>(appContext, mqttClient, "sort", new Utf8JsonSerializer());
-
-    [CommandTopic("rpc/streaming/poc/filetransfer")]
-    private sealed class FileTransferInvoker(ApplicationContext appContext, IMqttPubSubClient mqttClient)
-        : StreamingCommandInvoker<string, string>(appContext, mqttClient, "filetransfer", new Utf8JsonSerializer());
-
-    [CommandTopic("rpc/streaming/poc/filetransfer")]
-    private sealed class FileTransferExecutor(ApplicationContext appContext, IMqttPubSubClient mqttClient)
-        : StreamingCommandExecutor<string, string>(appContext, mqttClient, "filetransfer", new Utf8JsonSerializer());
-
-    [CommandTopic("rpc/streaming/poc/browse")]
-    private sealed class BrowseInvoker(ApplicationContext appContext, IMqttPubSubClient mqttClient)
-        : StreamingCommandInvoker<string, string>(appContext, mqttClient, "browse", new Utf8JsonSerializer());
-
-    [CommandTopic("rpc/streaming/poc/browse")]
-    private sealed class BrowseExecutor(ApplicationContext appContext, IMqttPubSubClient mqttClient)
-        : StreamingCommandExecutor<string, string>(appContext, mqttClient, "browse", new Utf8JsonSerializer());
-
-    [CommandTopic("rpc/streaming/poc/historicread")]
-    private sealed class HistoricReadInvoker(ApplicationContext appContext, IMqttPubSubClient mqttClient)
-        : StreamingCommandInvoker<string, string>(appContext, mqttClient, "historicread", new Utf8JsonSerializer());
-
-    [CommandTopic("rpc/streaming/poc/historicread")]
-    private sealed class HistoricReadExecutor(ApplicationContext appContext, IMqttPubSubClient mqttClient)
-        : StreamingCommandExecutor<string, string>(appContext, mqttClient, "historicread", new Utf8JsonSerializer());
-
-    [CommandTopic("rpc/streaming/poc/wottd")]
-    private sealed class WotTdInvoker(ApplicationContext appContext, IMqttPubSubClient mqttClient)
-        : StreamingCommandInvoker<string, string>(appContext, mqttClient, "wottd", new Utf8JsonSerializer());
-
-    [CommandTopic("rpc/streaming/poc/wottd")]
-    private sealed class WotTdExecutor(ApplicationContext appContext, IMqttPubSubClient mqttClient)
-        : StreamingCommandExecutor<string, string>(appContext, mqttClient, "wottd", new Utf8JsonSerializer());
-
-    [CommandTopic("rpc/streaming/poc/openusd")]
-    private sealed class OpenUsdInvoker(ApplicationContext appContext, IMqttPubSubClient mqttClient)
-        : StreamingCommandInvoker<string, string>(appContext, mqttClient, "openusd", new Utf8JsonSerializer());
-
-    [CommandTopic("rpc/streaming/poc/openusd")]
-    private sealed class OpenUsdExecutor(ApplicationContext appContext, IMqttPubSubClient mqttClient)
-        : StreamingCommandExecutor<string, string>(appContext, mqttClient, "openusd", new Utf8JsonSerializer());
+    [CommandTopic("rpc/streaming/poc/{scenario}")]
+    private sealed class PocExecutor : StreamingCommandExecutor<string, string>
+    {
+        public PocExecutor(IMqttPubSubClient client, [CallerMemberName] string scenario = "")
+            : base(new(), client, "scenario", new Utf8JsonSerializer())
+        {
+            TopicTokenMap["scenario"] = scenario;
+        }
+    }
 
     private void Log(string message) =>
         output.WriteLine($"{DateTime.Now:HH:mm:ss.fff}  {message}");
@@ -105,17 +63,16 @@ public partial class StreamingPocTests(ITestOutputHelper output)
     public async Task AsyncPingPong(int count)
     {
         LogScenario($"SCENARIO async ping-pong: invoker fires all {count} pings up front; executor echoes each as a pong; responses stream back concurrently.");
-        ApplicationContext appContext = new();
         await using MqttSessionClient executorClient = await ClientFactory.CreateSessionClientFromEnvAsync();
         await using MqttSessionClient invokerClient = await ClientFactory.CreateSessionClientFromEnvAsync();
 
-        await using AsyncPingPongExecutor executor = new(appContext, executorClient)
+        await using PocExecutor executor = new(executorClient)
         {
             OnStreamingCommandReceived = PingPongHandler,
         };
         await executor.StartAsync();
 
-        await using AsyncPingPongInvoker invoker = new(appContext, invokerClient);
+        await using PocInvoker invoker = new(invokerClient);
 
         var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(
             AsyncPingStream(count));
@@ -166,17 +123,16 @@ public partial class StreamingPocTests(ITestOutputHelper output)
     public async Task SyncPingPong(int count)
     {
         LogScenario($"SCENARIO sync ping-pong: invoker waits for each pong before sending the next of {count} pings; only one entry is in flight at a time.");
-        ApplicationContext appContext = new();
         await using MqttSessionClient executorClient = await ClientFactory.CreateSessionClientFromEnvAsync();
         await using MqttSessionClient invokerClient = await ClientFactory.CreateSessionClientFromEnvAsync();
 
-        await using SyncPingPongExecutor executor = new(appContext, executorClient)
+        await using PocExecutor executor = new(executorClient)
         {
             OnStreamingCommandReceived = PingPongHandler,
         };
         await executor.StartAsync();
 
-        await using SyncPingPongInvoker invoker = new(appContext, invokerClient);
+        await using PocInvoker invoker = new(invokerClient);
 
         // Released once per received pong; gates the next ping so only one entry is in flight at a time.
         using SemaphoreSlim pongReceived = new(0);
@@ -219,17 +175,16 @@ public partial class StreamingPocTests(ITestOutputHelper output)
     public async Task SortArray(int count)
     {
         LogScenario($"SCENARIO sort-array: invoker streams {count} random numbers; executor buffers the whole request stream, sorts it, then streams the sorted sequence back.");
-        ApplicationContext appContext = new();
         await using MqttSessionClient executorClient = await ClientFactory.CreateSessionClientFromEnvAsync();
         await using MqttSessionClient invokerClient = await ClientFactory.CreateSessionClientFromEnvAsync();
 
-        await using SortExecutor executor = new(appContext, executorClient)
+        await using PocExecutor executor = new(executorClient)
         {
             OnStreamingCommandReceived = SortHandler,
         };
         await executor.StartAsync();
 
-        await using SortInvoker invoker = new(appContext, invokerClient);
+        await using PocInvoker invoker = new(invokerClient);
 
         Random rng = new();
         int[] numbers = Enumerable.Range(0, count).Select(_ => rng.Next(0, 100)).ToArray();
@@ -294,17 +249,16 @@ public partial class StreamingPocTests(ITestOutputHelper output)
     public async Task FileTransfer()
     {
         LogScenario($"SCENARIO file transfer: invoker requests '{AdrRelativePath}'; executor hashes the file and logs the hash, then streams it back one line per entry; invoker re-hashes on stream close and logs it for manual comparison.");
-        ApplicationContext appContext = new();
         await using MqttSessionClient executorClient = await ClientFactory.CreateSessionClientFromEnvAsync();
         await using MqttSessionClient invokerClient = await ClientFactory.CreateSessionClientFromEnvAsync();
 
-        await using FileTransferExecutor executor = new(appContext, executorClient)
+        await using PocExecutor executor = new(executorClient)
         {
             OnStreamingCommandReceived = FileTransferHandler,
         };
         await executor.StartAsync();
 
-        await using FileTransferInvoker invoker = new(appContext, invokerClient);
+        await using PocInvoker invoker = new(invokerClient);
 
         // The file is streamed a line at a time, so the exchange budget has to cover hundreds of entries.
         var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(
@@ -384,17 +338,16 @@ public partial class StreamingPocTests(ITestOutputHelper output)
     public async Task IncrementalOpcUaBrowse(int nodeCount)
     {
         LogScenario($"SCENARIO incremental OPC UA browse: invoker requests the address space; executor streams {nodeCount} discovered node(s) back one at a time as it finds them, instead of buffering the whole space first.");
-        ApplicationContext appContext = new();
         await using MqttSessionClient executorClient = await ClientFactory.CreateSessionClientFromEnvAsync();
         await using MqttSessionClient invokerClient = await ClientFactory.CreateSessionClientFromEnvAsync();
 
-        await using BrowseExecutor executor = new(appContext, executorClient)
+        await using PocExecutor executor = new(executorClient)
         {
             OnStreamingCommandReceived = BrowseHandler,
         };
         await executor.StartAsync();
 
-        await using BrowseInvoker invoker = new(appContext, invokerClient);
+        await using PocInvoker invoker = new(invokerClient);
         Log($"invoking browse: address space with {nodeCount} node(s)");
 
         // Doc's desired SDK experience: a single plain request in, a directly awaitable-foreach stream of plain items out.
@@ -451,17 +404,16 @@ public partial class StreamingPocTests(ITestOutputHelper output)
     public async Task HistoricReadBackfill(int recordCount)
     {
         LogScenario($"SCENARIO historic read / backfilling: invoker requests a historical range after an outage; executor streams {recordCount} record(s) back in the same order they were produced, with no gaps or reordering.");
-        ApplicationContext appContext = new();
         await using MqttSessionClient executorClient = await ClientFactory.CreateSessionClientFromEnvAsync();
         await using MqttSessionClient invokerClient = await ClientFactory.CreateSessionClientFromEnvAsync();
 
-        await using HistoricReadExecutor executor = new(appContext, executorClient)
+        await using PocExecutor executor = new(executorClient)
         {
             OnStreamingCommandReceived = HistoricReadHandler,
         };
         await executor.StartAsync();
 
-        await using HistoricReadInvoker invoker = new(appContext, invokerClient);
+        await using PocInvoker invoker = new(invokerClient);
         Log($"invoking historic read: {recordCount} record(s)");
 
         List<string> received = new();
@@ -511,17 +463,16 @@ public partial class StreamingPocTests(ITestOutputHelper output)
     public async Task WotThingDescriptionStreaming(int thingCount)
     {
         LogScenario($"SCENARIO W3C WoT TD streaming: invoker asks for discovered Thing Descriptions; executor streams {thingCount} TD document(s) back as each device is discovered, instead of materializing the whole catalog first.");
-        ApplicationContext appContext = new();
         await using MqttSessionClient executorClient = await ClientFactory.CreateSessionClientFromEnvAsync();
         await using MqttSessionClient invokerClient = await ClientFactory.CreateSessionClientFromEnvAsync();
 
-        await using WotTdExecutor executor = new(appContext, executorClient)
+        await using PocExecutor executor = new(executorClient)
         {
             OnStreamingCommandReceived = WotTdHandler,
         };
         await executor.StartAsync();
 
-        await using WotTdInvoker invoker = new(appContext, invokerClient);
+        await using PocInvoker invoker = new(invokerClient);
         Log($"invoking WoT TD discovery: {thingCount} thing(s)");
 
         List<string> received = new();
@@ -578,17 +529,16 @@ public partial class StreamingPocTests(ITestOutputHelper output)
     public async Task OpenUsdSceneComposition(int primCount)
     {
         LogScenario($"SCENARIO OpenUSD scene composition: invoker opens a scene; executor streams {primCount} prim(s), each as a self-contained USD layer; invoker composes each onto its stage as it arrives, so a partial scene is renderable before the stream ends.");
-        ApplicationContext appContext = new();
         await using MqttSessionClient executorClient = await ClientFactory.CreateSessionClientFromEnvAsync();
         await using MqttSessionClient invokerClient = await ClientFactory.CreateSessionClientFromEnvAsync();
 
-        await using OpenUsdExecutor executor = new(appContext, executorClient)
+        await using PocExecutor executor = new(executorClient)
         {
             OnStreamingCommandReceived = OpenUsdHandler,
         };
         await executor.StartAsync();
 
-        await using OpenUsdInvoker invoker = new(appContext, invokerClient);
+        await using PocInvoker invoker = new(invokerClient);
         Log($"invoking OpenUSD scene load: /World with {primCount} prim(s)");
 
         // The invoker's stage: the layers composed so far, in arrival order.

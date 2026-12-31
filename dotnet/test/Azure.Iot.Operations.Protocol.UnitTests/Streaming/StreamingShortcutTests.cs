@@ -38,7 +38,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         {
             InMemoryMqttBroker broker = new();
             WireTap tap = await WireTap.CreateAsync(broker, Topic);
-            TaskCompletionSource<IExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource<IExecutorExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
             await using Executor executor = new(new(), await broker.ConnectClientAsync("executor"))
             {
                 OnStreamingCommandReceived = (requests, exchange) =>
@@ -69,7 +69,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         public async Task CallerCancellationEndsWithACancellationError()
         {
             InMemoryMqttBroker broker = new();
-            TaskCompletionSource<IExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource<IExecutorExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
             await using Executor executor = new(new(), await broker.ConnectClientAsync("executor"))
             {
                 OnStreamingCommandReceived = (_, exchange) =>
@@ -179,7 +179,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             }
         }
 
-        // A shortcut applies strict completeness when the command requires it.
+        // A shortcut applies the completeness check when the command requires it.
         [Fact]
         public async Task ShortcutAppliesStrictCompleteness()
         {

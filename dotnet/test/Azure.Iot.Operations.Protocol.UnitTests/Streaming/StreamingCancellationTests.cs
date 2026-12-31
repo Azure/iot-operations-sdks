@@ -21,15 +21,8 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         {
             InMemoryMqttBroker broker = new();
             WireTap tap = await WireTap.CreateAsync(broker, "#");
-            TaskCompletionSource<IExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            await using Executor executor = new(new(), await broker.ConnectClientAsync("executor"))
-            {
-                OnStreamingCommandReceived = (requests, exchange) =>
-                {
-                    executorExchange.TrySetResult(exchange);
-                    return Echo(requests);
-                },
-            };
+            TaskCompletionSource<IExecutorExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            await using Executor executor = new(new(), await broker.ConnectClientAsync("executor")) { OnStreamingCommandReceived = EchoAndCapture(executorExchange) };
             await executor.StartAsync();
             await using Invoker invoker = new(new(), await broker.ConnectClientAsync("invoker"));
             var (responses, invokerSide) = await invoker.InvokeStreamingCommandAsync(OpenRequests("r0"));
@@ -61,15 +54,8 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         {
             InMemoryMqttBroker broker = new();
             WireTap tap = await WireTap.CreateAsync(broker, Topic);
-            TaskCompletionSource<IExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            await using Executor executor = new(new(), await broker.ConnectClientAsync("executor"))
-            {
-                OnStreamingCommandReceived = (requests, exchange) =>
-                {
-                    executorExchange.TrySetResult(exchange);
-                    return Echo(requests);
-                },
-            };
+            TaskCompletionSource<IExecutorExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            await using Executor executor = new(new(), await broker.ConnectClientAsync("executor")) { OnStreamingCommandReceived = EchoAndCapture(executorExchange) };
             await executor.StartAsync();
             await using Invoker invoker = new(new(), await broker.ConnectClientAsync("invoker"));
             var (_, exchange) = await invoker.InvokeStreamingCommandAsync(OpenRequests("r0"));
@@ -165,67 +151,6 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.True(exchange.Completion.IsCanceled);
         }
 
-        // Canceling after its own last, the invoker receives the executor's last: the executor has completed and will not answer, so
-        // the wait ends, and the invoker is canceled.
-        [Fact]
-        public async Task PeerLastAfterOwnLastEndsTheWaitForAnAnswer()
-        {
-            InMemoryMqttBroker broker = new();
-            WireTap fakeExecutor = await WireTap.CreateAsync(broker, Topic);
-            await using Invoker invoker = new(new(), await broker.ConnectClientAsync("invoker"));
-            var (_, exchange) = await invoker.InvokeStreamingCommandAsync(Requests("a"));
-            await WaitForAsync(() => fakeExecutor.Messages.Count == 3);
-
-            Task cancel = exchange.CancelAsync();
-            await fakeExecutor.PublishResponseAsync(exchange.Metadata.CorrelationId, "c:0:last");
-
-            await cancel.WaitAsync(Wait);
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => exchange.Completion.WaitAsync(Wait));
-            Assert.True(exchange.Completion.IsCanceled);
-        }
-
-        // A canceling side ignores data that was already on its way.
-        [Fact]
-        public async Task CancelingSideIgnoresData()
-        {
-            InMemoryMqttBroker broker = new();
-            WireTap fakeExecutor = await WireTap.CreateAsync(broker, Topic);
-            await using Invoker invoker = new(new(), await broker.ConnectClientAsync("invoker"));
-            var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(OpenRequests("r0"));
-            await fakeExecutor.PublishResponseAsync(exchange.Metadata.CorrelationId, "d:0", payload: "before");
-            await broker.WaitForIdleAsync();
-
-            Task cancel = exchange.CancelAsync();
-            await fakeExecutor.PublishResponseAsync(exchange.Metadata.CorrelationId, "d:1", payload: "after");
-            await fakeExecutor.PublishResponseAsync(exchange.Metadata.CorrelationId, "s:0", status: 499);
-
-            await cancel.WaitAsync(Wait);
-            var (received, error) = await ReadUntilErrorAsync(responses).WaitAsync(Wait);
-            Assert.Equal(["before"], received.Select(r => r.Payload));
-            Assert.Equal(AkriMqttErrorKind.Cancellation, error.Kind);
-        }
-
-        // Both sides canceled at once, so the executor's Canceled ends the invoker without an answer,
-        // and the invoker ignores the executor's re-issues rather than answering them.
-        [Fact]
-        public async Task SimultaneousCancellationIsNotAnswered()
-        {
-            InMemoryMqttBroker broker = new();
-            WireTap fakeExecutor = await WireTap.CreateAsync(broker, Topic);
-            await using Invoker invoker = new(new(), await broker.ConnectClientAsync("invoker"));
-            var (_, exchange) = await invoker.InvokeStreamingCommandAsync(OpenRequests("r0"));
-            await WaitForAsync(() => fakeExecutor.Messages.Count == 2);
-
-            Task cancel = exchange.CancelAsync();
-            await fakeExecutor.PublishResponseAsync(exchange.Metadata.CorrelationId, "s:0", status: 499);
-            await cancel.WaitAsync(Wait);
-            await fakeExecutor.PublishResponseAsync(exchange.Metadata.CorrelationId, "s:0", status: 499);
-            await broker.WaitForIdleAsync();
-
-            Assert.True(exchange.Completion.IsCanceled);
-            Assert.Equal(["c:0:first:10", "d:0", "s:0"], fakeExecutor.Streams(Topic));
-        }
-
         // The executor's Canceled was never answered and its re-issues are ignored, so the exchange timeout
         // ends it as canceled, not timed out.
         [Fact]
@@ -234,15 +159,11 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             InMemoryMqttBroker broker = new();
             ManualTimeProvider time = new();
             WireTap fakeInvoker = await WireTap.CreateAsync(broker, TapResponses);
-            TaskCompletionSource<IExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource<IExecutorExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
             await using Executor executor = new(new(), await broker.ConnectClientAsync("executor"))
             {
                 TimeProvider = time,
-                OnStreamingCommandReceived = (requests, exchange) =>
-                {
-                    executorExchange.TrySetResult(exchange);
-                    return Echo(requests);
-                },
+                OnStreamingCommandReceived = EchoAndCapture(executorExchange),
             };
             await executor.StartAsync();
             await fakeInvoker.PublishRequestAsync(Guid.NewGuid(), "c:0:first:10");

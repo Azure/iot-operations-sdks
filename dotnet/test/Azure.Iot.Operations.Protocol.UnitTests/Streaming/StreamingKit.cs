@@ -85,6 +85,16 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             }
         }
 
+        // A handler that echoes, and hands its exchange to the test.
+        internal static Func<IAsyncEnumerable<StreamEntry<string>>, IExecutorExchangeHandle, IAsyncEnumerable<StreamEntry<string>>> EchoAndCapture(TaskCompletionSource<IExecutorExchangeHandle> executorExchange)
+        {
+            return (requests, exchange) =>
+            {
+                executorExchange.TrySetResult(exchange);
+                return Echo(requests);
+            };
+        }
+
         internal static async IAsyncEnumerable<StreamEntry<string>> Responses(params string[] payloads)
         {
             foreach (string payload in payloads)

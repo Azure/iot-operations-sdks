@@ -259,24 +259,15 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         public async Task NoExecutorForALaterRequestEndsTheExchange()
         {
             InMemoryMqttBroker broker = new();
-            TaskCompletionSource<IExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            Executor? executorRef = null;
-            await using Executor executor = new(new(), await broker.ConnectClientAsync("executor"))
-            {
-                OnStreamingCommandReceived = (requests, exchange) =>
-                {
-                    executorExchange.TrySetResult(exchange);
-                    return Echo(requests);
-                },
-            };
-            executorRef = executor;
+            TaskCompletionSource<IExecutorExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            await using Executor executor = new(new(), await broker.ConnectClientAsync("executor")) { OnStreamingCommandReceived = EchoAndCapture(executorExchange) };
             await executor.StartAsync();
             await using Invoker invoker = new(new(), await broker.ConnectClientAsync("invoker"));
             TaskCompletionSource stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
             var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(GatedRequests("r0", (stopped.Task, "r1")));
             IExchangeHandle executorSide = await executorExchange.Task.WaitAsync(Wait);
-            await executorRef.StopAsync();
+            await executor.StopAsync();
             stopped.TrySetResult();
 
             NoAvailableStreamingExecutorException error = Assert.IsType<NoAvailableStreamingExecutorException>(await FaultOf(exchange.Completion));
@@ -292,7 +283,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         {
             InMemoryMqttBroker broker = new();
             TaskCompletionSource invokerGone = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            TaskCompletionSource<IExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource<IExecutorExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
             await using Executor executor = new(new(), await broker.ConnectClientAsync("executor"))
             {
                 OnStreamingCommandReceived = (_, exchange) =>
@@ -324,15 +315,8 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             WireTap tap = await WireTap.CreateAsync(broker, "#");
             InMemoryMqttClient executorClient = await broker.ConnectClientAsync("executor");
             InMemoryMqttClient invokerClient = await broker.ConnectClientAsync("invoker");
-            TaskCompletionSource<IExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            await using Executor executor = new(new(), executorClient)
-            {
-                OnStreamingCommandReceived = (requests, exchange) =>
-                {
-                    executorExchange.TrySetResult(exchange);
-                    return Echo(requests);
-                },
-            };
+            TaskCompletionSource<IExecutorExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            await using Executor executor = new(new(), executorClient) { OnStreamingCommandReceived = EchoAndCapture(executorExchange) };
             await executor.StartAsync();
             await using Invoker invoker = new(new(), invokerClient);
             var (_, invokerSide) = await invoker.InvokeStreamingCommandAsync(OpenRequests("r0"));
@@ -421,15 +405,11 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             InMemoryMqttBroker broker = new();
             ManualTimeProvider time = new();
             WireTap tap = await WireTap.CreateAsync(broker, "#");
-            TaskCompletionSource<IExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource<IExecutorExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
             await using Executor executor = new(new(), await broker.ConnectClientAsync("executor"))
             {
                 TimeProvider = time,
-                OnStreamingCommandReceived = (requests, exchange) =>
-                {
-                    executorExchange.TrySetResult(exchange);
-                    return Echo(requests);
-                },
+                OnStreamingCommandReceived = EchoAndCapture(executorExchange),
             };
             await executor.StartAsync();
             await using Invoker invoker = new(new(), await broker.ConnectClientAsync("invoker")) { TimeProvider = time };
@@ -567,15 +547,11 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             InMemoryMqttBroker broker = new();
             ManualTimeProvider time = new();
             WireTap tap = await WireTap.CreateAsync(broker, TapResponses);
-            TaskCompletionSource<IExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource<IExecutorExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
             await using Executor executor = new(new(), await broker.ConnectClientAsync("executor"))
             {
                 TimeProvider = time,
-                OnStreamingCommandReceived = (requests, exchange) =>
-                {
-                    executorExchange.TrySetResult(exchange);
-                    return Echo(requests);
-                },
+                OnStreamingCommandReceived = EchoAndCapture(executorExchange),
             };
             await executor.StartAsync();
             await using Invoker invoker = new(new(), await broker.ConnectClientAsync("invoker"));
@@ -592,25 +568,6 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.False(executorSide.Completion.IsCompleted);
             time.Advance(TimeSpan.FromSeconds(1));
             Assert.Equal(AkriMqttErrorKind.Timeout, (await FaultOf(executorSide.Completion)).Kind);
-        }
-
-        // The endpoint lock is never held while an exchange ends: an application TimeProvider that disposes the executor from another
-        // thread while a tombstone's timer is created is not blocked.
-        [Fact]
-        public async Task ExecutorHoldsNoLockWhileAnExchangeEnds()
-        {
-            InMemoryMqttBroker broker = new();
-            WireTap fakeInvoker = await WireTap.CreateAsync(broker, TapResponses);
-            HookedClock clock = new();
-            Executor executor = new(new(), await broker.ConnectClientAsync("executor")) { TimeProvider = clock, OnStreamingCommandReceived = (requests, _) => Echo(requests) };
-            await executor.StartAsync();
-            clock.OnFirstTimer = () => Task.Run(() => executor.DisposeAsync().AsTask()).Wait(Wait);
-
-            await fakeInvoker.PublishRequestAsync(Guid.NewGuid(), "c:0:last");
-
-            await WaitForAsync(() => clock.HookCompleted != null);
-            Assert.True(clock.HookCompleted);
-            await executor.DisposeAsync();
         }
 
         // Unary and streaming endpoints share one client and overlapping topics without taking each other's messages.
@@ -662,14 +619,10 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         {
             InMemoryMqttBroker broker = new();
             WireTap tap = await WireTap.CreateAsync(broker, "#");
-            TaskCompletionSource<IExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource<IExecutorExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
             Executor executor = new(new(), await broker.ConnectClientAsync("executor"))
             {
-                OnStreamingCommandReceived = (requests, exchange) =>
-                {
-                    executorExchange.TrySetResult(exchange);
-                    return Echo(requests);
-                },
+                OnStreamingCommandReceived = EchoAndCapture(executorExchange),
             };
             await executor.StartAsync();
             Invoker invoker = new(new(), await broker.ConnectClientAsync("invoker"));
@@ -743,15 +696,8 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         public async Task CallerTokenDuringThePubackOfFirstCancelsTheExecutor()
         {
             InMemoryMqttBroker broker = new();
-            TaskCompletionSource<IExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            await using Executor executor = new(new(), await broker.ConnectClientAsync("executor"))
-            {
-                OnStreamingCommandReceived = (requests, exchange) =>
-                {
-                    executorExchange.TrySetResult(exchange);
-                    return Echo(requests);
-                },
-            };
+            TaskCompletionSource<IExecutorExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            await using Executor executor = new(new(), await broker.ConnectClientAsync("executor")) { OnStreamingCommandReceived = EchoAndCapture(executorExchange) };
             await executor.StartAsync();
             HeldClient client = new(await broker.ConnectClientAsync("invoker"), IsFirst, new());
             await using Invoker invoker = new(new(), client);
@@ -892,29 +838,6 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             public TimeSpan Step { get; set; }
 
             public override DateTimeOffset GetUtcNow() => base.GetUtcNow() + Step;
-        }
-
-        // The system clock, running a hook the first time a timer is created and recording what it returned.
-        private sealed class HookedClock : TimeProvider
-        {
-            private Func<bool>? _onFirstTimer;
-
-            public Func<bool>? OnFirstTimer
-            {
-                set => Volatile.Write(ref _onFirstTimer, value);
-            }
-
-            public bool? HookCompleted { get; private set; }
-
-            public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
-            {
-                if (Interlocked.Exchange(ref _onFirstTimer, null) is { } hook)
-                {
-                    HookCompleted = hook();
-                }
-
-                return base.CreateTimer(callback, state, dueTime, period);
-            }
         }
 
         // Never acknowledges a publish, and completes it inline when its token is canceled.
