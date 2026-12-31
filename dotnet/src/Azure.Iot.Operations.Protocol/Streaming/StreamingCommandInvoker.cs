@@ -438,6 +438,8 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                     }
                 }
 
+                batches?.Writer.TryComplete();
+                await WaitForCompletionAsync(exchange, cancellationToken).ConfigureAwait(false);
                 finished = true;
             }
             finally
@@ -481,6 +483,18 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
         }
 
+        private static async Task WaitForCompletionAsync(IExchangeHandle exchange, CancellationToken cancellationToken)
+        {
+            try
+            {
+                await exchange.Completion.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                throw StreamingErrors.Canceled(isRemote: false);
+            }
+        }
+
         private Task OnMessageReceivedAsync(MqttApplicationMessageReceivedEventArgs args)
         {
             MqttApplicationMessage message = args.ApplicationMessage;
@@ -511,6 +525,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             List<ExchangeHandle<TResp, TReq>> running;
             lock (_lock)
             {
+                _subscribedTopics.Clear();
                 running = [.. _exchanges.Values];
             }
 
@@ -579,6 +594,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         {
             if (ResponseTopicPattern != null)
             {
+                ThrowIfInvalid(ResponseTopicPattern, nameof(ResponseTopicPattern), tokens);
                 return ResponseTopicPattern;
             }
 

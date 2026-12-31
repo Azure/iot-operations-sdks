@@ -156,6 +156,29 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.Equal(["\"0:5\"", "\"1:5\"", "\"2:5\"", "\"3:5\"", "\"4:5\""], tap.Messages.Skip(1).Take(5).Select(m => Encoding.UTF8.GetString(m.Payload.ToArray())));
         }
 
+        // When the enumeration ends, the invoker's last has been sent, so the caller can dispose the invoker without leaving the
+        // executor waiting for it.
+        [Fact]
+        public async Task EnumerationEndsAfterTheRequestStreamHasClosed()
+        {
+            InMemoryMqttBroker broker = new();
+            WireTap tap = await WireTap.CreateAsync(broker, Topic);
+            await using Executor executor = new(new(), await broker.ConnectClientAsync("executor")) { OnStreamingCommandReceived = (requests, _) => AnswerBatches(requests, 5) };
+            await executor.StartAsync();
+            InMemoryMqttClient client = await broker.ConnectClientAsync("invoker");
+
+            for (int i = 1; i <= 100; i++)
+            {
+                await using (Invoker invoker = new(new(), client))
+                {
+                    await ReadAllAsync(invoker.ExecuteStreamingBatchedAsync((_, size) => Text(size), 5)).WaitAsync(Wait);
+                }
+
+                await broker.WaitForIdleAsync();
+                Assert.Equal(i, tap.Streams(Topic).Count(s => s!.Contains(":last", StringComparison.Ordinal)));
+            }
+        }
+
         // A shortcut applies strict completeness when the command requires it.
         [Fact]
         public async Task ShortcutAppliesStrictCompleteness()

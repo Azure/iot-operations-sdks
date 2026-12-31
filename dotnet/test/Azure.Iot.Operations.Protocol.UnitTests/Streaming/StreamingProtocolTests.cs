@@ -371,6 +371,70 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.Equal(sent, tap.Messages.Count);
         }
 
+        // After a lost session, a reconnected client has no subscriptions: the invoker subscribes again on its next call, and the
+        // executor when it is started again.
+        [Theory]
+        [InlineData("invoker")]
+        [InlineData("executor")]
+        public async Task EndpointsWorkAgainAfterALostSession(string side)
+        {
+            InMemoryMqttBroker broker = new();
+            InMemoryMqttClient executorClient = await broker.ConnectClientAsync("executor");
+            InMemoryMqttClient invokerClient = await broker.ConnectClientAsync("invoker");
+            await using Executor executor = new(new(), executorClient) { OnStreamingCommandReceived = (requests, _) => Echo(requests) };
+            await executor.StartAsync();
+            await using Invoker invoker = new(new(), invokerClient);
+            await ReadAllAsync(invoker.ExecuteStreamingAsync("before")).WaitAsync(Wait);
+
+            await (side == "invoker" ? invokerClient : executorClient).LoseSessionAsync();
+            await executor.StartAsync();
+
+            Assert.Equal(["echo after"], await ReadAllAsync(invoker.ExecuteStreamingAsync("after")).WaitAsync(Wait));
+        }
+
+        // A configured token can have a value of several levels, which must not shift the values of the tokens after it.
+        [Fact]
+        public async Task ExecutorReadsTopicTokensWithSeveralLevels()
+        {
+            InMemoryMqttBroker broker = new();
+            TaskCompletionSource<ExchangeMetadata> metadata = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            await using TwoTokenExecutor executor = new(new(), await broker.ConnectClientAsync("executor"))
+            {
+                OnStreamingCommandReceived = (requests, exchange) =>
+                {
+                    metadata.TrySetResult(exchange.Metadata);
+                    return Echo(requests);
+                },
+            };
+            executor.TopicTokenMap["site"] = "west/building22";
+            await executor.StartAsync();
+            await using TwoTokenInvoker invoker = new(new(), await broker.ConnectClientAsync("invoker"));
+
+            await invoker.InvokeStreamingCommandAsync(Requests("a"), new() { ["site"] = "west/building22", ["machine"] = "7" });
+
+            Dictionary<string, string> tokens = (await metadata.Task.WaitAsync(Wait)).TopicTokens;
+            Assert.Equal(("west/building22", "7"), (tokens["site"], tokens["machine"]));
+        }
+
+        // Completion waits until the broker accepted this side's last, so the application can then close its MQTT client.
+        [Fact]
+        public async Task CompletionWaitsForThePubackOfLast()
+        {
+            InMemoryMqttBroker broker = new();
+            await using Executor executor = new(new(), await broker.ConnectClientAsync("executor")) { OnStreamingCommandReceived = (_, _) => Responses() };
+            await executor.StartAsync();
+            HeldClient client = new(await broker.ConnectClientAsync("invoker"), m => Property(m, AkriSystemProperties.Stream)!.Contains(":last:", StringComparison.Ordinal), new());
+            await using Invoker invoker = new(new(), client);
+
+            var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(Requests("a"));
+            await ReadAllAsync(responses).WaitAsync(Wait);
+            await broker.WaitForIdleAsync();
+            Assert.False(exchange.Completion.IsCompleted);
+            client.Release.TrySetResult();
+
+            await exchange.Completion.WaitAsync(Wait);
+        }
+
         // Exchange timeout: each side times out on its own clock and sends nothing; the tombstone outlives it for 2 × T.
         [Fact]
         public async Task ExchangeTimeoutEndsBothSidesSilently()
@@ -487,6 +551,17 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.Equal(sameDepthReach, reach.ReasonCode);
         }
 
+        [Fact]
+        public async Task ResponseTopicPatternWithAMissingTokenIsRejected()
+        {
+            InMemoryMqttBroker broker = new();
+            await using Invoker invoker = new(new(), await broker.ConnectClientAsync("invoker")) { ResponseTopicPattern = "responses/{missing}" };
+
+            AkriMqttException error = await Assert.ThrowsAsync<AkriMqttException>(() => invoker.InvokeStreamingCommandAsync(Requests("a")));
+
+            Assert.Equal((AkriMqttErrorKind.ConfigurationInvalid, "missing"), (error.Kind, error.PropertyName));
+        }
+
         // The exchange timeout runs on the monotonic clock: a step of the wall clock neither stops sending nor shortens the exchange.
         [Fact]
         public async Task WallClockStepDoesNotShortenTheExchange()
@@ -537,7 +612,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             time.Advance(TimeSpan.FromSeconds(4_294_966));
             Assert.False(executorSide.Completion.IsCompleted);
             time.Advance(TimeSpan.FromSeconds(1));
-            Assert.True(executorSide.Completion.IsFaulted);
+            Assert.Equal(AkriMqttErrorKind.Timeout, (await FaultOf(executorSide.Completion)).Kind);
         }
 
         // The endpoint lock is never held while an exchange ends: an application TimeProvider that disposes the executor from another
@@ -825,6 +900,12 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
 
         [CommandTopic("tokens/{ex:site}")]
         private sealed class TokenExecutor(ApplicationContext context, IMqttPubSubClient client) : StreamingCommandExecutor<string, string>(context, client, "tokens", Serializer);
+
+        [CommandTopic("tokens/{site}/machines/{machine}")]
+        private sealed class TwoTokenInvoker(ApplicationContext context, IMqttPubSubClient client) : StreamingCommandInvoker<string, string>(context, client, "tokens", Serializer);
+
+        [CommandTopic("tokens/{site}/machines/{machine}")]
+        private sealed class TwoTokenExecutor(ApplicationContext context, IMqttPubSubClient client) : StreamingCommandExecutor<string, string>(context, client, "tokens", Serializer);
 
         // The system clock, with a wall clock that can be stepped; its timers and timestamps keep real time.
         private sealed class SteppedClock : TimeProvider

@@ -339,9 +339,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 else
                 {
                     _completion.TrySetException(_error!);
-
-                    // An application may never await Completion; observing the fault keeps it from surfacing at finalization.
-                    _ = _completion.Task.Exception;
                 }
             }
 
@@ -412,7 +409,8 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 _peerCancelProperties = reason.Count > 0 ? reason : null;
             }
 
-            return Terminate(ExchangeState.Canceled, StreamingErrors.Canceled(isRemote: _answeredPeerCancel));
+            string? message = _answeredPeerCancel ? StreamHeaderCodec.Property(packet.Message, AkriSystemProperties.StatusMessage) : null;
+            return Terminate(ExchangeState.Canceled, StreamingErrors.Canceled(isRemote: _answeredPeerCancel, message));
         }
 
         private Decision CanceledLocally() => Terminate(ExchangeState.Canceled, StreamingErrors.Canceled(isRemote: false));

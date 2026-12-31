@@ -30,6 +30,9 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         // Exchanges whose handler runs; guarded by _lock.
         private int _running;
         private string? _requestTopicFilter;
+
+        // The full topic pattern with the configured token values filled in.
+        private string _topicPattern = string.Empty;
         private string? _subscription;
         private bool _attached;
         private bool _disposed;
@@ -175,6 +178,12 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 throw validity == PatternValidity.InvalidResidentReplacement
                     ? AkriMqttException.GetConfigurationInvalidException(errToken!, errReplacement!, errMsg, commandName: _commandName)
                     : AkriMqttException.GetConfigurationInvalidException(nameof(RequestTopicPattern), RequestTopicPattern, errMsg, commandName: _commandName);
+            }
+
+            _topicPattern = FullTopicPattern;
+            foreach (KeyValuePair<string, string> token in TopicTokenMap)
+            {
+                _topicPattern = _topicPattern.Replace($"{{{token.Key}}}", token.Value, StringComparison.Ordinal);
             }
 
             string topic = MqttTopicProcessor.ResolveTopic(FullTopicPattern, TopicTokenMap);
@@ -329,7 +338,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             ExchangeMetadata metadata = new(
                 packet.CorrelationId,
                 StreamHeaderCodec.Property(message, AkriSystemProperties.SourceId),
-                MqttTopicProcessor.GetReplacementMap(FullTopicPattern, message.Topic),
+                GetTopicTokens(message.Topic),
                 StreamHeaderCodec.Property(message, StreamHeaderCodec.Partition));
             exchange = new(this, metadata, RequireCompleteStream, StreamBufferLimit, Received(packet.Timeout) ?? DefaultExchangeTimeout, Received(packet.Liveness), DefaultHeartbeatMode, packet.ResponseTopic, null);
             Decision begun = exchange.Begin(packet, atCapacity);
@@ -365,12 +374,25 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             return Task.CompletedTask;
         }
 
+        // Only a configured token can have a value of several levels, since the subscription matches one level for each other token.
+        private Dictionary<string, string> GetTopicTokens(string topic)
+        {
+            Dictionary<string, string> tokens = new(TopicTokenMap);
+            foreach (KeyValuePair<string, string> token in MqttTopicProcessor.GetReplacementMap(_topicPattern, topic))
+            {
+                tokens[token.Key] = token.Value;
+            }
+
+            return tokens;
+        }
+
         private Task OnSessionLostAsync(MqttClientDisconnectedEventArgs args)
         {
             AkriMqttException error = StreamingErrors.SessionLost(args);
             List<ExchangeHandle<TReq, TResp>> running;
             lock (_lock)
             {
+                _subscription = null;
                 running = [.. _exchanges.Values];
             }
 

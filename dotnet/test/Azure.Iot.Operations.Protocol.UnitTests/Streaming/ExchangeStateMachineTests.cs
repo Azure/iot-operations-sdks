@@ -188,6 +188,19 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.Equal(reason, harness.Machine.PeerCancelProperties?["reason"]);
         }
 
+        // The peer can also give its reason as a status message.
+        [Fact]
+        public void CancellationErrorCarriesThePeersMessage()
+        {
+            MqttApplicationMessage message = StreamHeaderCodec.Create("t", Guid.Empty.ToByteArray(), StreamHeaderCodec.Status(0), 10);
+            StreamHeaderCodec.AddStatus(message, new StatusReply(StreamHeaderCodec.Canceled, 0, "shutting down"));
+            ExchangeStateMachine machine = new(strict: false, _ => { });
+
+            machine.OnPacket(StreamHeaderCodec.Decode<string>(message, fromInvoker: false, Serializer)!);
+
+            Assert.Equal(("shutting down", true), (machine.StreamError!.Message, machine.StreamError.IsRemote));
+        }
+
         [Fact]
         public void OwnCancellationReasonTravelsOnEveryReissue()
         {

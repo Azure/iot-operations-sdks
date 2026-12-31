@@ -49,6 +49,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         private readonly Channel<StreamEntry<TIn>> _consumed;
         private readonly SemaphoreSlim _gate = new(1, 1);
         private readonly CancellationTokenSource _canceled = new();
+        private readonly TaskCompletionSource _lastAnswered = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private CancellationTokenSource? _expired;
         // When Start ran, on the TimeProvider's monotonic clock, which its timers also follow.
         private long _started;
@@ -82,11 +83,15 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             ResponseTopic = responseTopic;
             _machine = new ExchangeStateMachine(strict, OnEnded);
             _consumed = Channel.CreateBounded<StreamEntry<TIn>>(bufferLimit);
+            Completion = CompleteAsync();
+
+            // An application may never await Completion; observing its error keeps it from surfacing at finalization.
+            _ = Completion.ContinueWith(completion => completion.Exception, TaskScheduler.Default);
         }
 
         public ExchangeMetadata Metadata { get; }
 
-        public Task Completion => _machine.Completion;
+        public Task Completion { get; }
 
         public CancellationToken CancellationToken => _canceled.Token;
 
@@ -246,6 +251,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                     }
 
                     await SendAsync(Outgoing.Last).ConfigureAwait(false);
+                    _lastAnswered.TrySetResult();
                 }
                 catch (Exception ex)
                 {
@@ -266,6 +272,13 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                     }
                 }
             });
+        }
+
+        // Graceful completion also waits for the PUBACK of this side's last, so the application can then close its MQTT client.
+        private async Task CompleteAsync()
+        {
+            await _machine.Completion.ConfigureAwait(false);
+            await _lastAnswered.Task.ConfigureAwait(false);
         }
 
         // Every message on this side's topic passes the gate, so it reaches the MQTT client in the order decided, and c:N counts only

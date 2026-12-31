@@ -109,9 +109,9 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 isRemote);
         }
 
-        internal static AkriMqttException Canceled(bool isRemote)
+        internal static AkriMqttException Canceled(bool isRemote, string? message = null)
         {
-            return new AkriMqttException(isRemote ? "The peer canceled the exchange." : "The exchange was canceled.")
+            return new AkriMqttException(message ?? (isRemote ? "The peer canceled the exchange." : "The exchange was canceled."))
             {
                 Kind = AkriMqttErrorKind.Cancellation,
                 IsShallow = false,

@@ -18,8 +18,9 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         ExchangeMetadata Metadata { get; }
 
         /// <summary>
-        /// Completes when both streams have ended gracefully, is canceled on cancellation, and faults with the reported error on any
-        /// other outcome, for example a timeout.
+        /// Completes when both streams have ended gracefully and the broker has accepted everything this side sent, so the MQTT client
+        /// can then be closed. It is canceled on cancellation, and faults with the reported error on any other outcome, for example a
+        /// timeout.
         /// </summary>
         Task Completion { get; }
 
