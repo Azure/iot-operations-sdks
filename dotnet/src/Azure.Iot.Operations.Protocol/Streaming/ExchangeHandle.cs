@@ -22,8 +22,8 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
         TimeProvider TimeProvider { get; }
 
-        // Removes the exchange's tombstone, if it is still registered.
-        void Forget(Guid correlationId, IExchangeHandle exchange);
+        // Removes the exchange's tombstone.
+        void Forget(Guid correlationId);
     }
 
     // One exchange on one side, from its first message until its tombstone is forgotten. It consumes TIn payloads and produces TOut
@@ -40,11 +40,12 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         private readonly Guid _producerId = Guid.NewGuid();
         private readonly TimeSpan _exchangeTimeout;
 
+        // Null only for a first message without a response topic, which the executor discards.
+        private readonly string? _publishTopic;
+
         // Null when liveness is off.
         private readonly TimeSpan? _livenessInterval;
 
-        // Executor only: frees the concurrency slot a running handler holds, synchronously, when the exchange ends.
-        private Action? _releaseSlot;
         private readonly ExchangeStateMachine _machine;
         private readonly Channel<StreamEntry<TIn>> _consumed;
         private readonly SemaphoreSlim _gate = new(1, 1);
@@ -53,7 +54,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         private CancellationTokenSource? _expired;
         // When Start ran, on the TimeProvider's monotonic clock, which its timers also follow.
         private long _started;
-        private string? _publishTopic;
         private uint _sent;
         private HeartbeatMode _heartbeatMode;
         private ITimer? _heartbeatTimer;
@@ -102,6 +102,8 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         // Invoker only: the topic its responses arrive on, carried on every request-direction message so the executor knows where
         // to reply.
         internal string? ResponseTopic { get; }
+
+        internal bool HasEnded => _machine.IsTerminal;
 
         // What ended the exchange, unless it completed.
         internal AkriMqttException? Error => _machine.Error;
@@ -191,19 +193,11 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         // Executor: decides on the first message received for the exchange. The endpoint applies the decision once it has registered it.
         internal Decision Begin(StreamPacket<TIn> packet, bool atCapacity) => _machine.Begin(packet, atCapacity);
 
-        // Executor: set before Start, so nothing can end the exchange before it holds the slot.
-        internal void HoldSlot(Action release) => _releaseSlot = release;
-
         // Runs on the MQTT receive callback, so it never waits and never runs application code.
         internal void OnMessage(StreamPacket<TIn> packet)
         {
             lock (_lock)
             {
-                if (packet.ResponseTopic != null)
-                {
-                    _publishTopic = packet.ResponseTopic;
-                }
-
                 _silenceTimer?.Change(StreamHeaderCodec.Limit(_livenessInterval!.Value * 3), Timeout.InfiniteTimeSpan);
             }
 
@@ -286,7 +280,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         private async Task<bool> SendAsync(Outgoing kind, StreamEntry<TOut>? entry = null, StatusReply? reply = null)
         {
             Task<MqttClientPublishResult>? puback = null;
-            Exception? failure = null;
             await _gate.WaitAsync().ConfigureAwait(false);
             try
             {
@@ -322,17 +315,12 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
             catch (Exception ex)
             {
-                failure = ex;
+                Fail(StreamingErrors.StreamFailed(ex));
+                return false;
             }
             finally
             {
                 _gate.Release();
-            }
-
-            if (failure != null)
-            {
-                Fail(StreamingErrors.StreamFailed(failure));
-                return false;
             }
 
             if (puback == null)
@@ -398,12 +386,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 return null;
             }
 
-            string topic;
-            lock (_lock)
-            {
-                topic = _publishTopic!;
-            }
-
+            string topic = _publishTopic!;
             uint expiry = StreamHeaderCodec.WholeSeconds(remaining);
             MqttApplicationMessage message;
             switch (kind)
@@ -501,7 +484,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
 
             _consumed.Writer.TryComplete(_machine.StreamError);
-            _releaseSlot?.Invoke();
             lock (_lock)
             {
                 _heartbeatTimer?.Dispose();
@@ -519,7 +501,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 _forgetTimer!.Dispose();
             }
 
-            _owner.Forget(Metadata.CorrelationId, this);
+            _owner.Forget(Metadata.CorrelationId);
         }
     }
 }

@@ -32,7 +32,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         private readonly bool _requireCompleteStream;
         private int _streamBufferLimit = 1000;
         private TimeSpan _defaultExchangeTimeout = StreamHeaderCodec.DefaultExchangeTimeout;
-        private bool _attached;
         private bool _disposed;
 
         /// <summary>
@@ -56,6 +55,11 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             _requireCompleteStream = AttributeRetriever.HasAttribute<CompleteDeliveryAttribute>(this);
             RequestTopicPattern = AttributeRetriever.GetAttribute<CommandTopicAttribute>(this)?.RequestTopic ?? string.Empty;
             TopicTokenMap = new();
+            _mqttClient.ApplicationMessageReceivedAsync += OnMessageReceivedAsync;
+            if (_mqttClient is IMqttSessionMonitor monitor)
+            {
+                monitor.SessionLostAsync += OnSessionLostAsync;
+            }
         }
 
         /// <summary>
@@ -184,7 +188,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 throw new InvalidOperationException("No MQTT client ID configured. Connect to the MQTT broker before invoking a command.");
             }
 
-            Attach();
             try
             {
                 await SubscribeAsNeededAsync(GetTopic(responsePattern, subscribedTokens), cancellationToken).ConfigureAwait(false);
@@ -220,7 +223,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
                 // The invocation fails before an exchange is returned, and leaves nothing behind.
                 exchange.Abort();
-                ((IExchangeOwner)this).Forget(metadata.CorrelationId, exchange);
+                ((IExchangeOwner)this).Forget(metadata.CorrelationId);
                 if (cancellationToken.IsCancellationRequested)
                 {
                     throw StreamingErrors.Canceled(isRemote: false);
@@ -375,9 +378,14 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 }
 
                 _disposed = true;
-                Detach();
                 running = [.. _exchanges.Values];
                 _exchanges.Clear();
+            }
+
+            _mqttClient.ApplicationMessageReceivedAsync -= OnMessageReceivedAsync;
+            if (_mqttClient is IMqttSessionMonitor monitor)
+            {
+                monitor.SessionLostAsync -= OnSessionLostAsync;
             }
 
             foreach (ExchangeHandle<TResp, TReq> exchange in running)
@@ -391,14 +399,11 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
         }
 
-        void IExchangeOwner.Forget(Guid correlationId, IExchangeHandle exchange)
+        void IExchangeOwner.Forget(Guid correlationId)
         {
             lock (_lock)
             {
-                if (_exchanges.TryGetValue(correlationId, out var registered) && registered == exchange)
-                {
-                    _exchanges.Remove(correlationId);
-                }
+                _exchanges.Remove(correlationId);
             }
         }
 
@@ -535,36 +540,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
 
             return Task.CompletedTask;
-        }
-
-        private void Attach()
-        {
-            lock (_lock)
-            {
-                ObjectDisposedException.ThrowIf(_disposed, this);
-                if (!_attached)
-                {
-                    _mqttClient.ApplicationMessageReceivedAsync += OnMessageReceivedAsync;
-                    if (_mqttClient is IMqttSessionMonitor monitor)
-                    {
-                        monitor.SessionLostAsync += OnSessionLostAsync;
-                    }
-
-                    _attached = true;
-                }
-            }
-        }
-
-        private void Detach()
-        {
-            if (_attached)
-            {
-                _mqttClient.ApplicationMessageReceivedAsync -= OnMessageReceivedAsync;
-                if (_mqttClient is IMqttSessionMonitor monitor)
-                {
-                    monitor.SessionLostAsync -= OnSessionLostAsync;
-                }
-            }
         }
 
         private async Task SubscribeAsNeededAsync(string topicFilter, CancellationToken cancellationToken)

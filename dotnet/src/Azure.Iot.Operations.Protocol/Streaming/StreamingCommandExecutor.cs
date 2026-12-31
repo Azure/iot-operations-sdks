@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Azure.Iot.Operations.Protocol.Events;
@@ -27,14 +28,12 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         private int _streamBufferLimit = 1000;
         private TimeSpan _defaultExchangeTimeout = StreamHeaderCodec.DefaultExchangeTimeout;
 
-        // Exchanges whose handler runs; guarded by _lock.
-        private int _running;
+        // Null until the executor is started.
         private string? _requestTopicFilter;
 
         // The full topic pattern with the configured token values filled in.
         private string _topicPattern = string.Empty;
         private string? _subscription;
-        private bool _attached;
         private bool _disposed;
 
         /// <summary>
@@ -59,6 +58,11 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             ServiceGroupId = AttributeRetriever.GetAttribute<ServiceGroupIdAttribute>(this)?.Id ?? string.Empty;
             RequestTopicPattern = AttributeRetriever.GetAttribute<CommandTopicAttribute>(this)?.RequestTopic ?? string.Empty;
             TopicTokenMap = new();
+            _mqttClient.ApplicationMessageReceivedAsync += OnMessageReceivedAsync;
+            if (_mqttClient is IMqttSessionMonitor monitor)
+            {
+                monitor.SessionLostAsync += OnSessionLostAsync;
+            }
         }
 
         /// <summary>
@@ -186,11 +190,10 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 _topicPattern = _topicPattern.Replace($"{{{token.Key}}}", token.Value, StringComparison.Ordinal);
             }
 
-            string topic = MqttTopicProcessor.ResolveTopic(FullTopicPattern, TopicTokenMap);
-            Attach(topic);
+            _requestTopicFilter = MqttTopicProcessor.ResolveTopic(FullTopicPattern, TopicTokenMap);
             if (_subscription == null)
             {
-                string filter = ServiceGroupId != string.Empty ? $"$share/{ServiceGroupId}/{topic}" : topic;
+                string filter = ServiceGroupId != string.Empty ? $"$share/{ServiceGroupId}/{_requestTopicFilter}" : _requestTopicFilter;
                 MqttClientSubscribeResult subAck = await _mqttClient.SubscribeAsync(new MqttClientSubscribeOptions(new MqttTopicFilter(filter, MqttQualityOfServiceLevel.AtLeastOnce)), cancellationToken).ConfigureAwait(false);
                 subAck.ThrowIfNotSuccessSubAck(MqttQualityOfServiceLevel.AtLeastOnce, _commandName);
                 _subscription = filter;
@@ -263,9 +266,14 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 }
 
                 _disposed = true;
-                Detach();
                 running = [.. _exchanges.Values];
                 _exchanges.Clear();
+            }
+
+            _mqttClient.ApplicationMessageReceivedAsync -= OnMessageReceivedAsync;
+            if (_mqttClient is IMqttSessionMonitor monitor)
+            {
+                monitor.SessionLostAsync -= OnSessionLostAsync;
             }
 
             foreach (ExchangeHandle<TReq, TResp> exchange in running)
@@ -279,14 +287,11 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
         }
 
-        void IExchangeOwner.Forget(Guid correlationId, IExchangeHandle exchange)
+        void IExchangeOwner.Forget(Guid correlationId)
         {
             lock (_lock)
             {
-                if (_exchanges.TryGetValue(correlationId, out var registered) && registered == exchange)
-                {
-                    _exchanges.Remove(correlationId);
-                }
+                _exchanges.Remove(correlationId);
             }
         }
 
@@ -295,7 +300,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         private Task OnMessageReceivedAsync(MqttApplicationMessageReceivedEventArgs args)
         {
             MqttApplicationMessage message = args.ApplicationMessage;
-            if (!MqttTopicProcessor.DoesTopicMatchFilter(message.Topic, Volatile.Read(ref _requestTopicFilter)!))
+            if (_requestTopicFilter == null || !MqttTopicProcessor.DoesTopicMatchFilter(message.Topic, _requestTopicFilter))
             {
                 return Task.CompletedTask;
             }
@@ -316,7 +321,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                     return Task.CompletedTask;
                 }
 
-                atCapacity = _running >= MaxConcurrentExchanges;
+                atCapacity = MaxConcurrentExchanges is int limit && _exchanges.Values.Count(e => !e.HasEnded) >= limit;
                 _exchanges.TryGetValue(packet.CorrelationId, out exchange);
             }
 
@@ -334,7 +339,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
             // Begin decides on a handle no one else can reach yet, so it, and the end of the exchange it may cause, run outside the
             // lock. The receive callback takes one message at a time: no other one registers this correlation meanwhile, and the
-            // running count can only fall.
+            // number of running ones can only fall.
             ExchangeMetadata metadata = new(
                 packet.CorrelationId,
                 StreamHeaderCodec.Property(message, AkriSystemProperties.SourceId),
@@ -352,12 +357,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 if (_disposed)
                 {
                     return Task.CompletedTask;
-                }
-
-                if (begun.Effect == Effect.Begin)
-                {
-                    _running++;
-                    exchange.HoldSlot(ReleaseSlot);
                 }
 
                 _exchanges[packet.CorrelationId] = exchange;
@@ -404,46 +403,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             return Task.CompletedTask;
         }
 
-        private void Attach(string requestTopicFilter)
-        {
-            lock (_lock)
-            {
-                ObjectDisposedException.ThrowIf(_disposed, this);
-                Volatile.Write(ref _requestTopicFilter, requestTopicFilter);
-                if (!_attached)
-                {
-                    _mqttClient.ApplicationMessageReceivedAsync += OnMessageReceivedAsync;
-                    if (_mqttClient is IMqttSessionMonitor monitor)
-                    {
-                        monitor.SessionLostAsync += OnSessionLostAsync;
-                    }
-
-                    _attached = true;
-                }
-            }
-        }
-
-        private void Detach()
-        {
-            if (_attached)
-            {
-                _mqttClient.ApplicationMessageReceivedAsync -= OnMessageReceivedAsync;
-                if (_mqttClient is IMqttSessionMonitor monitor)
-                {
-                    monitor.SessionLostAsync -= OnSessionLostAsync;
-                }
-            }
-        }
-
         // The executor uses the longest duration it supports in place of a longer received one.
         private static TimeSpan? Received(uint? seconds) => seconds == null ? null : StreamHeaderCodec.Limit(TimeSpan.FromSeconds(seconds.Value));
-
-        private void ReleaseSlot()
-        {
-            lock (_lock)
-            {
-                _running--;
-            }
-        }
     }
 }

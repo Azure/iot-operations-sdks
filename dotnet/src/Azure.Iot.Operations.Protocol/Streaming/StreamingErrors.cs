@@ -41,38 +41,19 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         }
 
         // Failed received without AppErrCode.
-        internal static AkriMqttException ExecutionError(string? message)
-        {
-            return new AkriMqttException(message ?? "The peer's stream failed.")
-            {
-                Kind = AkriMqttErrorKind.ExecutionException,
-                IsShallow = false,
-                IsRemote = true,
-            };
-        }
+        internal static AkriMqttException ExecutionError(string? message) =>
+            Error(AkriMqttErrorKind.ExecutionException, message ?? "The peer's stream failed.", isRemote: true);
 
         // This side's own stream failed: what the application's stream or handler raised, or why publishing failed.
-        internal static AkriMqttException StreamFailed(Exception error)
-        {
-            return error as AkriMqttException ?? new AkriMqttException(error.Message, error)
-            {
-                Kind = AkriMqttErrorKind.ExecutionException,
-                IsShallow = false,
-                IsRemote = false,
-            };
-        }
+        internal static AkriMqttException StreamFailed(Exception error) =>
+            error as AkriMqttException ?? Error(AkriMqttErrorKind.ExecutionException, error.Message, isRemote: false, error);
 
         internal static AkriMqttException PublishFailed(MqttClientPublishReasonCode? reasonCode, Exception? error)
         {
             string message = reasonCode != null
                 ? $"The broker rejected a stream message with reason code {reasonCode}."
                 : $"Publishing a stream message failed: {error?.Message}";
-            return new AkriMqttException(message, error!)
-            {
-                Kind = AkriMqttErrorKind.MqttError,
-                IsShallow = false,
-                IsRemote = false,
-            };
+            return Error(AkriMqttErrorKind.MqttError, message, isRemote: false, error);
         }
 
         // Protocol violation, sent or received, reported as unary RPC reports 400, 415 and 505.
@@ -109,15 +90,8 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 isRemote);
         }
 
-        internal static AkriMqttException Canceled(bool isRemote, string? message = null)
-        {
-            return new AkriMqttException(message ?? (isRemote ? "The peer canceled the exchange." : "The exchange was canceled."))
-            {
-                Kind = AkriMqttErrorKind.Cancellation,
-                IsShallow = false,
-                IsRemote = isRemote,
-            };
-        }
+        internal static AkriMqttException Canceled(bool isRemote, string? message = null) =>
+            Error(AkriMqttErrorKind.Cancellation, message ?? (isRemote ? "The peer canceled the exchange." : "The exchange was canceled."), isRemote);
 
         // Incomplete sent.
         internal static StreamIncompleteException Incomplete(uint expectedIndex, uint actualIndex)
@@ -143,41 +117,15 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             return new StreamConflictException($"The stream's producer is {producerId}, but a message came from {secondProducerId}.", isRemote: false);
         }
 
-        internal static AkriMqttException ExchangeTimeout(TimeSpan exchangeTimeout)
-        {
-            return new AkriMqttException($"The exchange did not complete within its timeout of {exchangeTimeout}.")
-            {
-                Kind = AkriMqttErrorKind.Timeout,
-                IsShallow = false,
-                IsRemote = false,
-                TimeoutName = ExchangeTimeoutName,
-                TimeoutValue = exchangeTimeout,
-            };
-        }
+        internal static AkriMqttException ExchangeTimeout(TimeSpan exchangeTimeout) =>
+            Timeout(ExchangeTimeoutName, exchangeTimeout, $"The exchange did not complete within its timeout of {exchangeTimeout}.", isRemote: false);
 
-        internal static AkriMqttException LivenessTimeout(TimeSpan livenessInterval)
-        {
-            return new AkriMqttException($"Nothing was heard from the peer for 3 × the liveness interval of {livenessInterval}.")
-            {
-                Kind = AkriMqttErrorKind.Timeout,
-                IsShallow = false,
-                IsRemote = false,
-                TimeoutName = LivenessIntervalName,
-                TimeoutValue = livenessInterval,
-            };
-        }
+        internal static AkriMqttException LivenessTimeout(TimeSpan livenessInterval) =>
+            Timeout(LivenessIntervalName, livenessInterval, $"Nothing was heard from the peer for 3 × the liveness interval of {livenessInterval}.", isRemote: false);
 
         // Unresponsive received: the peer heard nothing from this side.
-        internal static AkriMqttException Unresponsive(string? message)
-        {
-            return new AkriMqttException(message ?? "The peer heard nothing from this side for 3 × the liveness interval.")
-            {
-                Kind = AkriMqttErrorKind.Timeout,
-                IsShallow = false,
-                IsRemote = true,
-                TimeoutName = LivenessIntervalName,
-            };
-        }
+        internal static AkriMqttException Unresponsive(string? message) =>
+            Timeout(LivenessIntervalName, null, message ?? "The peer heard nothing from this side for 3 × the liveness interval.", isRemote: true);
 
         // No executor subscribed (invoker side).
         internal static NoAvailableStreamingExecutorException NoExecutor()
@@ -197,24 +145,31 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             return new NoAvailableStreamingInvokerException("The invoker is no longer subscribed to its response topic.");
         }
 
-        internal static AkriMqttException UnknownStatus(int code, string? message)
+        internal static AkriMqttException UnknownStatus(int code, string? message) =>
+            Error(AkriMqttErrorKind.UnknownError, $"The peer ended the exchange with unrecognized status {code}: {message}", isRemote: true);
+
+        internal static AkriMqttException SessionLost(MqttClientDisconnectedEventArgs args) =>
+            Error(AkriMqttErrorKind.MqttError, $"The MQTT session was lost ({args.Reason}).", isRemote: false, args.Exception);
+
+        private static AkriMqttException Timeout(string name, TimeSpan? value, string message, bool isRemote)
         {
-            return new AkriMqttException($"The peer ended the exchange with unrecognized status {code}: {message}")
+            return new AkriMqttException(message)
             {
-                Kind = AkriMqttErrorKind.UnknownError,
+                Kind = AkriMqttErrorKind.Timeout,
                 IsShallow = false,
-                IsRemote = true,
+                IsRemote = isRemote,
+                TimeoutName = name,
+                TimeoutValue = value,
             };
         }
 
-        internal static AkriMqttException SessionLost(MqttClientDisconnectedEventArgs args)
+        private static AkriMqttException Error(AkriMqttErrorKind kind, string message, bool isRemote, Exception? inner = null)
         {
-            string message = $"The MQTT session was lost ({args.Reason}).";
-            return new AkriMqttException(message, args.Exception!)
+            return new AkriMqttException(message, inner!)
             {
-                Kind = AkriMqttErrorKind.MqttError,
+                Kind = kind,
                 IsShallow = false,
-                IsRemote = false,
+                IsRemote = isRemote,
             };
         }
     }

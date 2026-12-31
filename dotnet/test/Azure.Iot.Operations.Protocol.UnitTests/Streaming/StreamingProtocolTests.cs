@@ -211,27 +211,6 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.Equal(sent, tap.Messages.Count);
         }
 
-        // The executor replies to the response topic of the latest request-direction message.
-        [Fact]
-        public async Task ExecutorRepliesToTheLatestResponseTopic()
-        {
-            InMemoryMqttBroker broker = new();
-            WireTap tap = await WireTap.CreateAsync(broker, "replies/#");
-            await using Executor executor = new(new(), await broker.ConnectClientAsync("executor")) { OnStreamingCommandReceived = (requests, _) => Echo(requests) };
-            await executor.StartAsync();
-            Guid correlationId = Guid.NewGuid();
-
-            await tap.PublishRequestAsync(correlationId, "c:0:first:10", responseTopic: "replies/first");
-            await tap.PublishRequestAsync(correlationId, "d:0", "a", responseTopic: "replies/first");
-            await broker.WaitForIdleAsync();
-            await WaitForAsync(() => tap.Messages.Count == 1);
-            await tap.PublishRequestAsync(correlationId, "c:1:last", responseTopic: "replies/second");
-            await WaitForAsync(() => tap.Messages.Count == 2);
-
-            Assert.Equal(["d:0"], tap.Streams("replies/first"));
-            Assert.Equal(["c:1:last"], tap.Streams("replies/second"));
-        }
-
         // Disconnection and recovery: after a crash, the shared subscription routes later requests to another executor, which did not
         // start the exchange and ends it.
         [Fact]
