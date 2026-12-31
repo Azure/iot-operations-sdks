@@ -252,7 +252,7 @@ The exchange timeout limits how long an exchange may run; **liveness** limits ho
   - **While [canceling](#sending-a-cancellation):** `Canceled` again.
 - **Detection.** Each side runs a **liveness timer** of 3×`L`, restarted by every message it receives from the peer for the exchange. The invoker starts it when it sends `first`; the executor when it receives `first`. Three intervals tolerate two lost or late heartbeats.
 - **Liveness timeout.** If the timer elapses, the side ends its exchange, reports a liveness timeout to its application — distinct from the exchange timeout — and sends a best-effort **`Unresponsive` status**: `s:0`, `__stat` `408`, and an `__stMsg` stating how long the peer was silent.
-- **Hung application.** Heartbeats show that a side's process and connection are alive, not that its application is making progress. An executor may therefore hold back `alive` while its application reports no progress, so that the invoker notices a hang as well as a crash (see [liveness modes](#liveness-modes)).
+- **Hung application.** Heartbeats show that a side's process and connection are alive, not that its application is making progress. An executor may therefore hold back `alive` while its application reports no progress, so that the invoker notices a hang as well as a crash (see [heartbeat modes](#heartbeat-modes)).
 - **While canceling.** A side that is [canceling](#sending-a-cancellation) becomes canceled when either timer elapses. It reports no timeout and sends no `Unresponsive`.
 
 #### Alternatives considered
@@ -407,11 +407,11 @@ An SDK sends `last` only if the application's stream completes normally, and `Fa
 
 A failure that concerns only one item, such as one unreadable record in a backfill, does not have to end the stream. The application can send it as an ordinary entry, in its own format.
 
-*Example: OPC UA history read.* An executor reads the history of several nodes page by page. It ends its stream with `last` only after it has read every page of every node and released the continuation points. An empty page with a continuation point is not the end: the stream stays open, and the executor [reports progress](#liveness-modes). If a node fails, or a continuation point cannot be released, the stream ends with `Failed`, for example with `AppErrCode` `BadContinuationPointInvalid`.
+*Example: OPC UA history read.* An executor reads the history of several nodes page by page. It ends its stream with `last` only after it has read every page of every node and released the continuation points. An empty page with a continuation point is not the end: the stream stays open, and the executor [reports progress](#heartbeat-modes). If a node fails, or a continuation point cannot be released, the stream ends with `Failed`, for example with `AppErrCode` `BadContinuationPointInvalid`.
 
-### Liveness modes
+### Heartbeat modes
 
-An SDK can let the executor choose what keeps its `alive` heartbeats going:
+When liveness is on, an SDK can let the executor choose what keeps its `alive` heartbeats going:
 
 - **Automatic** (default): the SDK sends `alive` whenever it is due.
 - **Reported progress**: the SDK sends `alive` only if the application has reported progress, or sent an entry, since the last message on the response stream. If a heartbeat is overdue, the next report sends it at once.
@@ -500,8 +500,8 @@ public interface IExchangeHandle
 
 public interface IExecutorExchangeHandle : IExchangeHandle
 {
-    // Overrides DefaultLivenessMode.
-    LivenessMode LivenessMode { get; set; }
+    // Overrides DefaultHeartbeatMode.
+    HeartbeatMode HeartbeatMode { get; set; }
 
     // Cheap to call often.
     void ReportProgress();
@@ -516,7 +516,7 @@ public class ExchangeMetadata
 }
 
 // What drives the heartbeats; used only if the invoker turned liveness on.
-public enum LivenessMode
+public enum HeartbeatMode
 {
     Automatic,
     ReportedProgress,
@@ -585,7 +585,7 @@ public abstract class StreamingCommandExecutor<TReq, TResp> : IAsyncDisposable
     public TimeSpan DefaultExchangeTimeout { get; set; } = TimeSpan.FromSeconds(10);
 
     // Used unless a handler sets the mode for its exchange.
-    public LivenessMode DefaultLivenessMode { get; set; } = LivenessMode.Automatic;
+    public HeartbeatMode DefaultHeartbeatMode { get; set; } = HeartbeatMode.Automatic;
 
     // Received entries held until the application takes them.
     public int StreamBufferLimit { get; set; } = 1000;
