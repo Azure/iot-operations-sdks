@@ -20,6 +20,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             { 505, 0, ["__supProtMajVer=1 2", "__requestProtVer=3.0"], typeof(AkriMqttException), AkriMqttErrorKind.UnsupportedVersion },
             { 429, 7, [], typeof(StreamOverflowException), AkriMqttErrorKind.StateInvalid },
             { 412, 1, ["__stMsg=lost"], typeof(StreamIncompleteException), AkriMqttErrorKind.StateInvalid },
+            { 409, 1, ["__stMsg=two producers"], typeof(StreamConflictException), AkriMqttErrorKind.StateInvalid },
             { 408, 0, [], typeof(AkriMqttException), AkriMqttErrorKind.Timeout },
             { 503, 0, [], typeof(NoAvailableStreamingExecutorException), AkriMqttErrorKind.MqttError },
             { 418, 0, [], typeof(AkriMqttException), AkriMqttErrorKind.UnknownError },
@@ -55,7 +56,6 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
                 case StreamIncompleteException incomplete:
                     Assert.Null(incomplete.ExpectedIndex);
                     Assert.Equal(index, incomplete.ActualIndex);
-                    Assert.False(incomplete.ProducerChanged);
                     Assert.Equal("lost", incomplete.Message);
                     break;
             }
@@ -78,7 +78,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
 
         // A violation this side detects is reported to its own application with the same kind the peer will report.
         [Theory]
-        [InlineData("d:1", "__ts", null, AkriMqttErrorKind.HeaderMissing)]
+        [InlineData("d:1", "__stream", null, AkriMqttErrorKind.HeaderMissing)]
         [InlineData("d:1", "__ts", "bad", AkriMqttErrorKind.HeaderInvalid)]
         [InlineData("d:1", "__protVer", "2.0", AkriMqttErrorKind.UnsupportedVersion)]
         [InlineData("d:1", "content", "text/plain", AkriMqttErrorKind.HeaderInvalid)]
@@ -87,10 +87,14 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         {
             MqttApplicationMessage message = new("t") { CorrelationData = Guid.NewGuid().ToByteArray() };
             message.AddUserProperty("__protVer", broken == "__protVer" ? value! : "1.0");
-            message.AddUserProperty(AkriSystemProperties.Stream, stream);
-            if (broken != "__ts" || value != null)
+            if (broken != "__stream")
             {
-                message.AddUserProperty(AkriSystemProperties.Timestamp, broken == "__ts" ? value! : new HybridLogicalClock().EncodeToString());
+                message.AddUserProperty(AkriSystemProperties.Stream, StreamingKit.WithProducer(stream, Guid.NewGuid()));
+            }
+
+            if (broken == "__ts")
+            {
+                message.AddUserProperty(AkriSystemProperties.Timestamp, value!);
             }
 
             message.ContentType = broken == "content" ? value : "application/json";

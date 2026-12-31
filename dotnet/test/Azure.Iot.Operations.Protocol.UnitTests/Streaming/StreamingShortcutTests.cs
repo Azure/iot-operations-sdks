@@ -27,7 +27,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
 
             Assert.Equal(["a", "b", "c"], received);
             await broker.WaitForIdleAsync();
-            Assert.Equal(["d:0:10", "c:1:last:10"], tap.Streams(Topic));
+            Assert.Equal(["c:0:first:10", "d:0", "c:1:last"], tap.Streams(Topic));
         }
 
         // Ending either enumeration early cancels the exchange.
@@ -150,12 +150,10 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             }
 
             Assert.Equal(Enumerable.Range(0, Total).Select(i => $"item {i}"), received);
-            Assert.Equal([1, 2, 3, 4], requestsWhileHolding);
+            Assert.Equal([2, 3, 4, 5], requestsWhileHolding);
             await broker.WaitForIdleAsync();
-            List<string?> requests = tap.Streams(Topic);
-            Assert.Equal(6, requests.Count);
-            Assert.StartsWith("c:5:last:", requests[^1], StringComparison.Ordinal);
-            Assert.Equal(["\"0:5\"", "\"1:5\"", "\"2:5\"", "\"3:5\"", "\"4:5\""], tap.Messages.Take(5).Select(m => Encoding.UTF8.GetString(m.Payload.ToArray())));
+            Assert.Equal(["c:0:first:10", "d:0", "d:1", "d:2", "d:3", "d:4", "c:5:last"], tap.Streams(Topic));
+            Assert.Equal(["\"0:5\"", "\"1:5\"", "\"2:5\"", "\"3:5\"", "\"4:5\""], tap.Messages.Skip(1).Take(5).Select(m => Encoding.UTF8.GetString(m.Payload.ToArray())));
         }
 
         // A shortcut applies strict completeness when the command requires it.
@@ -169,7 +167,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Task<List<string>> read = ReadAllAsync(invoker.ExecuteStreamingAsync("go"));
             await WaitForAsync(() => fakeExecutor.Messages.Count > 0);
             Guid correlationId = new(fakeExecutor.Messages[0].CorrelationData!);
-            await fakeExecutor.PublishResponseAsync(correlationId, "d:1", ts: 1, payload: "late");
+            await fakeExecutor.PublishResponseAsync(correlationId, "d:1", payload: "late");
 
             StreamIncompleteException error = await Assert.ThrowsAsync<StreamIncompleteException>(() => read.WaitAsync(Wait));
             Assert.Equal((0u, 1u), (error.ExpectedIndex, error.ActualIndex));

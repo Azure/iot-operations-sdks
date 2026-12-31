@@ -20,6 +20,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
     internal enum Effect
     {
         None,
+        Begin,
         Deliver,
         CloseConsumed,
     }
@@ -27,6 +28,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
     // What a side hands to its MQTT client.
     internal enum Outgoing
     {
+        First,
         Data,
         Last,
         Status,
@@ -44,27 +46,25 @@ namespace Azure.Iot.Operations.Protocol.Streaming
     internal sealed class ExchangeStateMachine
     {
         private readonly object _lock = new();
-        private readonly bool _isExecutor;
         private readonly bool _strict;
         private readonly Action<AkriMqttException?> _terminated;
-        private readonly HlcDeduplicator _deduplicator;
         private readonly TaskCompletionSource _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private ExchangeState _state;
         private bool _producedClosed;
         private bool _consumedClosed;
         private bool _answeredPeerCancel;
-        private uint _expectedIndex;
-        private string? _expectedProducer;
+
+        // The consumed stream's producer, once known, and the index that follows the highest one received on it.
+        private Guid? _producerId;
+        private ulong _nextIndex;
         private Dictionary<string, string>? _ownCancelProperties;
         private Dictionary<string, string>? _peerCancelProperties;
         private AkriMqttException? _error;
 
-        internal ExchangeStateMachine(bool isExecutor, bool strict, Action<AkriMqttException?> terminated)
+        internal ExchangeStateMachine(bool strict, Action<AkriMqttException?> terminated)
         {
-            _isExecutor = isExecutor;
             _strict = strict;
             _terminated = terminated;
-            _deduplicator = new HlcDeduplicator(reclaimsAfterTakeover: isExecutor);
         }
 
         internal Task Completion => _completion.Task;
@@ -85,6 +85,17 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         internal bool HasTimedOut => State == ExchangeState.TimedOut;
 
         internal bool IsTerminal => State >= ExchangeState.Completed;
+
+        internal AkriMqttException? Error
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    return _error;
+                }
+            }
+        }
 
         // The error the consumed stream ends with: null when the peer's last closed it, whatever ended the exchange afterwards.
         internal AkriMqttException? StreamError
@@ -120,8 +131,8 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
         }
 
-        // Executor: applies the unknown-correlation rules to the message that may begin the exchange, on a new state machine. No
-        // reply and no effect means discard; a reply without Deliver leaves a tombstone.
+        // Executor: applies the unknown-correlation rules to the first message received for an exchange, on a new state machine. No
+        // reply and no effect means discard; a reply without Begin leaves a tombstone.
         internal Decision Begin<T>(StreamPacket<T> packet, bool atCapacity)
             where T : class
         {
@@ -134,29 +145,29 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
                 switch (packet.Form)
                 {
-                    case StreamForm.Alive:
+                    case StreamForm.First when packet.Violation == null:
+                        if (atCapacity)
+                        {
+                            const string busy = "The executor runs as many exchanges as it allows.";
+                            return Terminate(ExchangeState.Failed, StreamingErrors.Busy(busy), new StatusReply(StreamHeaderCodec.Busy, 0, busy));
+                        }
+
+                        _producerId = packet.ProducerId;
+                        return new(Effect.Begin);
+
+                    // An unreadable __stream may have been a first.
+                    case StreamForm.First or null:
+                        return Violation(packet.Violation!);
+
+                    case StreamForm.Data or StreamForm.Last:
+                        return Incomplete(StreamingErrors.NotStarted(packet.Index));
+
+                    case StreamForm.Status when packet.Violation == null && packet.Status == StreamHeaderCodec.Canceled:
+                        return AnswerCancel(packet);
+
+                    default:
                         return default;
-                    case StreamForm.Status:
-                        return packet.Violation == null && packet.Status == StreamHeaderCodec.Canceled ? AnswerCancel(packet) : default;
-                    case StreamForm.Last when packet.Violation == null:
-                        // last never begins an exchange; above 0 every request went to an earlier executor (TLA+ fix 2).
-                        return packet.Index == 0 ? Violation(LastAtZero(packet)) : Incomplete(StreamingErrors.Incomplete(0, packet.Index, false), packet.Index);
                 }
-
-                if (packet.Violation != null)
-                {
-                    return Violation(packet.Violation);
-                }
-
-                // Strict completeness rejects a takeover here: the first entry must be index 0.
-                Decision decision = OnData(packet);
-                if (decision.Effect == Effect.Deliver && atCapacity)
-                {
-                    const string busy = "The executor runs as many exchanges as it allows.";
-                    return Terminate(ExchangeState.Failed, StreamingErrors.Busy(busy), new StatusReply(StreamHeaderCodec.Busy, 0, busy));
-                }
-
-                return decision;
             });
         }
 
@@ -165,10 +176,18 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         {
             return Decide(() =>
             {
+                bool status = packet.Violation == null && packet.Form == StreamForm.Status;
+                bool canceled = status && packet.Status == StreamHeaderCodec.Canceled;
                 if (_state >= ExchangeState.Completed)
                 {
-                    bool reissuedCancel = _answeredPeerCancel && packet.Violation == null && packet.Form == StreamForm.Status && packet.Status == StreamHeaderCodec.Canceled;
-                    return reissuedCancel ? new(Effect.None, CanceledReply(null)) : default;
+                    return canceled && _answeredPeerCancel ? new(Effect.None, CanceledReply(null)) : default;
+                }
+
+                // A canceling side ignores everything but what tells it that the peer has ended the exchange.
+                if (_state == ExchangeState.Canceling)
+                {
+                    bool peerCompleted = _producedClosed && packet.Violation == null && packet.Form == StreamForm.Last;
+                    return status || peerCompleted ? Canceled(packet) : default;
                 }
 
                 if (packet.Violation != null)
@@ -176,51 +195,34 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                     return Violation(packet.Violation);
                 }
 
-                switch (packet.Form)
+                if (canceled)
                 {
-                    case StreamForm.Data:
-                        return OnData(packet);
-
-                    case StreamForm.Last:
-                        if (_isExecutor && packet.Index == 0)
-                        {
-                            return Violation(LastAtZero(packet));
-                        }
-
-                        if (_strict && CheckComplete(packet.Index, packet.Timestamp!, checkIndex: true) is { } lastError)
-                        {
-                            return Incomplete(lastError, packet.Index);
-                        }
-
-                        if (_consumedClosed)
-                        {
-                            return default;
-                        }
-
-                        _consumedClosed = true;
-                        if (_producedClosed)
-                        {
-                            _state = ExchangeState.Completed;
-                        }
-
-                        return new(Effect.CloseConsumed);
-
-                    case StreamForm.Alive:
-                        // An alive no newer than the producer's data is a redelivery whose count is stale (TLA+ fix 1).
-                        return _strict && CheckComplete(packet.Index, packet.Timestamp!, _deduplicator.IsNewerThanData(packet.Timestamp!)) is { } aliveError
-                            ? Incomplete(aliveError, packet.Index)
-                            : default;
-
-                    default:
-                        if (packet.Status == StreamHeaderCodec.Canceled)
-                        {
-                            return _state == ExchangeState.Active ? AnswerCancel(packet) : Canceled(packet);
-                        }
-
-                        return Terminate(
-                            packet.Status == StreamHeaderCodec.Unresponsive ? ExchangeState.TimedOut : ExchangeState.Failed,
-                            StreamingErrors.FromStatus(packet.Status, packet.Index, packet.Message));
+                    return AnswerCancel(packet);
                 }
+
+                if (status)
+                {
+                    return Terminate(
+                        packet.Status == StreamHeaderCodec.Unresponsive ? ExchangeState.TimedOut : ExchangeState.Failed,
+                        StreamingErrors.FromStatus(packet.Status, packet.Index, packet.Message));
+                }
+
+                _producerId ??= packet.ProducerId;
+                if (packet.ProducerId != _producerId)
+                {
+                    StreamConflictException conflict = StreamingErrors.Conflict(_producerId.Value, packet.ProducerId);
+                    return Terminate(ExchangeState.Failed, conflict, new StatusReply(StreamHeaderCodec.Conflict, packet.Index, conflict.Message));
+                }
+
+                return packet.Form switch
+                {
+                    StreamForm.Data => OnData(packet),
+                    StreamForm.Last => OnLast(packet.Index),
+
+                    // A lower count is a redelivery of an alive sent before entries that have since arrived.
+                    StreamForm.Alive when _strict && packet.Index > _nextIndex => Incomplete(StreamingErrors.Incomplete((uint)_nextIndex, packet.Index)),
+                    _ => default,
+                };
             });
         }
 
@@ -230,7 +232,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             return Decide(() =>
             {
                 StreamOverflowException error = StreamingErrors.Overflow(index, isRemote: false);
-                return Fail(error, new StatusReply(StreamHeaderCodec.Overflow, index, error.Message));
+                return FailActive(error, new StatusReply(StreamHeaderCodec.Overflow, index, error.Message));
             });
         }
 
@@ -239,16 +241,19 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         {
             return Decide(() =>
             {
-                if (_state is ExchangeState.Active or ExchangeState.Canceling)
+                _producedClosed = true;
+                if (!_consumedClosed)
                 {
-                    _producedClosed = true;
-                    if (_consumedClosed)
-                    {
-                        _state = ExchangeState.Completed;
-                    }
+                    return default;
                 }
 
-                return default;
+                // The peer has now completed the exchange, so it will not answer a cancellation.
+                if (_state == ExchangeState.Active)
+                {
+                    _state = ExchangeState.Completed;
+                }
+
+                return _state == ExchangeState.Canceling ? CanceledLocally() : default;
             });
         }
 
@@ -293,23 +298,22 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             return Decide(() => EndActive(ExchangeState.TimedOut, error, new StatusReply(StreamHeaderCodec.Unresponsive, 0, error.Message)));
         }
 
-        // The broker answered `no matching subscribers`: no peer is left, including one that could answer a cancellation.
-        internal Decision PeerUnreachable(AkriMqttException error)
+        // Ends the exchange without telling the peer: it is unreachable, or this side's session was lost.
+        internal Decision End(AkriMqttException error)
         {
             return Decide(() => EndActive(ExchangeState.Failed, error));
         }
 
-        // A local failure: this side's stream or publish failed, or its session was lost. The reply, if any, is best effort, and is
-        // dropped after this side's last, whose result is final.
-        internal Decision Failed(AkriMqttException error, StatusReply? reply = null)
+        // This side's stream or publish failed. The reply is best effort, and is dropped after this side's last, whose result is final.
+        internal Decision Failed(AkriMqttException error, StatusReply reply)
         {
-            return Decide(() => Fail(error, _producedClosed ? null : reply));
+            return Decide(() => FailActive(error, _producedClosed ? null : reply));
         }
 
         // Ends the exchange locally as canceled, sending nothing.
         internal Decision Abort()
         {
-            return Decide(() => _state < ExchangeState.Completed ? Terminate(ExchangeState.Canceled, StreamingErrors.Canceled(isRemote: false)) : default);
+            return Decide(() => _state < ExchangeState.Completed ? CanceledLocally() : default);
         }
 
         private Decision Decide(Func<Decision> decide)
@@ -351,39 +355,49 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         private Decision OnData<T>(StreamPacket<T> packet)
             where T : class
         {
-            switch (_deduplicator.Classify(packet.Index, packet.Timestamp!))
+            if (packet.Index < _nextIndex)
             {
-                case DedupVerdict.Duplicate:
-                    return default;
-                case DedupVerdict.Reclaimed:
-                    return _consumedClosed ? default : new(Effect.Deliver);
+                return default;
             }
 
             if (_consumedClosed)
             {
-                return Violation(StreamHeaderCodec.HeaderViolation(StreamHeaderCodec.BadRequest, packet.Index, "New data after the stream's last.", AkriSystemProperties.Stream, Stream(packet)));
+                return Violation(StreamHeaderCodec.HeaderViolation(
+                    StreamHeaderCodec.BadRequest,
+                    packet.Index,
+                    "New data after the stream's last.",
+                    AkriSystemProperties.Stream,
+                    StreamHeaderCodec.Property(packet.Message, AkriSystemProperties.Stream)));
             }
 
-            if (_strict)
+            if (_strict && packet.Index != _nextIndex)
             {
-                if (CheckComplete(packet.Index, packet.Timestamp!, checkIndex: true) is { } error)
-                {
-                    return Incomplete(error, packet.Index);
-                }
-
-                _expectedIndex = packet.Index + 1;
+                return Incomplete(StreamingErrors.Incomplete((uint)_nextIndex, packet.Index));
             }
 
+            _nextIndex = packet.Index + 1ul;
             return new(Effect.Deliver);
         }
 
-        // Strict completeness: the first message received fixes the producer; a later one must come from it and, when checked, carry
-        // the index expected next.
-        private StreamIncompleteException? CheckComplete(uint index, HybridLogicalClock timestamp, bool checkIndex)
+        private Decision OnLast(uint count)
         {
-            _expectedProducer ??= timestamp.NodeId;
-            bool producerChanged = !string.Equals(_expectedProducer, timestamp.NodeId, StringComparison.Ordinal);
-            return producerChanged || (checkIndex && index != _expectedIndex) ? StreamingErrors.Incomplete(_expectedIndex, index, producerChanged) : null;
+            if (_consumedClosed)
+            {
+                return default;
+            }
+
+            if (_strict && count != _nextIndex)
+            {
+                return Incomplete(StreamingErrors.Incomplete((uint)_nextIndex, count));
+            }
+
+            _consumedClosed = true;
+            if (_producedClosed)
+            {
+                _state = ExchangeState.Completed;
+            }
+
+            return new(Effect.CloseConsumed);
         }
 
         private Decision AnswerCancel<T>(StreamPacket<T> packet)
@@ -396,14 +410,21 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         private Decision Canceled<T>(StreamPacket<T> packet)
             where T : class
         {
-            Dictionary<string, string> reason = StreamHeaderCodec.UserData(packet.Message);
-            _peerCancelProperties = reason.Count > 0 ? reason : null;
+            if (packet.Status == StreamHeaderCodec.Canceled)
+            {
+                Dictionary<string, string> reason = StreamHeaderCodec.UserData(packet.Message);
+                _peerCancelProperties = reason.Count > 0 ? reason : null;
+            }
+
             return Terminate(ExchangeState.Canceled, StreamingErrors.Canceled(isRemote: _answeredPeerCancel));
         }
 
-        private Decision Fail(AkriMqttException error, StatusReply? reply)
+        private Decision CanceledLocally() => Terminate(ExchangeState.Canceled, StreamingErrors.Canceled(isRemote: false));
+
+        // A canceling side has already told the peer to stop, so a failure changes nothing for it.
+        private Decision FailActive(AkriMqttException error, StatusReply? reply)
         {
-            return _state < ExchangeState.Completed ? Terminate(ExchangeState.Failed, error, reply) : default;
+            return _state == ExchangeState.Active ? Terminate(ExchangeState.Failed, error, reply) : default;
         }
 
         // A timeout or a lost peer ends an active exchange as given, and a canceling one as canceled without confirmation.
@@ -412,7 +433,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             return _state switch
             {
                 ExchangeState.Active => Terminate(state, error, reply),
-                ExchangeState.Canceling => Terminate(ExchangeState.Canceled, StreamingErrors.Canceled(isRemote: false)),
+                ExchangeState.Canceling => CanceledLocally(),
                 _ => default,
             };
         }
@@ -425,9 +446,9 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 reply);
         }
 
-        private Decision Incomplete(StreamIncompleteException error, uint index)
+        private Decision Incomplete(StreamIncompleteException error)
         {
-            return Terminate(ExchangeState.Failed, error, new StatusReply(StreamHeaderCodec.Incomplete, index, error.Message));
+            return Terminate(ExchangeState.Failed, error, new StatusReply(StreamHeaderCodec.Incomplete, error.ActualIndex, error.Message));
         }
 
         private Decision Terminate(ExchangeState state, AkriMqttException error, StatusReply? reply = null)
@@ -437,21 +458,9 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             return new(Effect.None, reply);
         }
 
-        private static StatusReply LastAtZero<T>(StreamPacket<T> packet)
-            where T : class
-        {
-            return StreamHeaderCodec.HeaderViolation(StreamHeaderCodec.BadRequest, 0, "A request stream's last must follow at least one entry.", AkriSystemProperties.Stream, Stream(packet));
-        }
-
         private static StatusReply CanceledReply(Dictionary<string, string>? userProperties)
         {
             return new StatusReply(StreamHeaderCodec.Canceled, 0, null, userProperties);
-        }
-
-        private static string? Stream<T>(StreamPacket<T> packet)
-            where T : class
-        {
-            return StreamHeaderCodec.Property(packet.Message, AkriSystemProperties.Stream);
         }
     }
 }

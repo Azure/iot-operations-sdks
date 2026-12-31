@@ -51,7 +51,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.Equal((AkriMqttErrorKind.Cancellation, canceler == "executor"), (streamError.Kind, streamError.IsRemote));
             await broker.WaitForIdleAsync();
             List<MqttApplicationMessage> canceled = [.. tap.Messages.Where(m => Property(m, AkriSystemProperties.Status) == "499")];
-            Assert.Equal(canceler == "invoker" ? new[] { "s:0:10", "s:0" } : new[] { "s:0", "s:0:10" }, canceled.Select(m => Property(m, AkriSystemProperties.Stream)));
+            Assert.Equal(new[] { "s:0", "s:0" }, canceled.Select(m => Property(m, AkriSystemProperties.Stream)));
             Assert.Equal(new[] { "no longer needed", null }, canceled.Select(m => Property(m, "reason")));
         }
 
@@ -100,14 +100,15 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             await using Invoker invoker = new(new(), await broker.ConnectClientAsync("invoker"));
             Guid correlationId = Guid.NewGuid();
             var (_, exchange) = await invoker.InvokeStreamingCommandAsync(OpenRequests("r0"), correlationId: correlationId);
+            await WaitForAsync(() => fakeExecutor.Messages.Count == 2);
 
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => exchange.CancelAsync(cancellationToken: new CancellationToken(canceled: true)));
-            await WaitForAsync(() => fakeExecutor.Streams(Topic).Count == 2);
+            await WaitForAsync(() => fakeExecutor.Messages.Count == 3);
             Assert.False(exchange.Completion.IsCompleted);
             await fakeExecutor.PublishResponseAsync(correlationId, "s:0", status: 499);
 
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => exchange.Completion.WaitAsync(Wait));
-            Assert.Equal("499", Property(fakeExecutor.Messages[1], AkriSystemProperties.Status));
+            Assert.Equal("499", Property(fakeExecutor.Messages[2], AkriSystemProperties.Status));
         }
 
         [Fact]
@@ -138,12 +139,13 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             WireTap fakeExecutor = await WireTap.CreateAsync(broker, Topic);
             await using Invoker invoker = new(new(), await broker.ConnectClientAsync("invoker"));
             var (_, exchange) = await invoker.InvokeStreamingCommandAsync(OpenRequests("r0"));
+            await WaitForAsync(() => fakeExecutor.Messages.Count == 2);
 
             AkriMqttException error = await Assert.ThrowsAsync<AkriMqttException>(() => exchange.CancelAsync(new() { ["$reason"] = "x" }));
 
             Assert.Equal(AkriMqttErrorKind.ConfigurationInvalid, error.Kind);
             await broker.WaitForIdleAsync();
-            Assert.Equal(["d:0:10"], fakeExecutor.Streams(Topic));
+            Assert.Equal(["c:0:first:10", "d:0"], fakeExecutor.Streams(Topic));
             Assert.False(exchange.Completion.IsCompleted);
         }
 
@@ -164,27 +166,49 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.True(exchange.IsCanceled);
         }
 
-        // TLA+ repro 5a: canceling after its own last, the invoker receives the executor's last before any Canceled; both streams
-        // closed, so the exchange completes.
+        // Canceling after its own last, the invoker receives the executor's last: the executor has completed and will not answer, so
+        // the wait ends, and the invoker is canceled.
         [Fact]
-        public async Task PeerLastAfterOwnLastCompletesACancelingExchange()
+        public async Task PeerLastAfterOwnLastEndsTheWaitForAnAnswer()
         {
             InMemoryMqttBroker broker = new();
             WireTap fakeExecutor = await WireTap.CreateAsync(broker, Topic);
             await using Invoker invoker = new(new(), await broker.ConnectClientAsync("invoker"));
             Guid correlationId = Guid.NewGuid();
             var (_, exchange) = await invoker.InvokeStreamingCommandAsync(Requests("a"), correlationId: correlationId);
-            await WaitForAsync(() => fakeExecutor.Streams(Topic).Count == 2);
+            await WaitForAsync(() => fakeExecutor.Messages.Count == 3);
 
             Task cancel = exchange.CancelAsync();
-            await fakeExecutor.PublishResponseAsync(correlationId, "c:0:last", ts: 1);
+            await fakeExecutor.PublishResponseAsync(correlationId, "c:0:last");
 
             await cancel.WaitAsync(Wait);
-            await exchange.Completion.WaitAsync(Wait);
-            Assert.False(exchange.IsCanceled);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => exchange.Completion.WaitAsync(Wait));
+            Assert.True(exchange.IsCanceled);
         }
 
-        // TLA+ repro 5b, invoker side: both sides canceled at once, so the executor's Canceled ends the invoker without an answer,
+        // A canceling side ignores data that was already on its way.
+        [Fact]
+        public async Task CancelingSideIgnoresData()
+        {
+            InMemoryMqttBroker broker = new();
+            WireTap fakeExecutor = await WireTap.CreateAsync(broker, Topic);
+            await using Invoker invoker = new(new(), await broker.ConnectClientAsync("invoker"));
+            Guid correlationId = Guid.NewGuid();
+            var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(OpenRequests("r0"), correlationId: correlationId);
+            await fakeExecutor.PublishResponseAsync(correlationId, "d:0", payload: "before");
+            await broker.WaitForIdleAsync();
+
+            Task cancel = exchange.CancelAsync();
+            await fakeExecutor.PublishResponseAsync(correlationId, "d:1", payload: "after");
+            await fakeExecutor.PublishResponseAsync(correlationId, "s:0", status: 499);
+
+            await cancel.WaitAsync(Wait);
+            var (received, error) = await ReadUntilErrorAsync(responses.Entries).WaitAsync(Wait);
+            Assert.Equal(["before"], received.Select(r => r.Payload));
+            Assert.Equal(AkriMqttErrorKind.Cancellation, error.Kind);
+        }
+
+        // Both sides canceled at once, so the executor's Canceled ends the invoker without an answer,
         // and the invoker ignores the executor's re-issues rather than answering them.
         [Fact]
         public async Task SimultaneousCancellationIsNotAnswered()
@@ -194,6 +218,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             await using Invoker invoker = new(new(), await broker.ConnectClientAsync("invoker"));
             Guid correlationId = Guid.NewGuid();
             var (_, exchange) = await invoker.InvokeStreamingCommandAsync(OpenRequests("r0"), correlationId: correlationId);
+            await WaitForAsync(() => fakeExecutor.Messages.Count == 2);
 
             Task cancel = exchange.CancelAsync();
             await fakeExecutor.PublishResponseAsync(correlationId, "s:0", status: 499);
@@ -202,10 +227,10 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             await broker.WaitForIdleAsync();
 
             Assert.True(exchange.IsCanceled);
-            Assert.Equal(["d:0:10", "s:0:10"], fakeExecutor.Streams(Topic));
+            Assert.Equal(["c:0:first:10", "d:0", "s:0"], fakeExecutor.Streams(Topic));
         }
 
-        // TLA+ repro 5b, executor side: its Canceled was never answered and its re-issues are ignored, so the exchange timeout
+        // The executor's Canceled was never answered and its re-issues are ignored, so the exchange timeout
         // ends it as canceled, not timed out.
         [Fact]
         public async Task UnansweredCancellationEndsCanceledAtTheExchangeTimeout()
@@ -224,7 +249,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
                 },
             };
             await executor.StartAsync();
-            await fakeInvoker.PublishRequestAsync(Guid.NewGuid(), "d:0:10", "r0", ts: 1);
+            await fakeInvoker.PublishRequestAsync(Guid.NewGuid(), "c:0:first:10");
             IExchangeHandle exchange = await executorExchange.Task.WaitAsync(Wait);
 
             Task cancel = exchange.CancelAsync();

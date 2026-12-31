@@ -20,12 +20,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         /// error that ended the exchange, after the entries that arrived before it.
         /// </summary>
         IAsyncEnumerable<T> Entries { get; }
-
-        /// <summary>
-        /// Resolves on the first response entry or the end of the response stream (no content type for an empty stream); faults if
-        /// the exchange ends before either.
-        /// </summary>
-        Task<ResponseStreamMetadata> StreamMetadata { get; }
     }
 
     /// <summary>

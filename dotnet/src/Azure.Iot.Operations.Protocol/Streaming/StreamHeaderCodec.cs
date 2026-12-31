@@ -11,6 +11,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 {
     internal enum StreamForm
     {
+        First,
         Data,
         Last,
         Alive,
@@ -31,6 +32,10 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
         internal uint Index { get; init; }
 
+        // The stream's producer; empty for a status, which belongs to no stream.
+        internal Guid ProducerId { get; init; }
+
+        // On first only.
         internal uint? Timeout { get; init; }
 
         internal uint? Liveness { get; init; }
@@ -38,6 +43,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         // Request direction only; null when missing or not a valid topic.
         internal string? ResponseTopic { get; init; }
 
+        // Null when the message carries none.
         internal HybridLogicalClock? Timestamp { get; init; }
 
         internal int Status { get; init; }
@@ -47,13 +53,21 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         // The reply to a message that breaks the wire contract; null when the message is valid.
         internal StatusReply? Violation { get; init; }
 
-        internal StreamMessageMetadata Metadata => new() { Index = Index, Timestamp = Timestamp, UserData = StreamHeaderCodec.UserData(Message) };
+        internal StreamMessageMetadata Metadata => new()
+        {
+            Index = Index,
+            Timestamp = Timestamp,
+            ContentType = Message.ContentType,
+            PayloadFormatIndicator = Message.PayloadFormatIndicator,
+            UserData = StreamHeaderCodec.UserData(Message),
+        };
     }
 
     internal static class StreamHeaderCodec
     {
         internal const int BadRequest = 400;
         internal const int Unresponsive = 408;
+        internal const int Conflict = 409;
         internal const int Incomplete = 412;
         internal const int UnsupportedMediaType = 415;
         internal const int Overflow = 429;
@@ -74,6 +88,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
         private const int MajorProtocolVersion = 1;
         private const string ProtocolVersionValue = "1.0";
+        private const string FirstWord = "first";
         private const string LastWord = "last";
         private const string AliveWord = "alive";
 
@@ -86,14 +101,17 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
 
             string? stream = Property(message, AkriSystemProperties.Stream);
-            bool parsed = TryParse(stream, out StreamForm form, out uint index, out uint? timeout, out uint? liveness);
+            StreamHeader? header = Parse(stream);
+
+            // An unreadable __stream reports index 0.
+            uint index = header?.Index ?? 0;
             string? responseTopic = fromInvoker && MqttTopicProcessor.IsValidReplacement(message.ResponseTopic) ? message.ResponseTopic : null;
             HybridLogicalClock? timestamp = null;
             int status = 0;
             T? payload = null;
 
             StatusReply? violation = Validate();
-            if (violation == null && form == StreamForm.Data)
+            if (violation == null && header!.Form == StreamForm.Data)
             {
                 try
                 {
@@ -113,10 +131,11 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             {
                 Message = message,
                 CorrelationId = correlationId!.Value,
-                Form = parsed ? form : null,
+                Form = header?.Form,
                 Index = index,
-                Timeout = timeout,
-                Liveness = liveness,
+                ProducerId = header?.ProducerId ?? Guid.Empty,
+                Timeout = header?.Timeout,
+                Liveness = header?.Liveness,
                 ResponseTopic = responseTopic,
                 Timestamp = timestamp,
                 Status = status,
@@ -145,7 +164,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                     return new StatusReply(VersionNotSupported, index, $"Unsupported streaming protocol version '{version}'.", properties);
                 }
 
-                if (!parsed)
+                if (header == null)
                 {
                     return HeaderViolation(BadRequest, 0, $"Missing or malformed {AkriSystemProperties.Stream}.", AkriSystemProperties.Stream, stream);
                 }
@@ -155,12 +174,12 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                     return HeaderViolation(BadRequest, index, "Stream messages must be published at QoS 1.", "QoS", ((int)message.QualityOfServiceLevel).ToString(CultureInfo.InvariantCulture));
                 }
 
-                if (fromInvoker != (timeout != null) || timeout == 0 || liveness == 0)
+                if (header.Form == StreamForm.First && !fromInvoker)
                 {
-                    return HeaderViolation(BadRequest, index, "Missing, unexpected or zero timeout or liveness field.", AkriSystemProperties.Stream, stream);
+                    return HeaderViolation(BadRequest, index, "Only an invoker begins an exchange.", AkriSystemProperties.Stream, stream);
                 }
 
-                if (form == StreamForm.Status)
+                if (header.Form == StreamForm.Status)
                 {
                     string? code = Property(message, AkriSystemProperties.Status);
                     if (!TryParseUInt(code, out uint statusCode) || statusCode > int.MaxValue)
@@ -170,24 +189,19 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
                     status = (int)statusCode;
                 }
-                else
+                else if (Property(message, AkriSystemProperties.Timestamp) is string encoded)
                 {
-                    string? encoded = Property(message, AkriSystemProperties.Timestamp);
                     try
                     {
-                        timestamp = encoded == null ? null : HybridLogicalClock.DecodeFromString(AkriSystemProperties.Timestamp, encoded);
+                        timestamp = HybridLogicalClock.DecodeFromString(AkriSystemProperties.Timestamp, encoded);
                     }
                     catch (AkriMqttException)
                     {
-                    }
-
-                    if (timestamp == null)
-                    {
-                        return HeaderViolation(BadRequest, index, $"Missing or invalid {AkriSystemProperties.Timestamp}.", AkriSystemProperties.Timestamp, encoded);
+                        return HeaderViolation(BadRequest, index, $"Invalid {AkriSystemProperties.Timestamp}.", AkriSystemProperties.Timestamp, encoded);
                     }
                 }
 
-                return form != StreamForm.Data && !message.Payload.IsEmpty
+                return header.Form != StreamForm.Data && !message.Payload.IsEmpty
                     ? new StatusReply(BadRequest, index, "Control and status messages carry no payload.")
                     : null;
             }
@@ -206,11 +220,13 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             return message;
         }
 
-        internal static string Data(uint index, uint? timeout, uint? liveness) => Format($"d:{index}", timeout, liveness);
+        internal static string First(Guid producerId, uint timeout, uint? liveness) => $"c:0:{FirstWord}:{producerId}:{timeout}{(liveness == null ? null : $":{liveness}")}";
 
-        internal static string Control(uint count, bool last, uint? timeout, uint? liveness) => Format($"c:{count}:{(last ? LastWord : AliveWord)}", timeout, liveness);
+        internal static string Data(uint index, Guid producerId) => $"d:{index}:{producerId}";
 
-        internal static string Status(uint index, uint? timeout, uint? liveness) => Format($"s:{index}", timeout, liveness);
+        internal static string Control(uint count, bool last, Guid producerId) => $"c:{count}:{(last ? LastWord : AliveWord)}:{producerId}";
+
+        internal static string Status(uint index) => $"s:{index}";
 
         internal static void AddRequestProperties(MqttApplicationMessage message, string responseTopic, string clientId)
         {
@@ -320,45 +336,28 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             return new StatusReply(code, index, message, properties);
         }
 
-        private static string Format(string head, uint? timeout, uint? liveness)
+        // Null when the value does not follow the format.
+        private static StreamHeader? Parse(string? value)
         {
-            return timeout == null ? head : liveness == null ? $"{head}:{timeout}" : $"{head}:{timeout}:{liveness}";
-        }
-
-        // Sets its outputs only when the whole value parses, so an unreadable value reports index 0.
-        private static bool TryParse(string? value, out StreamForm form, out uint index, out uint? timeout, out uint? liveness)
-        {
-            form = default;
-            index = 0;
-            timeout = null;
-            liveness = null;
-            string[] fields = value?.Split(':') ?? [];
-            int next = fields.Length > 2 && fields[0] == "c" && fields[2] is LastWord or AliveWord ? 3 : 2;
-            StreamForm? parsedForm = fields.Length == 0 ? null : fields[0] switch
+            uint liveness = 0;
+            return value?.Split(':') switch
             {
-                "d" => StreamForm.Data,
-                "s" => StreamForm.Status,
-                "c" when next == 3 => fields[2] == LastWord ? StreamForm.Last : StreamForm.Alive,
+                ["d", string index, string id] when TryParseUInt(index, out uint i) && TryParseGuid(id, out Guid producer) => new(StreamForm.Data, i, producer),
+                ["c", "0", FirstWord, string id, string timeout, .. string[] rest] when TryParseGuid(id, out Guid producer)
+                    && TryParseUInt(timeout, out uint t) && t > 0
+                    && (rest.Length == 0 || (rest.Length == 1 && TryParseUInt(rest[0], out liveness) && liveness > 0))
+                    => new(StreamForm.First, 0, producer, t, rest.Length == 0 ? null : liveness),
+                ["c", string count, LastWord or AliveWord, string id] fields when TryParseUInt(count, out uint n) && TryParseGuid(id, out Guid producer)
+                    => new(fields[2] == LastWord ? StreamForm.Last : StreamForm.Alive, n, producer),
+                ["s", string index] when TryParseUInt(index, out uint i) => new(StreamForm.Status, i),
                 _ => null,
             };
+        }
 
-            uint parsedTimeout = 0;
-            uint parsedLiveness = 0;
-            if (parsedForm == null
-                || fields.Length < next
-                || fields.Length > next + 2
-                || !TryParseUInt(fields[1], out uint parsedIndex)
-                || (fields.Length > next && !TryParseUInt(fields[next], out parsedTimeout))
-                || (fields.Length > next + 1 && !TryParseUInt(fields[next + 1], out parsedLiveness)))
-            {
-                return false;
-            }
-
-            form = parsedForm.Value;
-            index = parsedIndex;
-            timeout = fields.Length > next ? parsedTimeout : null;
-            liveness = fields.Length > next + 1 ? parsedLiveness : null;
-            return true;
+        // Canonical <guid>: 36 characters, hyphenated, lowercase.
+        private static bool TryParseGuid(string value, out Guid result)
+        {
+            return Guid.TryParseExact(value, "D", out result) && value == result.ToString();
         }
 
         // Canonical <uint>: decimal digits only, no sign or spaces, and no leading zeros except "0" itself.
@@ -374,5 +373,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         {
             return name.StartsWith(AkriSystemProperties.ReservedPrefix, StringComparison.Ordinal) || name.StartsWith('$');
         }
+
+        private sealed record StreamHeader(StreamForm Form, uint Index, Guid ProducerId = default, uint? Timeout = null, uint? Liveness = null);
     }
 }

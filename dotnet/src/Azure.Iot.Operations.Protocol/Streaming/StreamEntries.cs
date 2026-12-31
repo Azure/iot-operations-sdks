@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using Azure.Iot.Operations.Protocol.Models;
 
 namespace Azure.Iot.Operations.Protocol.Streaming
 {
@@ -17,9 +18,19 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         public uint Index { get; init; }
 
         /// <summary>
-        /// When the producer sent the entry; its node ID identifies the producer. Set by the SDK; always present on a received entry.
+        /// When the producer sent the entry; null if the entry carries no time. Set by the SDK.
         /// </summary>
         public HybridLogicalClock? Timestamp { get; init; }
+
+        /// <summary>
+        /// The payload's content type. Set by the SDK.
+        /// </summary>
+        public string? ContentType { get; init; }
+
+        /// <summary>
+        /// The payload's format. Set by the SDK.
+        /// </summary>
+        public MqttPayloadFormatIndicator PayloadFormatIndicator { get; init; }
 
         /// <summary>
         /// Application user properties sent with the entry. Names starting with <c>__</c> or <c>$</c> are reserved.

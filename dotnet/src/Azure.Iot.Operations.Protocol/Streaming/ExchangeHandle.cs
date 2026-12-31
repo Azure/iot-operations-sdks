@@ -38,6 +38,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         private readonly IExchangeOwner _owner;
         private readonly Guid _correlationId;
         private readonly byte[] _correlationData;
+        private readonly Guid _producerId = Guid.NewGuid();
         private readonly TimeSpan _exchangeTimeout;
 
         // Null when liveness is off.
@@ -49,7 +50,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         private readonly Channel<StreamEntry<TIn>> _consumed;
         private readonly SemaphoreSlim _gate = new(1, 1);
         private readonly CancellationTokenSource _canceled = new();
-        private readonly TaskCompletionSource<ResponseStreamMetadata> _responseMetadata = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private CancellationTokenSource? _expired;
         // When Start ran, on the TimeProvider's monotonic clock, which its timers also follow.
         private long _started;
@@ -81,7 +81,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             _livenessMode = livenessMode;
             _publishTopic = publishTopic;
             ResponseTopic = responseTopic;
-            _machine = new ExchangeStateMachine(isExecutor: responseTopic == null, strict, OnEnded);
+            _machine = new ExchangeStateMachine(strict, OnEnded);
             _consumed = Channel.CreateBounded<StreamEntry<TIn>>(bufferLimit);
         }
 
@@ -95,14 +95,12 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
         public IAsyncEnumerable<StreamEntry<TIn>> Entries => _consumed.Reader.ReadAllAsync();
 
-        public Task<ResponseStreamMetadata> StreamMetadata => _responseMetadata.Task;
-
         // Invoker only: the topic its responses arrive on, carried on every request-direction message so the executor knows where
         // to reply.
         internal string? ResponseTopic { get; }
 
-        // The error the consumed stream ended with.
-        internal AkriMqttException? Error => _machine.StreamError;
+        // What ended the exchange, unless it completed.
+        internal AkriMqttException? Error => _machine.Error;
 
         public Dictionary<string, string>? GetCancellationRequestUserProperties() => _machine.PeerCancelProperties;
 
@@ -169,8 +167,8 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
         }
 
-        // Starts the exchange timeout and, with liveness on, the heartbeat and silence timers: the invoker before it sends its first
-        // request, the executor on the first message it received.
+        // Starts the exchange timeout and, with liveness on, the heartbeat and silence timers: the invoker before it sends first, the
+        // executor when it receives it.
         internal void Start()
         {
             _started = _owner.TimeProvider.GetTimestamp();
@@ -190,7 +188,10 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
         }
 
-        // Executor: decides on the message that may begin the exchange. The endpoint applies the decision once it has registered it.
+        // Invoker: sends first. Returns whether the broker accepted it; if not, Error tells why.
+        internal Task<bool> BeginAsync() => SendAsync(Outgoing.First);
+
+        // Executor: decides on the first message received for the exchange. The endpoint applies the decision once it has registered it.
         internal Decision Begin(StreamPacket<TIn> packet, bool atCapacity) => _machine.Begin(packet, atCapacity);
 
         // Executor: set before Start, so nothing can end the exchange before it holds the slot.
@@ -216,7 +217,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         {
             if (decision.Effect == Effect.Deliver)
             {
-                _responseMetadata.TrySetResult(new ResponseStreamMetadata(packet.Message));
                 if (!_consumed.Writer.TryWrite(new(packet.Payload!, packet.Metadata)))
                 {
                     decision = _machine.Overflow(packet.Index);
@@ -224,7 +224,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
             else if (decision.Effect == Effect.CloseConsumed)
             {
-                _responseMetadata.TrySetResult(new ResponseStreamMetadata(packet.Message));
                 _consumed.Writer.TryComplete();
             }
 
@@ -234,63 +233,48 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         // Ends the exchange locally, sending nothing.
         internal void Abort() => _machine.Abort();
 
-        internal void End(AkriMqttException error) => _machine.Failed(error);
+        internal void End(AkriMqttException error) => _machine.End(error);
 
-        // Executor: runs the application's handler and produces the stream it returns.
-        internal void Run(Func<IAsyncEnumerable<StreamEntry<TOut>>> handler)
+        // Produces this side's stream: sends its entries one at a time, each once the broker accepted the previous message, then last.
+        // The application's code runs on the thread pool, never on the caller's thread.
+        internal void Produce(Func<IAsyncEnumerable<StreamEntry<TOut>>> stream)
         {
             _ = Task.Run(async () =>
             {
-                IAsyncEnumerator<StreamEntry<TOut>> entries;
+                IAsyncEnumerator<StreamEntry<TOut>>? entries = null;
                 try
                 {
-                    entries = handler().GetAsyncEnumerator(_canceled.Token);
+                    entries = stream().GetAsyncEnumerator(_canceled.Token);
+                    while (await entries.MoveNextAsync().ConfigureAwait(false))
+                    {
+                        if (!await SendAsync(Outgoing.Data, entries.Current).ConfigureAwait(false))
+                        {
+                            return;
+                        }
+                    }
+
+                    await SendAsync(Outgoing.Last).ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {
                     Fail(StreamingErrors.StreamFailed(ex));
-                    return;
                 }
-
-                await ProduceAsync(entries).ConfigureAwait(false);
-            });
-        }
-
-        // Sends the remaining entries one at a time, each once the broker accepted the previous one, then last. It first returns to
-        // the caller, so an invoker's call returns after its first request.
-        internal async Task ProduceAsync(IAsyncEnumerator<StreamEntry<TOut>> entries)
-        {
-            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
-            try
-            {
-                while (await entries.MoveNextAsync().ConfigureAwait(false))
+                finally
                 {
-                    if (!await SendAsync(entries.Current).ConfigureAwait(false))
+                    try
                     {
-                        return;
+                        if (entries != null)
+                        {
+                            await entries.DisposeAsync().ConfigureAwait(false);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Trace.TraceWarning($"Disposing the produced stream of exchange {_correlationId} failed: {ex}");
                     }
                 }
-
-                await SendAsync(Outgoing.Last).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                Fail(StreamingErrors.StreamFailed(ex));
-            }
-            finally
-            {
-                try
-                {
-                    await entries.DisposeAsync().ConfigureAwait(false);
-                }
-                catch (Exception ex)
-                {
-                    Trace.TraceWarning($"Disposing the produced stream of exchange {_correlationId} failed: {ex}");
-                }
-            }
+            });
         }
-
-        internal Task<bool> SendAsync(StreamEntry<TOut> entry) => SendAsync(Outgoing.Data, entry);
 
         // Every message on this side's topic passes the gate, so it reaches the MQTT client in the order decided, and c:N counts only
         // entries already handed over. Returns whether the broker accepted the message; false when nothing was sent.
@@ -366,7 +350,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 }
                 else
                 {
-                    Fail(StreamingErrors.PublishFailed(null, ex));
+                    PublishFailed(StreamingErrors.PublishFailed(null, ex));
                 }
 
                 return false;
@@ -374,24 +358,37 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
             if (result.ReasonCode == MqttClientPublishReasonCode.NoMatchingSubscribers)
             {
-                _machine.PeerUnreachable(ResponseTopic == null ? StreamingErrors.NoInvoker() : StreamingErrors.NoExecutor());
+                _machine.End(ResponseTopic == null ? StreamingErrors.NoInvoker() : StreamingErrors.NoExecutor());
                 return false;
             }
 
             if (!result.IsSuccess)
             {
-                Fail(StreamingErrors.PublishFailed(result.ReasonCode, null));
+                PublishFailed(StreamingErrors.PublishFailed(result.ReasonCode, null));
                 return false;
             }
 
             return true;
+
+            // Without an accepted first, no executor knows the exchange, so none is told.
+            void PublishFailed(AkriMqttException error)
+            {
+                if (kind == Outgoing.First)
+                {
+                    _machine.End(error);
+                }
+                else
+                {
+                    Fail(error);
+                }
+            }
         }
 
         // Builds the next message under the gate, or returns null when the exchange may no longer send it.
         private MqttApplicationMessage? Build(Outgoing kind, StreamEntry<TOut>? entry, StatusReply? reply, string? timestamp)
         {
             TimeSpan remaining = _exchangeTimeout - _owner.TimeProvider.GetElapsedTime(_started);
-            if (kind == Outgoing.Heartbeat || remaining <= TimeSpan.Zero || (kind is Outgoing.Data or Outgoing.Last or Outgoing.Alive && !_machine.CanProduce))
+            if (kind == Outgoing.Heartbeat || remaining <= TimeSpan.Zero || (kind is Outgoing.First or Outgoing.Data or Outgoing.Last or Outgoing.Alive && !_machine.CanProduce))
             {
                 return null;
             }
@@ -402,11 +399,14 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 topic = _publishTopic!;
             }
 
-            uint? timeout = ResponseTopic != null ? StreamHeaderCodec.WholeSeconds(remaining) : null;
-            uint? liveness = ResponseTopic != null && _livenessInterval != null ? StreamHeaderCodec.WholeSeconds(_livenessInterval.Value) : null;
+            uint expiry = StreamHeaderCodec.WholeSeconds(remaining);
             MqttApplicationMessage message;
             switch (kind)
             {
+                case Outgoing.First:
+                    uint? liveness = _livenessInterval is TimeSpan interval ? StreamHeaderCodec.WholeSeconds(interval) : null;
+                    message = StreamHeaderCodec.Create(topic, _correlationData, StreamHeaderCodec.First(_producerId, StreamHeaderCodec.WholeSeconds(_exchangeTimeout), liveness), expiry);
+                    break;
                 case Outgoing.Data:
                     // c:N counts the entries in 32 bits, so a stream that would need more ends with Failed.
                     if (_sent == uint.MaxValue)
@@ -414,23 +414,23 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                         throw new InvalidOperationException($"A stream holds at most {uint.MaxValue} entries.");
                     }
 
-                    TimeSpan expiry = entry!.MessageExpiry ?? remaining;
-                    if (expiry <= TimeSpan.Zero)
+                    TimeSpan entryExpiry = entry!.MessageExpiry ?? remaining;
+                    if (entryExpiry <= TimeSpan.Zero)
                     {
-                        throw AkriMqttException.GetArgumentInvalidException(null, nameof(entry.MessageExpiry), expiry, "A stream entry's message expiry must be positive.");
+                        throw AkriMqttException.GetArgumentInvalidException(null, nameof(entry.MessageExpiry), entryExpiry, "A stream entry's message expiry must be positive.");
                     }
 
-                    message = StreamHeaderCodec.Create(topic, _correlationData, StreamHeaderCodec.Data(_sent, timeout, liveness), StreamHeaderCodec.WholeSeconds(expiry < remaining ? expiry : remaining));
+                    message = StreamHeaderCodec.Create(topic, _correlationData, StreamHeaderCodec.Data(_sent, _producerId), entryExpiry < remaining ? StreamHeaderCodec.WholeSeconds(entryExpiry) : expiry);
                     StreamHeaderCodec.AddPayload(message, _owner.Serializer.ToBytes(entry.Payload), entry.Metadata.UserData);
                     break;
                 case Outgoing.Last or Outgoing.RepeatedLast:
-                    message = StreamHeaderCodec.Create(topic, _correlationData, StreamHeaderCodec.Control(_sent, last: true, timeout, liveness), StreamHeaderCodec.WholeSeconds(remaining));
+                    message = StreamHeaderCodec.Create(topic, _correlationData, StreamHeaderCodec.Control(_sent, last: true, _producerId), expiry);
                     break;
                 case Outgoing.Alive:
-                    message = StreamHeaderCodec.Create(topic, _correlationData, StreamHeaderCodec.Control(_sent, last: false, timeout, liveness), StreamHeaderCodec.WholeSeconds(_livenessInterval!.Value));
+                    message = StreamHeaderCodec.Create(topic, _correlationData, StreamHeaderCodec.Control(_sent, last: false, _producerId), StreamHeaderCodec.WholeSeconds(_livenessInterval!.Value));
                     break;
                 default:
-                    message = StreamHeaderCodec.Create(topic, _correlationData, StreamHeaderCodec.Status(reply!.Index, timeout, liveness), StreamHeaderCodec.WholeSeconds(remaining));
+                    message = StreamHeaderCodec.Create(topic, _correlationData, StreamHeaderCodec.Status(reply!.Index), expiry);
                     StreamHeaderCodec.AddStatus(message, reply);
                     break;
             }
@@ -493,8 +493,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             if (error != null)
             {
                 _ = _canceled.CancelAsync();
-                _responseMetadata.TrySetException(error);
-                _ = _responseMetadata.Task.Exception;
             }
 
             _consumed.Writer.TryComplete(_machine.StreamError);

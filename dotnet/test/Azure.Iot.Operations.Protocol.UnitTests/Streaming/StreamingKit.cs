@@ -3,6 +3,7 @@
 
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
+using System.Text.RegularExpressions;
 using Azure.Iot.Operations.Protocol.Events;
 using Azure.Iot.Operations.Protocol.Models;
 using Azure.Iot.Operations.Protocol.Streaming;
@@ -51,6 +52,12 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
                 yield return new(payload);
             }
         }
+
+        // A __stream value without its producer ID, as the tests write and compare them: c:0:first:10 for c:0:first:<guid>:10.
+        internal static string? WithoutProducer(string? stream) => stream == null ? null : Regex.Replace(stream, ":[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", string.Empty);
+
+        // Adds the producer ID to such a value; one that is a status or malformed stays as it is.
+        internal static string WithProducer(string stream, Guid producerId) => Regex.Replace(stream, @"^(d:\d+|c:\d+:(?:first|last|alive))(?=:|$)", $"$1:{producerId}");
 
         // Yields one request, then each next one once its gate is released.
         internal static async IAsyncEnumerable<StreamEntry<string>> GatedRequests(string first, params (Task Gate, string Payload)[] next)
@@ -142,7 +149,6 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
     internal sealed class WireTap
     {
         private readonly List<MqttApplicationMessage> _messages = [];
-        private readonly HybridLogicalClock _clock = new(nodeId: "raw");
 
         private WireTap(InMemoryMqttClient client)
         {
@@ -150,6 +156,9 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         }
 
         internal InMemoryMqttClient Client { get; }
+
+        // The producer of every message this tap crafts, unless a test names another one.
+        internal Guid ProducerId { get; } = Guid.NewGuid();
 
         internal IReadOnlyList<MqttApplicationMessage> Messages
         {
@@ -183,13 +192,13 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             return tap;
         }
 
-        // The __stream values recorded on one topic, in order.
-        internal List<string?> Streams(string topic) => Messages.Where(m => m.Topic == topic).Select(m => StreamingKit.Property(m, AkriSystemProperties.Stream)).ToList();
+        // The __stream values recorded on one topic, in order, without their producer IDs.
+        internal List<string?> Streams(string topic) => Messages.Where(m => m.Topic == topic).Select(m => StreamingKit.WithoutProducer(StreamingKit.Property(m, AkriSystemProperties.Stream))).ToList();
 
-        // Publishes a request-direction message as an invoker would; ts is the counter of this tap's clock, null for a fresh one.
-        internal Task<MqttClientPublishResult> PublishRequestAsync(Guid correlationId, string stream, string? payload = null, int? status = null, string? responseTopic = "clients/tap/streaming/echo", int? ts = null, Action<MqttApplicationMessage>? edit = null)
+        // Publishes a request-direction message as an invoker would.
+        internal Task<MqttClientPublishResult> PublishRequestAsync(Guid correlationId, string stream, string? payload = null, int? status = null, string? responseTopic = "clients/tap/streaming/echo", Action<MqttApplicationMessage>? edit = null)
         {
-            MqttApplicationMessage message = Build(StreamingKit.Topic, correlationId, stream, payload, status, ts);
+            MqttApplicationMessage message = Build(StreamingKit.Topic, correlationId, stream, payload, status, ProducerId);
             if (responseTopic != null)
             {
                 StreamHeaderCodec.AddRequestProperties(message, responseTopic, "tap");
@@ -200,22 +209,17 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         }
 
         // Publishes a response-direction message as an executor would, to the response topic of the invoker named "invoker".
-        internal Task<MqttClientPublishResult> PublishResponseAsync(Guid correlationId, string stream, int? status = null, int? ts = null, string? payload = null)
+        internal Task<MqttClientPublishResult> PublishResponseAsync(Guid correlationId, string stream, int? status = null, string? payload = null, Guid? producerId = null)
         {
-            return Client.PublishAsync(Build($"clients/invoker/{StreamingKit.Topic}", correlationId, stream, payload, status, ts));
+            return Client.PublishAsync(Build($"clients/invoker/{StreamingKit.Topic}", correlationId, stream, payload, status, producerId ?? ProducerId));
         }
 
-        private MqttApplicationMessage Build(string topic, Guid correlationId, string stream, string? payload, int? status, int? ts)
+        private MqttApplicationMessage Build(string topic, Guid correlationId, string stream, string? payload, int? status, Guid producerId)
         {
-            MqttApplicationMessage message = StreamHeaderCodec.Create(topic, correlationId.ToByteArray(), stream, 10);
+            MqttApplicationMessage message = StreamHeaderCodec.Create(topic, correlationId.ToByteArray(), StreamingKit.WithProducer(stream, producerId), 10);
             if (status != null)
             {
                 message.AddUserProperty(AkriSystemProperties.Status, status.Value.ToString(System.Globalization.CultureInfo.InvariantCulture));
-            }
-            else
-            {
-                HybridLogicalClock clock = ts == null ? new() : new(_clock.Timestamp, ts.Value, _clock.NodeId);
-                message.AddUserProperty(AkriSystemProperties.Timestamp, clock.EncodeToString());
             }
 
             if (payload != null)
@@ -248,7 +252,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             if (hold(applicationMessage))
             {
                 await Release.Task;
-                log.Enqueue($"accepted {StreamingKit.Property(applicationMessage, AkriSystemProperties.Stream)}");
+                log.Enqueue($"accepted {StreamingKit.WithoutProducer(StreamingKit.Property(applicationMessage, AkriSystemProperties.Stream))}");
             }
 
             return result;

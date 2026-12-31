@@ -27,6 +27,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                     ProtocolViolation(code, text, name => StreamHeaderCodec.Property(message, name), isRemote: true),
                 StreamHeaderCodec.Overflow => Overflow(index, isRemote: true, text),
                 StreamHeaderCodec.Incomplete => IncompleteReceived(index, text),
+                StreamHeaderCodec.Conflict => new StreamConflictException(text ?? "The peer received messages from a second producer on this side's stream.", isRemote: true),
                 StreamHeaderCodec.Unresponsive => Unresponsive(text),
                 StreamHeaderCodec.Busy => Busy(text),
                 _ => UnknownStatus(code, text),
@@ -119,22 +120,27 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         }
 
         // Incomplete sent.
-        internal static StreamIncompleteException Incomplete(uint expectedIndex, uint actualIndex, bool producerChanged)
+        internal static StreamIncompleteException Incomplete(uint expectedIndex, uint actualIndex)
         {
-            return new StreamIncompleteException(
-                expectedIndex,
-                actualIndex,
-                producerChanged,
-                producerChanged
-                    ? $"Stream message {actualIndex} came from a different producer."
-                    : $"Expected stream message {expectedIndex} but received {actualIndex}.",
-                isRemote: false);
+            return new StreamIncompleteException(expectedIndex, actualIndex, $"Expected stream message {expectedIndex} but received {actualIndex}.", isRemote: false);
+        }
+
+        // Incomplete sent for an exchange this executor did not start.
+        internal static StreamIncompleteException NotStarted(uint index)
+        {
+            return new StreamIncompleteException(null, index, "This executor did not start the exchange: it began at another executor, or its first message was lost.", isRemote: false);
         }
 
         // Incomplete received: the index is of this side's message that failed the peer's check.
         internal static StreamIncompleteException IncompleteReceived(uint index, string? message)
         {
-            return new StreamIncompleteException(null, index, false, message ?? $"The peer found stream message {index} incomplete.", isRemote: true);
+            return new StreamIncompleteException(null, index, message ?? $"The peer found stream message {index} incomplete.", isRemote: true);
+        }
+
+        // Conflict sent.
+        internal static StreamConflictException Conflict(Guid producerId, Guid secondProducerId)
+        {
+            return new StreamConflictException($"The stream's producer is {producerId}, but a message came from {secondProducerId}.", isRemote: false);
         }
 
         internal static AkriMqttException ExchangeTimeout(TimeSpan exchangeTimeout)

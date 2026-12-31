@@ -98,8 +98,8 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         }
 
         /// <summary>
-        /// Strict completeness for the response stream: a lost response, a missing tail before the end, or a changed producer ends
-        /// the exchange with <c>Incomplete</c>. Always true, and cannot be set to false, for a command marked
+        /// Strict completeness for the response stream: a lost response, or a missing tail before the end, ends the exchange
+        /// with <c>Incomplete</c>. Always true, and cannot be set to false, for a command marked
         /// <see cref="CompleteDeliveryAttribute"/>.
         /// </summary>
         public bool RequireCompleteStream
@@ -120,10 +120,9 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         HybridLogicalClock IExchangeOwner.Clock => _applicationContext.ApplicationHlc;
 
         /// <summary>
-        /// Starts a streaming exchange: sends the first request and returns once the broker accepted it, without waiting for the
-        /// rest of the request stream.
+        /// Starts a streaming exchange. Returns once the broker accepted its first message, without waiting for any request.
         /// </summary>
-        /// <param name="requests">The request stream; it must contain at least one entry. It ends the request stream when it completes, and fails it when it throws.</param>
+        /// <param name="requests">The request entries, possibly none. The request stream ends when they complete, and fails when they throw.</param>
         /// <param name="additionalTopicTokenMap">Topic token replacements for this call, taking precedence over <see cref="TopicTokenMap"/>.</param>
         /// <param name="exchangeTimeout">The total time the exchange may take, rounded up to whole seconds; 10 seconds by default, at most 4,294,967 seconds.</param>
         /// <param name="livenessInterval">Enables liveness: each side sends a heartbeat when it has sent nothing for this interval, and the exchange ends if the executor is silent for 3 times it. Rounded up to whole seconds, at most 4,294,967 seconds; off by default.</param>
@@ -204,32 +203,18 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 _exchanges[id] = exchange;
             }
 
-            IAsyncEnumerator<StreamEntry<TReq>>? entries = null;
-            bool started = false;
+            exchange.Start();
             try
             {
-                entries = requests.GetAsyncEnumerator(exchange.CancellationToken);
-
-                // The exchange timeout starts only with the first request, so until then only the caller's token can end the wait.
-                using (cancellationToken.Register(() => exchange.Abort()))
-                {
-                    if (!await entries.MoveNextAsync().ConfigureAwait(false))
-                    {
-                        throw AkriMqttException.GetArgumentInvalidException(_commandName, nameof(requests), null, "The request stream must contain at least one entry.");
-                    }
-                }
-
-                exchange.Start();
-                started = true;
-                if (!await exchange.SendAsync(entries.Current).WaitAsync(cancellationToken).ConfigureAwait(false))
+                if (!await exchange.BeginAsync().WaitAsync(cancellationToken).ConfigureAwait(false))
                 {
                     throw exchange.Error!;
                 }
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                // Once started, the first request may have reached the executor, so a cancellation is also sent to it.
-                if (started && cancellationToken.IsCancellationRequested)
+                // The executor may have received first, so a cancellation is also sent to it.
+                if (cancellationToken.IsCancellationRequested)
                 {
                     _ = exchange.CancelAsync(cancellationToken: CancellationToken.None);
                 }
@@ -237,32 +222,15 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 // The invocation fails before an exchange is returned, and leaves nothing behind.
                 exchange.Abort();
                 ((IExchangeOwner)this).Forget(id, exchange);
-                try
-                {
-                    if (entries != null)
-                    {
-                        await entries.DisposeAsync().ConfigureAwait(false);
-                    }
-                }
-                catch (Exception disposeError)
-                {
-                    Trace.TraceWarning($"Disposing the request stream of exchange {id} failed: {disposeError}");
-                }
-
-                if (ex is OperationCanceledException && cancellationToken.IsCancellationRequested)
+                if (cancellationToken.IsCancellationRequested)
                 {
                     throw StreamingErrors.Canceled(isRemote: false);
                 }
 
-                if (ex is AkriMqttException)
-                {
-                    throw;
-                }
-
-                throw StreamingErrors.StreamFailed(ex);
+                throw;
             }
 
-            _ = exchange.ProduceAsync(entries);
+            exchange.Produce(() => requests);
             return (exchange, exchange);
         }
 
@@ -525,8 +493,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         private Task OnMessageReceivedAsync(MqttApplicationMessageReceivedEventArgs args)
         {
             MqttApplicationMessage message = args.ApplicationMessage;
-            if (StreamHeaderCodec.Property(message, AkriSystemProperties.Stream) == null
-                || message.CorrelationData == null
+            if (message.CorrelationData == null
                 || !GuidExtensions.TryParseBytes(message.CorrelationData, out Guid? correlationId))
             {
                 return Task.CompletedTask;
@@ -535,8 +502,8 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             ExchangeHandle<TResp, TReq>? exchange;
             lock (_lock)
             {
-                // An invoker never takes over an exchange: a message for no exchange of its own is acknowledged and discarded. Its own
-                // requests reach it too when an executor shares its client.
+                // A message for no exchange of this invoker is discarded. Its own requests reach it too when an executor shares its
+                // client.
                 if (!_exchanges.TryGetValue(correlationId!.Value, out exchange) || message.Topic != exchange.ResponseTopic)
                 {
                     return Task.CompletedTask;

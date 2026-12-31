@@ -22,7 +22,6 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
         private const string CpProtocolVersionProperty = "__protVer";
         private const string CpStreamProperty = "__stream";
         private const string CpStatusProperty = "__stat";
-        private const string CpTimestampProperty = "__ts";
         private const string CpSupportedMajorVersionsProperty = "__supProtMajVer";
         private const string CpPartitionProperty = "$partition";
 
@@ -89,8 +88,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
 
         private sealed record CpExchangeResult(
             CpPlan Plan,
-            List<StreamEntry<string>> Responses,
-            ResponseStreamMetadata ResponseMetadata);
+            List<StreamEntry<string>> Responses);
 
         // ---------------------------------------------------------------------------------------------------------------------
         // 1. `no matching subscribers` (PUBACK reason code 16) on the first request, a later request, and the response topic
@@ -117,6 +115,43 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
                 default:
                     throw new ArgumentOutOfRangeException(nameof(scenario), scenario, null);
             }
+        }
+
+        // The broker drops a message that has no subscriber: a client that subscribes afterwards never receives it. ADR 25 relies on
+        // this (see "No matching subscribers broker assumption"), and MQTT 5 does not require it.
+        [Fact]
+        public async Task NoMatchingSubscribers_LateSubscriberDoesNotReceiveTheMessage()
+        {
+            string topic = $"it/late/{Guid.NewGuid():N}";
+            await using OrderedAckMqttClient publisher = await ClientFactory.CreateClientAsyncFromEnvAsync(string.Empty);
+            await using OrderedAckMqttClient subscriber = await ClientFactory.CreateClientAsyncFromEnvAsync(string.Empty);
+            ConcurrentQueue<string> received = new();
+            TaskCompletionSource second = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            subscriber.ApplicationMessageReceivedAsync += args =>
+            {
+                string payload = Encoding.UTF8.GetString(args.ApplicationMessage.Payload.ToArray());
+                received.Enqueue(payload);
+                if (payload == "second")
+                {
+                    second.TrySetResult();
+                }
+
+                return Task.CompletedTask;
+            };
+
+            MqttApplicationMessage Message(string payload) => new(topic, MqttQualityOfServiceLevel.AtLeastOnce)
+            {
+                Payload = new ReadOnlySequence<byte>(Encoding.UTF8.GetBytes(payload)),
+                MessageExpiryInterval = 60,
+            };
+
+            Assert.Equal(MqttClientPublishReasonCode.NoMatchingSubscribers, (await publisher.PublishAsync(Message("first"))).ReasonCode);
+            await subscriber.SubscribeAsync(new MqttClientSubscribeOptions(topic, MqttQualityOfServiceLevel.AtLeastOnce));
+            await Task.Delay(CpQuietPeriod);
+            await publisher.PublishAsync(Message("second"));
+
+            await second.Task.WaitAsync(Wait);
+            Assert.Equal(["second"], received);
         }
 
         private static async Task NoMatchingSubscribersOnFirstRequestAsync(string testId)
@@ -299,8 +334,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
 
                 List<StreamEntry<string>> received = await ReadAllAsync(responses.Entries);
                 await exchange.Completion.WaitAsync(Wait);
-                ResponseStreamMetadata responseMetadata = await responses.StreamMetadata.WaitAsync(Wait);
-                return new CpExchangeResult(plan, received, responseMetadata);
+                return new CpExchangeResult(plan, received);
             })).ToList();
 
             go.TrySetResult();
@@ -318,8 +352,6 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
                 Assert.Equal(invokerMqttClient.ClientId, metadata.Partition);
                 Assert.Equal(plan.Tenant, metadata.TopicTokens["tenant"]);
                 Assert.Equal(plan.Device, metadata.TopicTokens["device"]);
-                Assert.Equal(Utf8JsonSerializer.ContentType, metadata.ContentType);
-                Assert.Equal(Utf8JsonSerializer.PayloadFormatIndicator, metadata.PayloadFormatIndicator);
 
                 List<StreamEntry<string>> requests = executorRequests[plan.CorrelationId];
                 Assert.Equal(plan.RequestCount, requests.Count);
@@ -329,6 +361,8 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
                     Assert.Equal((uint)j, requests[j].Metadata.Index);
                     Assert.Equal(plan.Key, requests[j].Metadata.UserData["exchange"]);
                     Assert.Equal(j.ToString(), requests[j].Metadata.UserData["req"]);
+                    Assert.Equal(Utf8JsonSerializer.ContentType, requests[j].Metadata.ContentType);
+                    Assert.Equal(Utf8JsonSerializer.PayloadFormatIndicator, requests[j].Metadata.PayloadFormatIndicator);
                 }
 
                 CpAssertStrictlyIncreasing(requests.Select(r => r.Metadata.Timestamp));
@@ -342,21 +376,11 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
                     Assert.Equal((uint)j, response.Metadata.Index);
                     Assert.Equal(plan.Key, response.Metadata.UserData["exchange"]);
                     Assert.Equal(j.ToString(), response.Metadata.UserData["resp"]);
+                    Assert.Equal(Utf8JsonSerializer.ContentType, response.Metadata.ContentType);
+                    Assert.Equal(Utf8JsonSerializer.PayloadFormatIndicator, response.Metadata.PayloadFormatIndicator);
                 }
 
                 CpAssertStrictlyIncreasing(result.Responses.Select(r => r.Metadata.Timestamp));
-
-                if (plan.ResponseCount > 0)
-                {
-                    Assert.Equal(Utf8JsonSerializer.ContentType, result.ResponseMetadata.ContentType);
-                    Assert.Equal(Utf8JsonSerializer.PayloadFormatIndicator, result.ResponseMetadata.PayloadFormatIndicator);
-                }
-                else
-                {
-                    // An empty response stream has no data entry to take a content type from.
-                    Assert.Null(result.ResponseMetadata.ContentType);
-                    Assert.Equal(MqttPayloadFormatIndicator.Unspecified, result.ResponseMetadata.PayloadFormatIndicator);
-                }
             }
         }
 
@@ -451,8 +475,9 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             string testId = Guid.NewGuid().ToString("N");
             string commandTopic = $"rpc/streaming/it/viol/{testId}";
             string rawResponseTopic = $"it/raw/{testId}/responses";
-            DateTime clockBase = DateTime.UtcNow;
-            string nodeId = $"raw{testId}";
+            Guid producerId = Guid.NewGuid();
+            string first = $"c:0:first:{producerId}:30";
+            Guid postLast = Guid.NewGuid();
 
             await using MqttSessionClient executorMqttClient = await ClientFactory.CreateSessionClientFromEnvAsync();
             await using OrderedAckMqttClient rawClient = await ClientFactory.CreateClientAsyncFromEnvAsync(string.Empty);
@@ -484,14 +509,16 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
                 OnStreamingCommandReceived = (requests, metadata, exchange) =>
                 {
                     handlerInvocations.Enqueue(metadata.CorrelationId);
-                    postLastExchange.TrySetResult(exchange);
+                    if (metadata.CorrelationId == postLast)
+                    {
+                        postLastExchange.TrySetResult(exchange);
+                    }
+
                     return CpDrainThenWait(requests, requestStreamClosed, exchange.CancellationToken);
                 },
             };
             executor.TopicTokenMap["testId"] = testId;
             await executor.StartAsync();
-
-            HybridLogicalClock Ts(int counter) => new(clockBase, counter, nodeId);
 
             async Task<MqttApplicationMessage> SendAndAwaitStatusAsync(MqttApplicationMessage request, Guid correlationId)
             {
@@ -503,7 +530,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             // Missing __protVer: 505, answered without invoking the handler.
             Guid missingVersion = Guid.NewGuid();
             MqttApplicationMessage reply = await SendAndAwaitStatusAsync(
-                CpRawRequest(commandTopic, rawResponseTopic, missingVersion, partition, "d:0:30", Ts(0), protocolVersion: null, jsonPayload: "\"hello\"", contentType: Utf8JsonSerializer.ContentType),
+                CpRawRequest(commandTopic, rawResponseTopic, missingVersion, partition, first, protocolVersion: null),
                 missingVersion);
             CpAssertStatus(reply, "s:0", "505");
             Assert.Equal("1", CpGetUserProperty(reply, CpSupportedMajorVersionsProperty));
@@ -511,7 +538,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             // An unsupported major version: 505.
             Guid unsupportedVersion = Guid.NewGuid();
             reply = await SendAndAwaitStatusAsync(
-                CpRawRequest(commandTopic, rawResponseTopic, unsupportedVersion, partition, "d:0:30", Ts(1), protocolVersion: "2.0", jsonPayload: "\"hello\"", contentType: Utf8JsonSerializer.ContentType),
+                CpRawRequest(commandTopic, rawResponseTopic, unsupportedVersion, partition, first, protocolVersion: "2.0"),
                 unsupportedVersion);
             CpAssertStatus(reply, "s:0", "505");
             Assert.Equal("1", CpGetUserProperty(reply, CpSupportedMajorVersionsProperty));
@@ -519,26 +546,27 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             // Published at QoS 0: 400.
             Guid qos0 = Guid.NewGuid();
             reply = await SendAndAwaitStatusAsync(
-                CpRawRequest(commandTopic, rawResponseTopic, qos0, partition, "d:0:30", Ts(2), qos: MqttQualityOfServiceLevel.AtMostOnce, jsonPayload: "\"hello\"", contentType: Utf8JsonSerializer.ContentType),
+                CpRawRequest(commandTopic, rawResponseTopic, qos0, partition, first, qos: MqttQualityOfServiceLevel.AtMostOnce),
                 qos0);
             CpAssertStatus(reply, "s:0", "400");
 
-            // An unsupported content type: 415.
+            // An entry with an unsupported content type: 415.
             Guid unsupportedMedia = Guid.NewGuid();
+            await rawClient.PublishAsync(CpRawRequest(commandTopic, rawResponseTopic, unsupportedMedia, partition, first));
             reply = await SendAndAwaitStatusAsync(
-                CpRawRequest(commandTopic, rawResponseTopic, unsupportedMedia, partition, "d:0:30", Ts(3), jsonPayload: "\"hello\"", contentType: "application/x-unknown"),
+                CpRawRequest(commandTopic, rawResponseTopic, unsupportedMedia, partition, $"d:0:{producerId}", jsonPayload: "\"hello\"", contentType: "application/x-unknown"),
                 unsupportedMedia);
             CpAssertStatus(reply, "s:0", "415");
 
             // A valid exchange whose request stream closes with `last`, followed by new data: a sequencing break (400 at index 1).
-            Guid postLast = Guid.NewGuid();
             TaskCompletionSource<MqttApplicationMessage> postLastStatus = StatusFor(postLast);
-            await rawClient.PublishAsync(CpRawRequest(commandTopic, rawResponseTopic, postLast, partition, "d:0:30", Ts(10), jsonPayload: "\"first\"", contentType: Utf8JsonSerializer.ContentType));
-            await rawClient.PublishAsync(CpRawRequest(commandTopic, rawResponseTopic, postLast, partition, "c:1:last:30", Ts(11)));
+            await rawClient.PublishAsync(CpRawRequest(commandTopic, rawResponseTopic, postLast, partition, first));
+            await rawClient.PublishAsync(CpRawRequest(commandTopic, rawResponseTopic, postLast, partition, $"d:0:{producerId}", jsonPayload: "\"first\"", contentType: Utf8JsonSerializer.ContentType));
+            await rawClient.PublishAsync(CpRawRequest(commandTopic, rawResponseTopic, postLast, partition, $"c:1:last:{producerId}"));
             await requestStreamClosed.Task.WaitAsync(Wait);
             Assert.False(postLastStatus.Task.IsCompleted);
 
-            await rawClient.PublishAsync(CpRawRequest(commandTopic, rawResponseTopic, postLast, partition, "d:1:30", Ts(12), jsonPayload: "\"after last\"", contentType: Utf8JsonSerializer.ContentType));
+            await rawClient.PublishAsync(CpRawRequest(commandTopic, rawResponseTopic, postLast, partition, $"d:1:{producerId}", jsonPayload: "\"after last\"", contentType: Utf8JsonSerializer.ContentType));
             reply = await postLastStatus.Task.WaitAsync(Wait);
             CpAssertStatus(reply, "s:1", "400");
 
@@ -548,8 +576,8 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             Assert.NotEqual(AkriMqttErrorKind.Cancellation, violation.Kind);
             Assert.True(executorSide.CancellationToken.IsCancellationRequested);
 
-            // Only the valid exchange ever reached the handler.
-            Assert.Equal(new[] { postLast }, handlerInvocations.ToList());
+            // Only the exchanges that began with a valid first reached the handler.
+            Assert.Equal(new[] { unsupportedMedia, postLast }, handlerInvocations.ToList());
         }
 
         // ---------------------------------------------------------------------------------------------------------------------
@@ -835,7 +863,6 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             Guid correlationId,
             string partition,
             string stream,
-            HybridLogicalClock timestamp,
             string? protocolVersion = "1.0",
             MqttQualityOfServiceLevel qos = MqttQualityOfServiceLevel.AtLeastOnce,
             string? jsonPayload = null,
@@ -855,7 +882,6 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
 
             message.AddUserProperty(CpStreamProperty, stream);
             message.AddUserProperty(CpPartitionProperty, partition);
-            message.AddUserProperty(CpTimestampProperty, timestamp.EncodeToString());
 
             if (jsonPayload != null)
             {

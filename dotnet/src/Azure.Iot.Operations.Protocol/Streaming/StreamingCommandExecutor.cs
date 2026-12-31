@@ -58,7 +58,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         }
 
         /// <summary>
-        /// Called once per exchange, when the message that begins it passes validation, with the request stream, its metadata and
+        /// Called once per exchange, when it begins, with the request stream, its metadata and
         /// the exchange handle. Returns the response stream: the SDK sends its entries, then ends it when the stream completes, or
         /// fails it when the stream or the handler throws.
         /// </summary>
@@ -110,14 +110,14 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         public LivenessMode DefaultLivenessMode { get; set; } = LivenessMode.Automatic;
 
         /// <summary>
-        /// The most exchanges this executor runs at once; a message that would begin another is answered with <c>Busy</c> (503), which
+        /// The most exchanges this executor runs at once; one more is answered with <c>Busy</c> (503), which
         /// the invoker reports as a remote <see cref="NoAvailableStreamingExecutorException"/>. Null (default) for no limit.
         /// </summary>
         public int? MaxConcurrentExchanges { get; set; }
 
         /// <summary>
-        /// Strict completeness for the request stream: a lost request, a missing tail before the end, or a takeover ends the
-        /// exchange with <c>Incomplete</c>. Always true, and cannot be set to false, for a command marked
+        /// Strict completeness for the request stream: a lost request, or a missing tail before the end, ends the exchange
+        /// with <c>Incomplete</c>. Always true, and cannot be set to false, for a command marked
         /// <see cref="CompleteDeliveryAttribute"/>.
         /// </summary>
         public bool RequireCompleteStream
@@ -277,8 +277,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         private Task OnMessageReceivedAsync(MqttApplicationMessageReceivedEventArgs args)
         {
             MqttApplicationMessage message = args.ApplicationMessage;
-            if (StreamHeaderCodec.Property(message, AkriSystemProperties.Stream) == null
-                || !MqttTopicProcessor.DoesTopicMatchFilter(message.Topic, Volatile.Read(ref _requestTopicFilter)!))
+            if (!MqttTopicProcessor.DoesTopicMatchFilter(message.Topic, Volatile.Read(ref _requestTopicFilter)!))
             {
                 return Task.CompletedTask;
             }
@@ -309,6 +308,12 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 return Task.CompletedTask;
             }
 
+            // Not a streaming message, for example a unary request on the same topic.
+            if (StreamHeaderCodec.Property(message, AkriSystemProperties.Stream) == null)
+            {
+                return Task.CompletedTask;
+            }
+
             // Begin decides on a handle no one else can reach yet, so it, and the end of the exchange it may cause, run outside the
             // lock. The receive callback takes one message at a time: no other one registers this correlation meanwhile, and the
             // running count can only fall.
@@ -326,7 +331,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                     return Task.CompletedTask;
                 }
 
-                if (begun.Effect == Effect.Deliver)
+                if (begun.Effect == Effect.Begin)
                 {
                     _running++;
                     exchange.HoldSlot(ReleaseSlot);
@@ -336,11 +341,11 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
 
             exchange.Start();
-            if (begun.Effect == Effect.Deliver)
+            if (begun.Effect == Effect.Begin)
             {
                 RequestStreamMetadata metadata = new(message, packet.CorrelationId, FullTopicPattern);
                 ExchangeHandle<TReq, TResp> started = exchange;
-                started.Run(() => OnStreamingCommandReceived(started.Entries, metadata, started));
+                started.Produce(() => OnStreamingCommandReceived(started.Entries, metadata, started));
             }
 
             exchange.Apply(packet, begun);
@@ -395,9 +400,8 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
         }
 
-        // A missing or zero duration falls back to the default (Q4): zero is invalid and answered 400, and that reply and its tombstone
-        // need a positive timeout. The executor uses the longest duration it supports in place of a longer received one.
-        private static TimeSpan? Received(uint? seconds) => seconds is null or 0 ? null : StreamHeaderCodec.Limit(TimeSpan.FromSeconds(seconds.Value));
+        // The executor uses the longest duration it supports in place of a longer received one.
+        private static TimeSpan? Received(uint? seconds) => seconds == null ? null : StreamHeaderCodec.Limit(TimeSpan.FromSeconds(seconds.Value));
 
         private void ReleaseSlot()
         {

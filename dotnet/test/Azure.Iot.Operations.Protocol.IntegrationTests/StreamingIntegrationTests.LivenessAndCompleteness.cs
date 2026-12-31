@@ -4,6 +4,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Text.RegularExpressions;
 using Azure.Iot.Operations.Mqtt.Session;
 using Azure.Iot.Operations.Protocol.Events;
 using Azure.Iot.Operations.Protocol.Models;
@@ -180,7 +181,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
 
             // On the wire: exactly one progress-driven heartbeat after d:0, then the invoker's Unresponsive announcement.
             Assert.True(
-                await requestTap.WaitForCountAsync(m => m.Status == "408" && m.Stream != null && m.Stream.StartsWith("s:0:", StringComparison.Ordinal)),
+                await requestTap.WaitForCountAsync(m => m.Status == "408" && m.Stream == "s:0"),
                 "Expected the invoker's 408 Unresponsive status (s:0) on the command topic.");
             Assert.Equal(1, responseTap.Count(m => m.Stream == "c:1:alive"));
         }
@@ -241,7 +242,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
         }
 
         [Fact]
-        public async Task CompleteDelivery_FullExchangeAndEmptyResponseStreamMetadata()
+        public async Task CompleteDelivery_FullExchangeAndEmptyResponseStream()
         {
             string testId = Guid.NewGuid().ToString("N");
 
@@ -267,11 +268,9 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
 
             Assert.Equal(["echo Message 0", "echo Message 1", "echo Message 2"], received.Select(r => r.Payload));
             Assert.Equal([0u, 1u, 2u], received.Select(r => r.Metadata.Index));
-            ResponseStreamMetadata metadata = await responses.StreamMetadata.WaitAsync(Wait);
-            Assert.Equal("application/json", metadata.ContentType);
-            Assert.Equal(MqttPayloadFormatIndicator.CharacterData, metadata.PayloadFormatIndicator);
+            Assert.All(received, r => Assert.Equal(("application/json", MqttPayloadFormatIndicator.CharacterData), (r.Metadata.ContentType, r.Metadata.PayloadFormatIndicator)));
 
-            // (b) An empty response stream (c:0:last only) completes normally, and its stream metadata has no content type.
+            // (b) An empty response stream (c:0:last only) completes normally.
             var (emptyResponses, emptyExchange) = await invoker.InvokeStreamingCommandAsync(
                 GetSingleRequest(EmptyResponseRequest),
                 exchangeTimeout: TimeSpan.FromSeconds(20));
@@ -279,8 +278,6 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             await emptyExchange.Completion.WaitAsync(Wait);
 
             Assert.Empty(emptyReceived);
-            ResponseStreamMetadata emptyMetadata = await emptyResponses.StreamMetadata.WaitAsync(Wait);
-            Assert.Null(emptyMetadata.ContentType);
 
             // (c) Strict completeness cannot be turned off for a complete-delivery command, on either side.
             AkriMqttException invokerConfigError = Assert.Throws<AkriMqttException>(() => new CompleteDeliveryItInvoker(new(), invokerMqttClient) { RequireCompleteStream = false });
@@ -299,7 +296,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
         }
 
         // Executor 1 receives request[0] and leaves the $share group before Executor 2 joins it; request[1] then reaches
-        // Executor 2, which, under complete delivery, rejects the takeover with Incomplete without invoking its handler.
+        // Executor 2, which did not start the exchange and ends it with Incomplete without invoking its handler.
         [Fact]
         public async Task CompleteDelivery_SequentialExecutorFailoverRejectedWithIncomplete()
         {
@@ -358,7 +355,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             Assert.True(await responseTap.WaitForCountAsync(m => m.Status == "412" && m.Stream == "s:1"), "Expected Executor 2's 412 Incomplete status (s:1).");
         }
 
-        // TLA+ Fix 2: in permissive mode the invoker's request stream is already closed (d:0, c:1:last) when its executor
+        // The invoker's request stream is already closed (d:0, c:1:last) when its executor
         // crashes. Its post-last liveness heartbeat repeats c:1:last, which the broker routes to the replacement; the
         // replacement holds nothing for the correlation and must answer Incomplete rather than let the invoker wait or
         // complete with no responses.
@@ -429,7 +426,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
 
             Assert.Equal(0, Volatile.Read(ref executor2Invocations));
             Assert.True(
-                await requestTap.WaitForCountAsync(m => m.Stream != null && m.Stream.StartsWith("c:1:last:", StringComparison.Ordinal), 2),
+                await requestTap.WaitForCountAsync(m => m.Stream == "c:1:last", 2),
                 "Expected the original c:1:last and at least one repeated c:1:last heartbeat on the command topic.");
             Assert.True(await responseTap.WaitForCountAsync(m => m.Status == "412" && m.Stream == "s:1"), "Expected Executor 2's 412 Incomplete status (s:1).");
         }
@@ -493,11 +490,15 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
                 MqttApplicationMessage message = args.ApplicationMessage;
                 _messages.Enqueue(new TappedMessage(
                     message.Topic,
-                    message.UserProperties?.FirstOrDefault(p => p.Name == "__stream")?.Value,
+                    WithoutProducer(message.UserProperties?.FirstOrDefault(p => p.Name == "__stream")?.Value),
                     message.UserProperties?.FirstOrDefault(p => p.Name == "__stat")?.Value));
                 return Task.CompletedTask;
             }
         }
+
+        // Producer IDs are random, so the tests compare __stream values without them.
+        private static string? WithoutProducer(string? stream) =>
+            stream == null ? null : Regex.Replace(stream, ":[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", string.Empty);
 
         // Collects entries until the stream ends; returns the error it ended with (if any) and how long after the last entry.
         private static async Task<(List<T> Entries, StreamFault Fault)> CollectUntilFaultAsync<T>(IAsyncEnumerable<T> entries)

@@ -18,8 +18,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             InvokerClientId = StreamHeaderCodec.Property(message, AkriSystemProperties.SourceId);
             TopicTokens = MqttTopicProcessor.GetReplacementMap(topicPattern, message.Topic);
             Partition = StreamHeaderCodec.Property(message, StreamHeaderCodec.Partition);
-            ContentType = message.ContentType;
-            PayloadFormatIndicator = message.PayloadFormatIndicator;
         }
 
         /// <summary>
@@ -41,37 +39,5 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         /// The partition the request stream was published with.
         /// </summary>
         public string? Partition { get; }
-
-        /// <summary>
-        /// The content type of the request entries.
-        /// </summary>
-        public string? ContentType { get; }
-
-        /// <summary>
-        /// The payload format indicator of the request entries.
-        /// </summary>
-        public MqttPayloadFormatIndicator PayloadFormatIndicator { get; }
-    }
-
-    /// <summary>
-    /// The metadata of a response stream, read from its first entry or its end.
-    /// </summary>
-    public class ResponseStreamMetadata
-    {
-        internal ResponseStreamMetadata(MqttApplicationMessage message)
-        {
-            ContentType = message.ContentType;
-            PayloadFormatIndicator = message.PayloadFormatIndicator;
-        }
-
-        /// <summary>
-        /// The content type of the response entries; null for an empty response stream.
-        /// </summary>
-        public string? ContentType { get; }
-
-        /// <summary>
-        /// The payload format indicator of the response entries.
-        /// </summary>
-        public MqttPayloadFormatIndicator PayloadFormatIndicator { get; }
     }
 }

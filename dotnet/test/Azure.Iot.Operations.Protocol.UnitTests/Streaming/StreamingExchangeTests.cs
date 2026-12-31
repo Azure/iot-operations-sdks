@@ -42,37 +42,15 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
                 Assert.True(received[i].Metadata.Timestamp!.CompareTo(received[i - 1].Metadata.Timestamp!) > 0);
             }
 
-            ResponseStreamMetadata responseMetadata = await responses.StreamMetadata;
-            Assert.Equal("application/json", responseMetadata.ContentType);
-            Assert.Equal(MqttPayloadFormatIndicator.CharacterData, responseMetadata.PayloadFormatIndicator);
+            Assert.All(received, r => Assert.Equal(("application/json", MqttPayloadFormatIndicator.CharacterData), (r.Metadata.ContentType, r.Metadata.PayloadFormatIndicator)));
             RequestStreamMetadata metadata = await requestMetadata.Task;
             Assert.Equal(correlationId, metadata.CorrelationId);
             Assert.Equal("invoker", metadata.InvokerClientId);
             Assert.Equal("invoker", metadata.Partition);
-            Assert.Equal("application/json", metadata.ContentType);
             Assert.False(exchange.CancellationToken.IsCancellationRequested);
         }
 
-        // An executor with nothing to return sends only last at index 0.
-        [Fact]
-        public async Task EmptyResponseStreamCompletes()
-        {
-            InMemoryMqttBroker broker = new();
-            await using Executor executor = new(new(), await broker.ConnectClientAsync("executor"))
-            {
-                OnStreamingCommandReceived = (requests, _, _) => DrainThenRespond(requests),
-            };
-            await executor.StartAsync();
-            await using Invoker invoker = new(new(), await broker.ConnectClientAsync("invoker"));
-
-            var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(Requests("history"));
-
-            Assert.Empty(await ReadAllAsync(responses.Entries).WaitAsync(Wait));
-            await exchange.Completion.WaitAsync(Wait);
-            Assert.Null((await responses.StreamMetadata).ContentType);
-        }
-
-        // The invocation returns after the first request, so each next request can react to a response.
+        // Each next request can react to a response.
         [Fact]
         public async Task RequestsCanReactToResponses()
         {
@@ -95,20 +73,20 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.Equal(["echo ping 0", "echo ping 1", "echo ping 2"], received);
         }
 
-        // The call returns once the first request was accepted, even when the request stream is slow to produce the second.
+        // The call returns once the broker accepted first, without waiting for a request, and the executor can respond by then.
         [Fact]
-        public async Task InvocationDoesNotWaitForTheNextRequest()
+        public async Task InvocationDoesNotWaitForARequest()
         {
             InMemoryMqttBroker broker = new();
-            await using Invoker invoker = new(new(), await broker.ConnectClientAsync("invoker"));
-            await using Executor executor = new(new(), await broker.ConnectClientAsync("executor")) { OnStreamingCommandReceived = (requests, _, _) => Echo(requests) };
+            await using Executor executor = new(new(), await broker.ConnectClientAsync("executor")) { OnStreamingCommandReceived = (_, _, _) => Responses("early") };
             await executor.StartAsync();
+            await using Invoker invoker = new(new(), await broker.ConnectClientAsync("invoker"));
             using ManualResetEventSlim produced = new();
 
             try
             {
-                Task call = Task.Run(() => invoker.InvokeStreamingCommandAsync(SlowSecondRequest(produced)));
-                Assert.Same(call, await Task.WhenAny(call, Task.Delay(Wait)));
+                var (responses, _) = await invoker.InvokeStreamingCommandAsync(SlowRequest(produced)).WaitAsync(Wait);
+                Assert.Equal(["early"], (await ReadAllAsync(responses.Entries).WaitAsync(Wait)).Select(r => r.Payload));
             }
             finally
             {
@@ -167,7 +145,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             NoAvailableStreamingExecutorException error = Assert.IsType<NoAvailableStreamingExecutorException>(await FaultOf(busy.Completion));
             Assert.Equal((AkriMqttErrorKind.MqttError, true), (error.Kind, error.IsRemote));
             await first.CancelAsync().WaitAsync(Wait);
-            await tap.PublishRequestAsync(busyId, "d:1:10", "late", ts: 1);
+            await tap.PublishRequestAsync(busyId, "d:1", "late");
             var (responses, again) = await invoker.InvokeStreamingCommandAsync(Requests("again"));
             Assert.Equal(["echo again"], (await ReadAllAsync(responses.Entries).WaitAsync(Wait)).Select(r => r.Payload));
             await again.Completion.WaitAsync(Wait);
@@ -176,22 +154,23 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.Empty(tap.Messages);
         }
 
+        // Neither stream needs an entry.
         [Fact]
-        public async Task EmptyRequestStreamFailsTheInvocationLocally()
+        public async Task EmptyStreamsComplete()
         {
             InMemoryMqttBroker broker = new();
-            WireTap tap = await WireTap.CreateAsync(broker, Topic);
+            WireTap tap = await WireTap.CreateAsync(broker, "#");
+            await using Executor executor = new(new(), await broker.ConnectClientAsync("executor")) { OnStreamingCommandReceived = (_, _, _) => Responses() };
+            await executor.StartAsync();
             await using Invoker invoker = new(new(), await broker.ConnectClientAsync("invoker"));
-            Guid correlationId = Guid.NewGuid();
 
-            AkriMqttException error = await Assert.ThrowsAsync<AkriMqttException>(() => invoker.InvokeStreamingCommandAsync(Requests(), correlationId: correlationId));
+            var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(Requests());
 
-            Assert.Equal(AkriMqttErrorKind.ConfigurationInvalid, error.Kind);
-            Assert.Empty(tap.Messages);
-
-            // Nothing was left behind: the same correlation can be used again.
-            var (responses, _) = await invoker.InvokeStreamingCommandAsync(Requests("x"), correlationId: correlationId);
-            Assert.NotNull(responses);
+            Assert.Empty(await ReadAllAsync(responses.Entries).WaitAsync(Wait));
+            await exchange.Completion.WaitAsync(Wait);
+            await broker.WaitForIdleAsync();
+            Assert.Equal(["c:0:first:10", "c:0:last"], tap.Streams(Topic));
+            Assert.Equal(["c:0:last"], tap.Streams($"clients/invoker/{Topic}"));
         }
 
         // Stream failure: a request stream that throws ends the exchange with Failed, after the entries already sent.
@@ -315,7 +294,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         {
             InMemoryMqttBroker broker = new();
             ConcurrentQueue<string> log = new();
-            HeldClient executorClient = new(await broker.ConnectClientAsync("executor"), m => Property(m, AkriSystemProperties.Stream) == "d:0", log);
+            HeldClient executorClient = new(await broker.ConnectClientAsync("executor"), m => WithoutProducer(Property(m, AkriSystemProperties.Stream)) == "d:0", log);
             await using Executor executor = new(new(), executorClient) { OnStreamingCommandReceived = (_, _, _) => LoggedResponses(3, log) };
             await executor.StartAsync();
             await using Invoker invoker = new(new(), await broker.ConnectClientAsync("invoker"));
@@ -371,12 +350,6 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             throw new InvalidOperationException(message);
         }
 
-        private static async IAsyncEnumerable<StreamEntry<string>> DrainThenRespond(IAsyncEnumerable<StreamEntry<string>> requests)
-        {
-            await ReadAllAsync(requests);
-            yield break;
-        }
-
         private static async IAsyncEnumerable<StreamEntry<string>> FailingResponses(int count, bool applicationError)
         {
             for (int i = 0; i < count; i++)
@@ -417,11 +390,10 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             }
         }
 
-        private static async IAsyncEnumerable<StreamEntry<string>> SlowSecondRequest(ManualResetEventSlim produced)
+        private static async IAsyncEnumerable<StreamEntry<string>> SlowRequest(ManualResetEventSlim produced)
         {
-            yield return new("r0");
             produced.Wait();
-            yield return new("r1");
+            yield return new("r0");
             await Task.CompletedTask;
         }
     }

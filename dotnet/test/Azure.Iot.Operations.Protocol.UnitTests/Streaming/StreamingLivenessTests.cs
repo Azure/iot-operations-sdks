@@ -39,11 +39,13 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             await using Invoker invoker = new(new(), await broker.ConnectClientAsync("invoker")) { TimeProvider = time };
             var (_, exchange) = await invoker.InvokeStreamingCommandAsync(OpenRequests("r0"), exchangeTimeout: TimeSpan.FromSeconds(60), livenessInterval: Second);
             IExchangeHandle executorSide = await executorExchange.Task.WaitAsync(Wait);
+            await WaitForAsync(() => tap.Streams(Topic).Count == 2);
+            await broker.WaitForIdleAsync();
 
             for (int i = 1; i <= 4; i++)
             {
                 time.Advance(Second);
-                await WaitForAsync(() => tap.Streams(Topic).Count == 1 + i && tap.Streams(InvokerResponses).Count == i);
+                await WaitForAsync(() => tap.Streams(Topic).Count == 2 + i && tap.Streams(InvokerResponses).Count == i);
 
                 // Both sides must have heard each other's alive before time moves on.
                 await broker.WaitForIdleAsync();
@@ -53,11 +55,11 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             await WaitForAsync(() => tap.Streams(InvokerResponses).Count == 5);
             await broker.WaitForIdleAsync();
             time.Advance(Second);
-            await WaitForAsync(() => tap.Streams(Topic).Count == 6 && tap.Streams(InvokerResponses).Count == 6);
+            await WaitForAsync(() => tap.Streams(Topic).Count == 7 && tap.Streams(InvokerResponses).Count == 6);
 
             Assert.False(exchange.Completion.IsCompleted);
             Assert.False(executorSide.Completion.IsCompleted);
-            Assert.Equal(["d:0:60:1", "c:1:alive:59:1", "c:1:alive:58:1", "c:1:alive:57:1", "c:1:alive:56:1", "c:1:alive:55:1"], tap.Streams(Topic));
+            Assert.Equal(["c:0:first:60:1", "d:0", "c:1:alive", "c:1:alive", "c:1:alive", "c:1:alive", "c:1:alive"], tap.Streams(Topic));
             Assert.Equal(["c:0:alive", "c:0:alive", "c:0:alive", "c:0:alive", "c:0:last", "c:0:last"], tap.Streams(InvokerResponses));
             foreach (MqttApplicationMessage alive in tap.Messages.Where(m => Property(m, AkriSystemProperties.Stream)!.Contains(":alive", StringComparison.Ordinal)))
             {
@@ -77,9 +79,11 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             await using Invoker invoker = new(new(), await broker.ConnectClientAsync("invoker")) { TimeProvider = time };
             TaskCompletionSource second = new(TaskCreationOptions.RunContinuationsAsynchronously);
             var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(SecondThenOpen(second.Task), exchangeTimeout: TimeSpan.FromSeconds(60), livenessInterval: Second);
+            await WaitForAsync(() => fakeExecutor.Messages.Count == 2);
+            await broker.WaitForIdleAsync();
             time.Advance(Half);
             second.TrySetResult();
-            await WaitForAsync(() => fakeExecutor.Messages.Count == 2);
+            await WaitForAsync(() => fakeExecutor.Messages.Count == 3);
 
             time.Advance(Second);
             time.Advance(Second);
@@ -89,13 +93,13 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.Equal((AkriMqttErrorKind.Timeout, TimeSpan.FromSeconds(1), false), (error.Kind, error.TimeoutValue, error.IsRemote));
             Assert.True(exchange.HasTimedOut);
             Assert.Equal(AkriMqttErrorKind.Timeout, (await ReadUntilErrorAsync(responses.Entries).WaitAsync(Wait)).Error.Kind);
-            await WaitForAsync(() => fakeExecutor.Messages.Count == 5);
-            Assert.Equal(["d:0:60:1", "d:1:60:1", "c:2:alive:59:1", "c:2:alive:58:1", "s:0:57:1"], fakeExecutor.Streams(Topic));
-            Assert.Equal("408", Property(fakeExecutor.Messages[4], AkriSystemProperties.Status));
-            Assert.NotNull(Property(fakeExecutor.Messages[4], AkriSystemProperties.StatusMessage));
+            await WaitForAsync(() => fakeExecutor.Messages.Count == 6);
+            Assert.Equal(["c:0:first:60:1", "d:0", "d:1", "c:2:alive", "c:2:alive", "s:0"], fakeExecutor.Streams(Topic));
+            Assert.Equal("408", Property(fakeExecutor.Messages[5], AkriSystemProperties.Status));
+            Assert.NotNull(Property(fakeExecutor.Messages[5], AkriSystemProperties.StatusMessage));
         }
 
-        // The same for an executor, which learns L from the request stream; its handler sees the exchange end.
+        // The same for an executor, which learns L from first; its handler sees the exchange end.
         [Fact]
         public async Task SilentInvokerEndsTheExchangeWithUnresponsive()
         {
@@ -114,7 +118,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
                 },
             };
             await executor.StartAsync();
-            await fakeInvoker.PublishRequestAsync(Guid.NewGuid(), "d:0:60:1", "r0", ts: 1);
+            await fakeInvoker.PublishRequestAsync(Guid.NewGuid(), "c:0:first:60:1");
             IExchangeHandle exchange = await executorExchange.Task.WaitAsync(Wait);
             time.Advance(Half);
             respond.TrySetResult();
@@ -154,7 +158,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             };
             await executor.StartAsync();
             Guid correlationId = Guid.NewGuid();
-            await fakeInvoker.PublishRequestAsync(correlationId, "d:0:60:2", "r0", ts: 1);
+            await fakeInvoker.PublishRequestAsync(correlationId, "c:0:first:60:2");
             IExchangeHandle exchange = await executorExchange.Task.WaitAsync(Wait);
             Assert.Equal(LivenessMode.ReportedProgress, exchange.LivenessMode);
 
@@ -171,7 +175,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             time.Advance(Second);
             await WaitForAsync(() => fakeInvoker.Messages.Count == 2);
 
-            await fakeInvoker.PublishRequestAsync(correlationId, "c:1:alive:56:2", ts: 2);
+            await fakeInvoker.PublishRequestAsync(correlationId, "c:0:alive");
             await broker.WaitForIdleAsync();
             time.Advance(TimeSpan.FromSeconds(2));
             await broker.WaitForIdleAsync();
@@ -197,7 +201,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
                 OnStreamingCommandReceived = (_, _, _) => Responses(),
             };
             await executor.StartAsync();
-            await fakeInvoker.PublishRequestAsync(Guid.NewGuid(), "d:0:60:1", "r0", ts: 1);
+            await fakeInvoker.PublishRequestAsync(Guid.NewGuid(), "c:0:first:60:1");
             await WaitForAsync(() => fakeInvoker.Messages.Count == 1);
 
             time.Advance(Second);
@@ -226,7 +230,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
                 },
             };
             await executor.StartAsync();
-            await fakeInvoker.PublishRequestAsync(Guid.NewGuid(), "d:0:60:1", "r0", ts: 1);
+            await fakeInvoker.PublishRequestAsync(Guid.NewGuid(), "c:0:first:60:1");
             IExchangeHandle exchange = await executorExchange.Task.WaitAsync(Wait);
             time.Advance(Half);
             Task cancel = exchange.CancelAsync(new() { ["reason"] = "stop" });
@@ -246,7 +250,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.All(fakeInvoker.Messages, m => Assert.Equal(("499", "stop"), (Property(m, AkriSystemProperties.Status), Property(m, "reason"))));
         }
 
-        // TLA+ repro 1: under strict completeness, an alive redelivered after a newer data entry carries a stale count and is
+        // Completeness check: an alive redelivered after a newer data entry carries a stale count and is
         // ignored, so a healthy stream still completes.
         [Fact]
         public async Task RedeliveredAliveDoesNotFailAStrictStream()
@@ -257,17 +261,18 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             await executor.StartAsync();
             Guid correlationId = Guid.NewGuid();
 
-            await fakeInvoker.PublishRequestAsync(correlationId, "d:0:10:1", "a", ts: 1);
-            await fakeInvoker.PublishRequestAsync(correlationId, "c:1:alive:10:1", ts: 2);
-            await fakeInvoker.PublishRequestAsync(correlationId, "d:1:10:1", "b", ts: 3);
-            await fakeInvoker.PublishRequestAsync(correlationId, "c:1:alive:10:1", ts: 2);
-            await fakeInvoker.PublishRequestAsync(correlationId, "c:2:last:10:1", ts: 4);
+            await fakeInvoker.PublishRequestAsync(correlationId, "c:0:first:10:1");
+            await fakeInvoker.PublishRequestAsync(correlationId, "d:0", "a");
+            await fakeInvoker.PublishRequestAsync(correlationId, "c:1:alive");
+            await fakeInvoker.PublishRequestAsync(correlationId, "d:1", "b");
+            await fakeInvoker.PublishRequestAsync(correlationId, "c:1:alive");
+            await fakeInvoker.PublishRequestAsync(correlationId, "c:2:last");
             await WaitForAsync(() => fakeInvoker.Messages.Count == 3);
 
             Assert.Equal(["d:0", "d:1", "c:2:last"], fakeInvoker.Streams(TapResponses));
         }
 
-        // Decision 6: an ended exchange keeps only its deadline and its 2 × T timers; its liveness timers stop, and a tombstone that
+        // An ended exchange keeps only its deadline and its 2 × T timers; its liveness timers stop, and a tombstone that
         // never ran gets none.
         [Fact]
         public async Task EndedExchangesKeepNoLivenessTimers()
@@ -279,9 +284,10 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             await executor.StartAsync();
             Guid completed = Guid.NewGuid();
 
-            await fakeInvoker.PublishRequestAsync(completed, "d:0:10:1", "a", ts: 1);
-            await fakeInvoker.PublishRequestAsync(completed, "c:1:last:10:1", ts: 2);
-            await fakeInvoker.PublishRequestAsync(Guid.NewGuid(), "c:2:last:10:1", ts: 3);
+            await fakeInvoker.PublishRequestAsync(completed, "c:0:first:10:1");
+            await fakeInvoker.PublishRequestAsync(completed, "d:0", "a");
+            await fakeInvoker.PublishRequestAsync(completed, "c:1:last");
+            await fakeInvoker.PublishRequestAsync(Guid.NewGuid(), "c:2:last");
             await WaitForAsync(() => fakeInvoker.Messages.Count == 3);
             await broker.WaitForIdleAsync();
 
@@ -310,7 +316,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             await exchange.Completion.WaitAsync(Wait);
         }
 
-        // Decision 3: an executor limits a received liveness interval, and 3 × L, to what its timers support.
+        // An executor limits a received liveness interval, and 3 × L, to what its timers support.
         [Theory]
         [InlineData(4_294_967_295u)]
         [InlineData(2_000_000u)]
@@ -322,8 +328,9 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             await executor.StartAsync();
             Guid correlationId = Guid.NewGuid();
 
-            await fakeInvoker.PublishRequestAsync(correlationId, $"d:0:10:{seconds}", "a", ts: 1);
-            await fakeInvoker.PublishRequestAsync(correlationId, $"c:1:last:10:{seconds}", ts: 2);
+            await fakeInvoker.PublishRequestAsync(correlationId, $"c:0:first:10:{seconds}");
+            await fakeInvoker.PublishRequestAsync(correlationId, "d:0", "a");
+            await fakeInvoker.PublishRequestAsync(correlationId, "c:1:last");
             await WaitForAsync(() => fakeInvoker.Messages.Count == 2);
 
             Assert.Equal(["d:0", "c:1:last"], fakeInvoker.Streams(TapResponses));
