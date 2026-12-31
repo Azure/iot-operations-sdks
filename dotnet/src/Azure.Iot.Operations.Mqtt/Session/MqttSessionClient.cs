@@ -252,7 +252,7 @@ namespace Azure.Iot.Operations.Mqtt.Session
 
             var queuedRequest = new QueuedPublishRequest(applicationMessage, tcs, cancellationToken: cancellationToken);
 
-            cancellationToken.Register(async () =>
+            using CancellationTokenRegistration registration = cancellationToken.Register(async () =>
             {
                 try
                 {
@@ -303,7 +303,7 @@ namespace Azure.Iot.Operations.Mqtt.Session
             TaskCompletionSource<MqttClientSubscribeResult> tcs = new TaskCompletionSource<MqttClientSubscribeResult>();
 
             var queuedRequest = new QueuedSubscribeRequest(options, tcs, cancellationToken: cancellationToken);
-            cancellationToken.Register(async () =>
+            using CancellationTokenRegistration registration = cancellationToken.Register(async () =>
             {
                 try
                 {
@@ -354,7 +354,7 @@ namespace Azure.Iot.Operations.Mqtt.Session
             TaskCompletionSource<MqttClientUnsubscribeResult> tcs = new TaskCompletionSource<MqttClientUnsubscribeResult>();
 
             var queuedRequest = new QueuedUnsubscribeRequest(options, tcs, cancellationToken: cancellationToken);
-            cancellationToken.Register(async () =>
+            using CancellationTokenRegistration registration = cancellationToken.Register(async () =>
             {
                 try
                 {
