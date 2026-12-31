@@ -249,7 +249,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
 
             var (_, exchange) = await invoker.InvokeStreamingCommandAsync(GatedRequests("r0", (crashed.Task, "r1")));
             Assert.Equal(0u, await firstSaw.Task.WaitAsync(Wait));
-            await firstClient.CrashAndExpireSessionAsync();
+            await firstClient.LoseSessionAsync();
             await second.StartAsync();
             crashed.TrySetResult();
 
@@ -361,7 +361,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             await WaitForAsync(() => tap.Streams($"clients/invoker/{Topic}").Count == 1);
             int sent = tap.Messages.Count;
 
-            await (side == "invoker" ? invokerClient : executorClient).TriggerSessionLostAsync();
+            await (side == "invoker" ? invokerClient : executorClient).LoseSessionAsync();
 
             IExchangeHandle lost = side == "invoker" ? invokerSide : executorSide;
             AkriMqttException error = await FaultOf(lost.Completion);
