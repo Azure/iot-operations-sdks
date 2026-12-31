@@ -6,7 +6,7 @@ using System.Diagnostics.CodeAnalysis;
 namespace Azure.Iot.Operations.Protocol.Streaming
 {
     /// <summary>
-    /// No streaming command executor took the exchange: none was subscribed to the command topic, or, when
+    /// No streaming command executor took the exchange: none was subscribed to the request topic, or, when
     /// <see cref="AkriMqttException.IsRemote"/> is set, the executor already ran as many exchanges as it allows (<c>Busy</c>).
     /// </summary>
     /// <remarks>

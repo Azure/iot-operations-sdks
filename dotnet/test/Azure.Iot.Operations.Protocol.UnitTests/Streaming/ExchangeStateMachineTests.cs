@@ -137,7 +137,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             Assert.Equal("ExchangeTimeout", error.TimeoutName);
             Assert.Equal(TimeSpan.FromSeconds(3), error.TimeoutValue);
             Assert.Same(error, machine.StreamError);
-            Assert.True(machine.HasTimedOut);
+            Assert.Equal(ExchangeState.TimedOut, machine.State);
         }
 
         [Fact]
@@ -182,7 +182,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
                 harness.Step(step);
             }
 
-            Assert.True(harness.Machine.IsCanceled);
+            Assert.Equal(ExchangeState.Canceled, harness.Machine.State);
             AkriMqttException error = harness.Machine.StreamError!;
             Assert.Equal((AkriMqttErrorKind.Cancellation, isRemote), (error.Kind, error.IsRemote));
             Assert.Equal(reason, harness.Machine.PeerCancelProperties?["reason"]);
@@ -265,13 +265,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
 
             internal AkriMqttException? Reported { get; private set; }
 
-            internal string State => Machine.Completion.Status switch
-            {
-                TaskStatus.RanToCompletion => "Completed",
-                TaskStatus.Canceled => "Canceled",
-                TaskStatus.Faulted => Machine.HasTimedOut ? "TimedOut" : "Failed",
-                _ => Machine.NextHeartbeat().Kind == Outgoing.Status ? "Canceling" : "Active",
-            };
+            internal string State => Machine.State.ToString();
 
             internal string Step(string step)
             {

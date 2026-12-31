@@ -40,17 +40,17 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
 
             await using EchoStringStreamingCommandExecutor executor = new(new(), executorMqttClient)
             {
-                OnStreamingCommandReceived = (requests, metadata, exchange) => SerialHandler(requests, metadata, responseCount, exchange.CancellationToken),
+                OnStreamingCommandReceived = (requests, exchange) => SerialHandler(requests, exchange.Metadata, responseCount, exchange.CancellationToken),
             };
 
             await executor.StartAsync();
 
             await using StringStreamingCommandInvoker invoker = new(new(), invokerMqttClient);
 
-            Guid correlationId = Guid.NewGuid();
-            var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(GetStringRequestStream(requestCount), correlationId: correlationId);
+            var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(GetStringRequestStream(requestCount));
+            Guid correlationId = exchange.Metadata.CorrelationId;
 
-            List<StreamEntry<string>> receivedResponses = await ReadAllAsync(responses.Entries);
+            List<StreamEntry<string>> receivedResponses = await ReadAllAsync(responses);
             await exchange.Completion.WaitAsync(Wait);
 
             Assert.True(_receivedRequests.TryGetValue(correlationId, out var receivedRequests), "Executor did not receive any requests");
@@ -81,7 +81,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
 
             await using EchoStringStreamingCommandExecutor executor = new(new(), executorMqttClient)
             {
-                OnStreamingCommandReceived = (requests, _, exchange) =>
+                OnStreamingCommandReceived = (requests, exchange) =>
                 {
                     executorExchange.TrySetResult(exchange);
                     return DrainRequests(requests);
@@ -100,16 +100,16 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             };
 
             await exchange.CancelAsync(cancellationCustomUserProperties).WaitAsync(Wait);
-            Assert.True(exchange.IsCanceled);
+            Assert.True(exchange.Completion.IsCanceled);
 
             // The executor observes the cancellation through its exchange handle, whether or not its response stream was
             // ever enumerated before the exchange ended.
             IExchangeHandle executorSide = await executorExchange.Task.WaitAsync(Wait);
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => executorSide.Completion.WaitAsync(Wait));
-            Assert.True(executorSide.IsCanceled);
+            Assert.True(executorSide.Completion.IsCanceled);
             Assert.True(executorSide.CancellationToken.IsCancellationRequested);
 
-            Dictionary<string, string>? receivedUserProperties = executorSide.GetCancellationRequestUserProperties();
+            Dictionary<string, string>? receivedUserProperties = executorSide.CancellationReason;
             Assert.NotNull(receivedUserProperties);
             Assert.Equal("someUserPropertyValue", receivedUserProperties["someUserPropertyKey"]);
         }
@@ -124,7 +124,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
 
             await using EchoStringStreamingCommandExecutor executor = new(new(), executorMqttClient)
             {
-                OnStreamingCommandReceived = (requests, _, exchange) =>
+                OnStreamingCommandReceived = (requests, exchange) =>
                 {
                     executorExchange.TrySetResult(exchange);
                     return EndlessResponses(exchange.CancellationToken);
@@ -137,7 +137,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
 
             var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(GetStringRequestStream(1));
 
-            await foreach (var response in responses.Entries)
+            await foreach (var response in responses)
             {
                 Dictionary<string, string> cancellationCustomUserProperties = new()
                 {
@@ -148,12 +148,12 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
                 break;
             }
 
-            Assert.True(exchange.IsCanceled);
+            Assert.True(exchange.Completion.IsCanceled);
 
             IExchangeHandle executorSide = await executorExchange.Task.WaitAsync(Wait);
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => executorSide.Completion.WaitAsync(Wait));
             Assert.True(executorSide.CancellationToken.IsCancellationRequested);
-            Assert.Equal("someUserPropertyValue", executorSide.GetCancellationRequestUserProperties()?["someUserPropertyKey"]);
+            Assert.Equal("someUserPropertyValue", executorSide.CancellationReason?["someUserPropertyKey"]);
         }
 
         [Fact]
@@ -173,13 +173,13 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
 
             var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(GetStuckStringRequestStream(), exchangeTimeout: TimeSpan.FromMinutes(1));
 
-            AkriMqttException cancellation = await Assert.ThrowsAsync<AkriMqttException>(() => ReadAllAsync(responses.Entries));
+            AkriMqttException cancellation = await Assert.ThrowsAsync<AkriMqttException>(() => ReadAllAsync(responses));
             Assert.Equal(AkriMqttErrorKind.Cancellation, cancellation.Kind);
             Assert.True(cancellation.IsRemote);
-            Assert.True(exchange.IsCanceled);
+            Assert.True(exchange.Completion.IsCanceled);
             Assert.True(exchange.CancellationToken.IsCancellationRequested);
 
-            Dictionary<string, string>? cancellationRequestUserProperties = exchange.GetCancellationRequestUserProperties();
+            Dictionary<string, string>? cancellationRequestUserProperties = exchange.CancellationReason;
             Assert.NotNull(cancellationRequestUserProperties);
             Assert.Equal("requestTimedOut", cancellationRequestUserProperties["reason"]);
         }
@@ -204,7 +204,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             List<string> received = new();
             AkriMqttException cancellation = await Assert.ThrowsAsync<AkriMqttException>(async () =>
             {
-                await foreach (var response in responses.Entries)
+                await foreach (var response in responses)
                 {
                     received.Add(response.Payload);
                 }
@@ -213,7 +213,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             Assert.Equal(AkriMqttErrorKind.Cancellation, cancellation.Kind);
             Assert.Equal(3, received.Count);
             Assert.True(exchange.CancellationToken.IsCancellationRequested);
-            Assert.Equal("someUserPropertyValue", exchange.GetCancellationRequestUserProperties()?["someUserPropertyKey"]);
+            Assert.Equal("someUserPropertyValue", exchange.CancellationReason?["someUserPropertyKey"]);
         }
 
         // The executor answers each request with a response, and the invoker sends request n only after it received response n-1.
@@ -225,7 +225,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
 
             await using EchoStringStreamingCommandExecutor executor = new(new(), executorMqttClient)
             {
-                OnStreamingCommandReceived = (requests, metadata, _) => ParallelHandlerEchoResponses(requests, metadata),
+                OnStreamingCommandReceived = (requests, exchange) => ParallelHandlerEchoResponses(requests, exchange.Metadata),
             };
 
             await executor.StartAsync();
@@ -237,11 +237,11 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             TaskCompletionSource tcs3 = new(TaskCreationOptions.RunContinuationsAsynchronously);
             tcs1.TrySetResult(); // The first request goes out at once.
 
-            Guid correlationId = Guid.NewGuid();
-            var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(GetStringRequestStreamWithDelay(tcs1, tcs2, tcs3), correlationId: correlationId);
+            var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(GetStringRequestStreamWithDelay(tcs1, tcs2, tcs3));
+            Guid correlationId = exchange.Metadata.CorrelationId;
 
             List<StreamEntry<string>> receivedResponses = new();
-            await foreach (StreamEntry<string> response in responses.Entries)
+            await foreach (StreamEntry<string> response in responses)
             {
                 receivedResponses.Add(response);
 
@@ -275,7 +275,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
 
             await using EchoStringStreamingCommandExecutor executor = new(new(), executorMqttClient)
             {
-                OnStreamingCommandReceived = (requests, _, _) => EchoUserProperties(requests),
+                OnStreamingCommandReceived = (requests, _) => EchoUserProperties(requests),
             };
 
             await executor.StartAsync();
@@ -284,7 +284,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
 
             var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(GetRequestStreamWithUserProperties(3));
 
-            List<StreamEntry<string>> received = await ReadAllAsync(responses.Entries);
+            List<StreamEntry<string>> received = await ReadAllAsync(responses);
             await exchange.Completion.WaitAsync(Wait);
 
             Assert.Equal(3, received.Count);
@@ -307,7 +307,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
 
             await using EchoStringStreamingCommandExecutor executor = new(new(), executorMqttClient)
             {
-                OnStreamingCommandReceived = (_, _, exchange) =>
+                OnStreamingCommandReceived = (_, exchange) =>
                 {
                     executorExchange.TrySetResult(exchange);
                     return EndlessResponses(exchange.CancellationToken);
@@ -337,7 +337,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
 
             await using EchoStringStreamingCommandExecutor executor = new(new(), executorMqttClient)
             {
-                OnStreamingCommandReceived = (requests, metadata, _) => ParallelHandlerEchoResponses(requests, metadata),
+                OnStreamingCommandReceived = (requests, exchange) => ParallelHandlerEchoResponses(requests, exchange.Metadata),
             };
 
             await executor.StartAsync();
@@ -346,7 +346,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
 
             var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(GetStringRequestStreamWithYieldBreak());
 
-            List<StreamEntry<string>> received = await ReadAllAsync(responses.Entries);
+            List<StreamEntry<string>> received = await ReadAllAsync(responses);
             await exchange.Completion.WaitAsync(Wait);
 
             Assert.Equal(Enumerable.Range(0, 6).Select(i => $"Message {i}"), received.Select(r => r.Payload));
@@ -361,7 +361,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
 
             await using EchoStringStreamingCommandExecutor executor = new(new(), executorMqttClient)
             {
-                OnStreamingCommandReceived = (requests, _, exchange) => HandlerWithYieldBreakAfterFirstResponse(requests, exchange.CancellationToken),
+                OnStreamingCommandReceived = (requests, exchange) => HandlerWithYieldBreakAfterFirstResponse(requests, exchange.CancellationToken),
             };
 
             await executor.StartAsync();
@@ -370,7 +370,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
 
             var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(GetStringRequestStream(3));
 
-            List<StreamEntry<string>> received = await ReadAllAsync(responses.Entries);
+            List<StreamEntry<string>> received = await ReadAllAsync(responses);
             await exchange.Completion.WaitAsync(Wait);
 
             Assert.Equal(["Message 0"], received.Select(r => r.Payload));
@@ -470,7 +470,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
 
         private async IAsyncEnumerable<StreamEntry<string>> SerialHandler(
             IAsyncEnumerable<StreamEntry<string>> requests,
-            RequestStreamMetadata streamMetadata,
+            ExchangeMetadata streamMetadata,
             int responseCount,
             [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
@@ -516,7 +516,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
 
         private async IAsyncEnumerable<StreamEntry<string>> ParallelHandlerEchoResponses(
             IAsyncEnumerable<StreamEntry<string>> requests,
-            RequestStreamMetadata streamMetadata)
+            ExchangeMetadata streamMetadata)
         {
             await foreach (StreamEntry<string> request in requests)
             {
@@ -543,8 +543,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
 
         private static async IAsyncEnumerable<StreamEntry<string>> HandlerThatCancelsWhileStreamingRequests(
             IAsyncEnumerable<StreamEntry<string>> requests,
-            RequestStreamMetadata streamMetadata,
-            IExchangeHandle exchange)
+            IExecutorExchangeHandle exchange)
         {
             using CancellationTokenSource requestTimeout = new(TimeSpan.FromSeconds(1));
             await using IAsyncEnumerator<StreamEntry<string>> enumerator = requests.GetAsyncEnumerator(requestTimeout.Token);
@@ -574,8 +573,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
 
         private static async IAsyncEnumerable<StreamEntry<string>> HandlerThatCancelsWhileStreamingResponses(
             IAsyncEnumerable<StreamEntry<string>> requests,
-            RequestStreamMetadata streamMetadata,
-            IExchangeHandle exchange)
+            IExecutorExchangeHandle exchange)
         {
             await foreach (var request in requests)
             {
@@ -600,7 +598,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
 
         private async Task SaveReceivedRequests(
             IAsyncEnumerable<StreamEntry<string>> requests,
-            RequestStreamMetadata streamMetadata,
+            ExchangeMetadata streamMetadata,
             CancellationToken cancellationToken)
         {
             await foreach (StreamEntry<string> request in requests.WithCancellation(cancellationToken))

@@ -182,7 +182,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         // No executor subscribed (invoker side).
         internal static NoAvailableStreamingExecutorException NoExecutor()
         {
-            return new NoAvailableStreamingExecutorException("No streaming command executor is subscribed to the command topic.", isRemote: false);
+            return new NoAvailableStreamingExecutorException("No streaming command executor is subscribed to the request topic.", isRemote: false);
         }
 
         // Busy received (invoker side).

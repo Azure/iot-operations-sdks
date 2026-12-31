@@ -50,7 +50,7 @@ public partial class StreamingPocTests
 
         await using AppErrorExecutor executor = new(appContext, executorClient)
         {
-            OnStreamingCommandReceived = (requests, _, _) => BackfillThenSourceOffline(requests, recordsBeforeFailure),
+            OnStreamingCommandReceived = (requests, _) => BackfillThenSourceOffline(requests, recordsBeforeFailure),
         };
         await executor.StartAsync();
 
@@ -105,7 +105,7 @@ public partial class StreamingPocTests
 
         await using ExecutionErrorExecutor executor = new(appContext, executorClient)
         {
-            OnStreamingCommandReceived = (requests, _, _) => ItemsThenCrash(requests, itemsBeforeFailure),
+            OnStreamingCommandReceived = (requests, _) => ItemsThenCrash(requests, itemsBeforeFailure),
         };
         await executor.StartAsync();
 
@@ -116,7 +116,7 @@ public partial class StreamingPocTests
         List<string> received = new();
         AkriMqttException error = await Assert.ThrowsAsync<AkriMqttException>(async () =>
         {
-            await foreach (StreamEntry<string> response in responses.Entries)
+            await foreach (StreamEntry<string> response in responses)
             {
                 received.Add(response.Payload);
             }
@@ -164,7 +164,7 @@ public partial class StreamingPocTests
 
         await using RequestFailureExecutor executor = new(appContext, executorClient)
         {
-            OnStreamingCommandReceived = (requests, _, _) => EchoUntilRequestStreamFails(requests, executorReceived, executorSaw),
+            OnStreamingCommandReceived = (requests, _) => EchoUntilRequestStreamFails(requests, executorReceived, executorSaw),
         };
         await executor.StartAsync();
 
@@ -175,7 +175,7 @@ public partial class StreamingPocTests
         // The SDK reports the request stream's failure as a local AkriMqttException wrapping the original error.
         AkriMqttException localError = await Assert.ThrowsAsync<AkriMqttException>(async () =>
         {
-            await foreach (StreamEntry<string> _ in responses.Entries)
+            await foreach (StreamEntry<string> _ in responses)
             {
             }
         });

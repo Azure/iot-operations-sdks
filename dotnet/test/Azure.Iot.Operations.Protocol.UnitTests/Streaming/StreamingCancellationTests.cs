@@ -24,7 +24,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             TaskCompletionSource<IExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
             await using Executor executor = new(new(), await broker.ConnectClientAsync("executor"))
             {
-                OnStreamingCommandReceived = (requests, _, exchange) =>
+                OnStreamingCommandReceived = (requests, exchange) =>
                 {
                     executorExchange.TrySetResult(exchange);
                     return Echo(requests);
@@ -41,13 +41,13 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             foreach (IExchangeHandle side in new[] { invokerSide, executorSide })
             {
                 await Assert.ThrowsAnyAsync<OperationCanceledException>(() => side.Completion.WaitAsync(Wait));
-                Assert.True(side.IsCanceled);
+                Assert.True(side.Completion.IsCanceled);
                 Assert.True(side.CancellationToken.IsCancellationRequested);
             }
 
-            Assert.Equal(new Dictionary<string, string> { ["reason"] = "no longer needed" }, peer.GetCancellationRequestUserProperties());
-            Assert.Null(cancelerSide.GetCancellationRequestUserProperties());
-            AkriMqttException streamError = (await ReadUntilErrorAsync(responses.Entries).WaitAsync(Wait)).Error;
+            Assert.Equal(new Dictionary<string, string> { ["reason"] = "no longer needed" }, peer.CancellationReason);
+            Assert.Null(cancelerSide.CancellationReason);
+            AkriMqttException streamError = (await ReadUntilErrorAsync(responses).WaitAsync(Wait)).Error;
             Assert.Equal((AkriMqttErrorKind.Cancellation, canceler == "executor"), (streamError.Kind, streamError.IsRemote));
             await broker.WaitForIdleAsync();
             List<MqttApplicationMessage> canceled = [.. tap.Messages.Where(m => Property(m, AkriSystemProperties.Status) == "499")];
@@ -64,7 +64,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             TaskCompletionSource<IExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
             await using Executor executor = new(new(), await broker.ConnectClientAsync("executor"))
             {
-                OnStreamingCommandReceived = (requests, _, exchange) =>
+                OnStreamingCommandReceived = (requests, exchange) =>
                 {
                     executorExchange.TrySetResult(exchange);
                     return Echo(requests);
@@ -84,7 +84,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             await exchange.CancelAsync().WaitAsync(Wait);
 
             await first.WaitAsync(Wait);
-            Assert.True(exchange.IsCanceled);
+            Assert.True(exchange.Completion.IsCanceled);
             Assert.Equal(2, answers);
             await broker.WaitForIdleAsync();
             List<MqttApplicationMessage> issued = [.. tap.Messages.Where(m => Property(m, AkriSystemProperties.Status) == "499")];
@@ -98,14 +98,13 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             InMemoryMqttBroker broker = new();
             WireTap fakeExecutor = await WireTap.CreateAsync(broker, Topic);
             await using Invoker invoker = new(new(), await broker.ConnectClientAsync("invoker"));
-            Guid correlationId = Guid.NewGuid();
-            var (_, exchange) = await invoker.InvokeStreamingCommandAsync(OpenRequests("r0"), correlationId: correlationId);
+            var (_, exchange) = await invoker.InvokeStreamingCommandAsync(OpenRequests("r0"));
             await WaitForAsync(() => fakeExecutor.Messages.Count == 2);
 
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => exchange.CancelAsync(cancellationToken: new CancellationToken(canceled: true)));
             await WaitForAsync(() => fakeExecutor.Messages.Count == 3);
             Assert.False(exchange.Completion.IsCompleted);
-            await fakeExecutor.PublishResponseAsync(correlationId, "s:0", status: 499);
+            await fakeExecutor.PublishResponseAsync(exchange.Metadata.CorrelationId, "s:0", status: 499);
 
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => exchange.Completion.WaitAsync(Wait));
             Assert.Equal("499", Property(fakeExecutor.Messages[2], AkriSystemProperties.Status));
@@ -116,11 +115,11 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         {
             InMemoryMqttBroker broker = new();
             WireTap tap = await WireTap.CreateAsync(broker, "#");
-            await using Executor executor = new(new(), await broker.ConnectClientAsync("executor")) { OnStreamingCommandReceived = (requests, _, _) => Echo(requests) };
+            await using Executor executor = new(new(), await broker.ConnectClientAsync("executor")) { OnStreamingCommandReceived = (requests, _) => Echo(requests) };
             await executor.StartAsync();
             await using Invoker invoker = new(new(), await broker.ConnectClientAsync("invoker"));
             var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(Requests("a"));
-            await ReadAllAsync(responses.Entries).WaitAsync(Wait);
+            await ReadAllAsync(responses).WaitAsync(Wait);
             await exchange.Completion.WaitAsync(Wait);
             await broker.WaitForIdleAsync();
             int sent = tap.Messages.Count;
@@ -129,7 +128,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
 
             await broker.WaitForIdleAsync();
             Assert.Equal(sent, tap.Messages.Count);
-            Assert.False(exchange.IsCanceled);
+            Assert.False(exchange.Completion.IsCanceled);
         }
 
         [Fact]
@@ -154,7 +153,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         public async Task NoSubscriberForCanceledEndsTheExchangeAtOnce()
         {
             InMemoryMqttBroker broker = new();
-            await using Executor executor = new(new(), await broker.ConnectClientAsync("executor")) { OnStreamingCommandReceived = (requests, _, _) => Echo(requests) };
+            await using Executor executor = new(new(), await broker.ConnectClientAsync("executor")) { OnStreamingCommandReceived = (requests, _) => Echo(requests) };
             await executor.StartAsync();
             await using Invoker invoker = new(new(), await broker.ConnectClientAsync("invoker"));
             var (_, exchange) = await invoker.InvokeStreamingCommandAsync(OpenRequests("r0"));
@@ -163,7 +162,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             await exchange.CancelAsync().WaitAsync(Wait);
 
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => exchange.Completion.WaitAsync(Wait));
-            Assert.True(exchange.IsCanceled);
+            Assert.True(exchange.Completion.IsCanceled);
         }
 
         // Canceling after its own last, the invoker receives the executor's last: the executor has completed and will not answer, so
@@ -174,16 +173,15 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             InMemoryMqttBroker broker = new();
             WireTap fakeExecutor = await WireTap.CreateAsync(broker, Topic);
             await using Invoker invoker = new(new(), await broker.ConnectClientAsync("invoker"));
-            Guid correlationId = Guid.NewGuid();
-            var (_, exchange) = await invoker.InvokeStreamingCommandAsync(Requests("a"), correlationId: correlationId);
+            var (_, exchange) = await invoker.InvokeStreamingCommandAsync(Requests("a"));
             await WaitForAsync(() => fakeExecutor.Messages.Count == 3);
 
             Task cancel = exchange.CancelAsync();
-            await fakeExecutor.PublishResponseAsync(correlationId, "c:0:last");
+            await fakeExecutor.PublishResponseAsync(exchange.Metadata.CorrelationId, "c:0:last");
 
             await cancel.WaitAsync(Wait);
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => exchange.Completion.WaitAsync(Wait));
-            Assert.True(exchange.IsCanceled);
+            Assert.True(exchange.Completion.IsCanceled);
         }
 
         // A canceling side ignores data that was already on its way.
@@ -193,17 +191,16 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             InMemoryMqttBroker broker = new();
             WireTap fakeExecutor = await WireTap.CreateAsync(broker, Topic);
             await using Invoker invoker = new(new(), await broker.ConnectClientAsync("invoker"));
-            Guid correlationId = Guid.NewGuid();
-            var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(OpenRequests("r0"), correlationId: correlationId);
-            await fakeExecutor.PublishResponseAsync(correlationId, "d:0", payload: "before");
+            var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(OpenRequests("r0"));
+            await fakeExecutor.PublishResponseAsync(exchange.Metadata.CorrelationId, "d:0", payload: "before");
             await broker.WaitForIdleAsync();
 
             Task cancel = exchange.CancelAsync();
-            await fakeExecutor.PublishResponseAsync(correlationId, "d:1", payload: "after");
-            await fakeExecutor.PublishResponseAsync(correlationId, "s:0", status: 499);
+            await fakeExecutor.PublishResponseAsync(exchange.Metadata.CorrelationId, "d:1", payload: "after");
+            await fakeExecutor.PublishResponseAsync(exchange.Metadata.CorrelationId, "s:0", status: 499);
 
             await cancel.WaitAsync(Wait);
-            var (received, error) = await ReadUntilErrorAsync(responses.Entries).WaitAsync(Wait);
+            var (received, error) = await ReadUntilErrorAsync(responses).WaitAsync(Wait);
             Assert.Equal(["before"], received.Select(r => r.Payload));
             Assert.Equal(AkriMqttErrorKind.Cancellation, error.Kind);
         }
@@ -216,17 +213,16 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             InMemoryMqttBroker broker = new();
             WireTap fakeExecutor = await WireTap.CreateAsync(broker, Topic);
             await using Invoker invoker = new(new(), await broker.ConnectClientAsync("invoker"));
-            Guid correlationId = Guid.NewGuid();
-            var (_, exchange) = await invoker.InvokeStreamingCommandAsync(OpenRequests("r0"), correlationId: correlationId);
+            var (_, exchange) = await invoker.InvokeStreamingCommandAsync(OpenRequests("r0"));
             await WaitForAsync(() => fakeExecutor.Messages.Count == 2);
 
             Task cancel = exchange.CancelAsync();
-            await fakeExecutor.PublishResponseAsync(correlationId, "s:0", status: 499);
+            await fakeExecutor.PublishResponseAsync(exchange.Metadata.CorrelationId, "s:0", status: 499);
             await cancel.WaitAsync(Wait);
-            await fakeExecutor.PublishResponseAsync(correlationId, "s:0", status: 499);
+            await fakeExecutor.PublishResponseAsync(exchange.Metadata.CorrelationId, "s:0", status: 499);
             await broker.WaitForIdleAsync();
 
-            Assert.True(exchange.IsCanceled);
+            Assert.True(exchange.Completion.IsCanceled);
             Assert.Equal(["c:0:first:10", "d:0", "s:0"], fakeExecutor.Streams(Topic));
         }
 
@@ -242,7 +238,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             await using Executor executor = new(new(), await broker.ConnectClientAsync("executor"))
             {
                 TimeProvider = time,
-                OnStreamingCommandReceived = (requests, _, exchange) =>
+                OnStreamingCommandReceived = (requests, exchange) =>
                 {
                     executorExchange.TrySetResult(exchange);
                     return Echo(requests);
@@ -259,8 +255,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             time.Advance(TimeSpan.FromSeconds(10));
 
             await Task.WhenAll(cancel, reissue).WaitAsync(Wait);
-            Assert.True(exchange.IsCanceled);
-            Assert.False(exchange.HasTimedOut);
+            Assert.True(exchange.Completion.IsCanceled);
         }
     }
 }

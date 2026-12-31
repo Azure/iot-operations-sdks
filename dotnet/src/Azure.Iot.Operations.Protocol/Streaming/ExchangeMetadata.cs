@@ -3,21 +3,20 @@
 
 using System;
 using System.Collections.Generic;
-using Azure.Iot.Operations.Protocol.Models;
 
 namespace Azure.Iot.Operations.Protocol.Streaming
 {
     /// <summary>
-    /// The metadata of a request stream, read from the message that began the exchange.
+    /// What stays the same for a whole exchange.
     /// </summary>
-    public class RequestStreamMetadata
+    public class ExchangeMetadata
     {
-        internal RequestStreamMetadata(MqttApplicationMessage message, Guid correlationId, string topicPattern)
+        internal ExchangeMetadata(Guid correlationId, string? invokerClientId, Dictionary<string, string> topicTokens, string? partition)
         {
             CorrelationId = correlationId;
-            InvokerClientId = StreamHeaderCodec.Property(message, AkriSystemProperties.SourceId);
-            TopicTokens = MqttTopicProcessor.GetReplacementMap(topicPattern, message.Topic);
-            Partition = StreamHeaderCodec.Property(message, StreamHeaderCodec.Partition);
+            InvokerClientId = invokerClientId;
+            TopicTokens = topicTokens;
+            Partition = partition;
         }
 
         /// <summary>
@@ -36,7 +35,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         public Dictionary<string, string> TopicTokens { get; }
 
         /// <summary>
-        /// The partition the request stream was published with.
+        /// The partition of the exchange's requests.
         /// </summary>
         public string? Partition { get; }
     }

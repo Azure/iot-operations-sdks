@@ -71,7 +71,7 @@ public partial class StreamingPocTests
         PubAckRecordingClient recordingClient = new(executorClient, Record);
         await using PacingExecutor executor = new(appContext, recordingClient)
         {
-            OnStreamingCommandReceived = (requests, _, _) => RecordedProducer(requests, count, Record),
+            OnStreamingCommandReceived = (requests, _) => RecordedProducer(requests, count, Record),
         };
         await executor.StartAsync();
 
@@ -131,7 +131,7 @@ public partial class StreamingPocTests
 
         await using InvokerOverflowExecutor executor = new(appContext, executorClient)
         {
-            OnStreamingCommandReceived = (requests, _, exchange) =>
+            OnStreamingCommandReceived = (requests, exchange) =>
             {
                 executorExchange.TrySetResult(exchange);
                 return SteadyProducer(requests, wouldProduce, () => Interlocked.Increment(ref produced));
@@ -149,7 +149,7 @@ public partial class StreamingPocTests
         List<string> received = new();
         StreamOverflowException streamError = await Assert.ThrowsAsync<StreamOverflowException>(async () =>
         {
-            await foreach (StreamEntry<string> response in responses.Entries)
+            await foreach (StreamEntry<string> response in responses)
             {
                 received.Add(response.Payload);
             }
@@ -202,7 +202,7 @@ public partial class StreamingPocTests
 
         await using ExecutorOverflowExecutor executor = new(appContext, executorClient)
         {
-            OnStreamingCommandReceived = (requests, _, exchange) =>
+            OnStreamingCommandReceived = (requests, exchange) =>
             {
                 // The handler doesn't read its requests; the test reads them once the exchange has ended.
                 handlerArguments.TrySetResult((requests, exchange));
@@ -221,7 +221,7 @@ public partial class StreamingPocTests
 
         StreamOverflowException remoteOverflow = await Assert.ThrowsAsync<StreamOverflowException>(async () =>
         {
-            await foreach (StreamEntry<string> _ in responses.Entries)
+            await foreach (StreamEntry<string> _ in responses)
             {
             }
         });
@@ -290,7 +290,7 @@ public partial class StreamingPocTests
 
         await using PullExecutor executor = new(appContext, executorClient)
         {
-            OnStreamingCommandReceived = (requests, _, _) => AnswerBatches(requests),
+            OnStreamingCommandReceived = (requests, _) => AnswerBatches(requests),
         };
         await executor.StartAsync();
 
@@ -302,7 +302,7 @@ public partial class StreamingPocTests
             exchangeTimeout: TimeSpan.FromMinutes(1));
 
         List<string> received = new();
-        await foreach (StreamEntry<string> response in responses.Entries)
+        await foreach (StreamEntry<string> response in responses)
         {
             received.Add(response.Payload);
             await Task.Delay(10);
@@ -330,7 +330,7 @@ public partial class StreamingPocTests
 
         await using PullExecutor executor = new(appContext, executorClient)
         {
-            OnStreamingCommandReceived = (requests, _, _) => AnswerBatchesUntil(requests, total),
+            OnStreamingCommandReceived = (requests, _) => AnswerBatchesUntil(requests, total),
         };
         await executor.StartAsync();
 

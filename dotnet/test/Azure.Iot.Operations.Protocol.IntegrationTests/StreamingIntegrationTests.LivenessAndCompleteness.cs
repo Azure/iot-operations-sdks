@@ -78,8 +78,8 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
 
             await using LivenessItExecutor executor = new(new(), executorMqttClient)
             {
-                DefaultLivenessMode = LivenessMode.Automatic,
-                OnStreamingCommandReceived = (_, _, exchange) => QuietThenRespond(quietPeriod, 3, exchange.CancellationToken),
+                DefaultHeartbeatMode = HeartbeatMode.Automatic,
+                OnStreamingCommandReceived = (_, exchange) => QuietThenRespond(quietPeriod, 3, exchange.CancellationToken),
             };
             executor.TopicTokenMap["testId"] = testId;
             await executor.StartAsync();
@@ -93,12 +93,11 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
                 exchangeTimeout: TimeSpan.FromSeconds(20),
                 livenessInterval: livenessInterval);
 
-            List<StreamEntry<string>> received = await ReadAllAsync(responses.Entries);
+            List<StreamEntry<string>> received = await ReadAllAsync(responses);
             await exchange.Completion.WaitAsync(Wait);
             elapsed.Stop();
 
             Assert.True(elapsed.Elapsed >= quietPeriod - TimeSpan.FromMilliseconds(200), $"The exchange completed after only {elapsed.Elapsed}.");
-            Assert.False(exchange.HasTimedOut);
             Assert.Equal(["Response 0", "Response 1", "Response 2"], received.Select(r => r.Payload));
             for (int i = 0; i < received.Count; i++)
             {
@@ -135,10 +134,10 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
 
             await using LivenessItExecutor executor = new(new(), executorMqttClient)
             {
-                DefaultLivenessMode = LivenessMode.Automatic,
-                OnStreamingCommandReceived = (_, _, exchange) =>
+                DefaultHeartbeatMode = HeartbeatMode.Automatic,
+                OnStreamingCommandReceived = (_, exchange) =>
                 {
-                    exchange.LivenessMode = LivenessMode.ReportedProgress;
+                    exchange.HeartbeatMode = HeartbeatMode.ReportedProgress;
                     executorExchange.TrySetResult(exchange);
                     return RespondOnceReportProgressThenHang(exchange);
                 },
@@ -154,7 +153,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
                 exchangeTimeout: TimeSpan.FromSeconds(25),
                 livenessInterval: TimeSpan.FromSeconds(1));
 
-            var (received, error) = await CollectUntilFaultAsync(responses.Entries);
+            var (received, error) = await CollectUntilFaultAsync(responses);
             TimeSpan silence = error.ElapsedSinceLastEntry;
 
             Assert.Equal(["d0"], received.Select(r => r.Payload));
@@ -169,14 +168,12 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
 
             AkriMqttException invokerCompletion = await Assert.ThrowsAsync<AkriMqttException>(() => exchange.Completion.WaitAsync(Wait));
             Assert.Equal("LivenessInterval", invokerCompletion.TimeoutName);
-            Assert.True(exchange.HasTimedOut);
 
             IExchangeHandle executorSide = await executorExchange.Task.WaitAsync(Wait);
             AkriMqttException executorError = await Assert.ThrowsAsync<AkriMqttException>(() => executorSide.Completion.WaitAsync(Wait));
             Assert.Equal(AkriMqttErrorKind.Timeout, executorError.Kind);
             Assert.Equal("LivenessInterval", executorError.TimeoutName);
             Assert.True(executorError.IsRemote);
-            Assert.True(executorSide.HasTimedOut);
             Assert.True(executorSide.CancellationToken.IsCancellationRequested);
 
             // On the wire: exactly one progress-driven heartbeat after d:0, then the invoker's Unresponsive announcement.
@@ -201,7 +198,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
 
             await using TimeoutItExecutor executor = new(new(), executorMqttClient)
             {
-                OnStreamingCommandReceived = (_, _, exchange) =>
+                OnStreamingCommandReceived = (_, exchange) =>
                 {
                     executorExchange.TrySetResult(exchange);
                     return RespondOnceThenStall(exchange.CancellationToken);
@@ -216,7 +213,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             Stopwatch elapsed = Stopwatch.StartNew();
             var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(GetStringRequestStream(1), exchangeTimeout: TimeSpan.FromSeconds(2));
 
-            var (received, error) = await CollectUntilFaultAsync(responses.Entries);
+            var (received, error) = await CollectUntilFaultAsync(responses);
             elapsed.Stop();
 
             Assert.Equal(["d0"], received.Select(r => r.Payload));
@@ -225,7 +222,6 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             Assert.Equal(AkriMqttErrorKind.Timeout, invokerError.Kind);
             Assert.Equal("ExchangeTimeout", invokerError.TimeoutName);
             Assert.False(invokerError.IsRemote);
-            Assert.True(exchange.HasTimedOut);
             Assert.True(elapsed.Elapsed >= TimeSpan.FromMilliseconds(1500), $"The invoker timed out after only {elapsed.Elapsed}.");
 
             IExchangeHandle executorSide = await executorExchange.Task.WaitAsync(Wait);
@@ -233,7 +229,6 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             Assert.Equal(AkriMqttErrorKind.Timeout, executorError.Kind);
             Assert.Equal("ExchangeTimeout", executorError.TimeoutName);
             Assert.False(executorError.IsRemote);
-            Assert.True(executorSide.HasTimedOut);
 
             // Give any (non-conforming) post-timeout status time to cross the broker before checking that none was sent.
             await Task.Delay(TimeSpan.FromMilliseconds(500));
@@ -251,7 +246,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
 
             await using CompleteDeliveryItExecutor executor = new(new(), executorMqttClient)
             {
-                OnStreamingCommandReceived = (requests, _, exchange) => EchoUnlessEmptyRequested(requests, exchange.CancellationToken),
+                OnStreamingCommandReceived = (requests, exchange) => EchoUnlessEmptyRequested(requests, exchange.CancellationToken),
             };
             executor.TopicTokenMap["testId"] = testId;
             Assert.True(executor.RequireCompleteStream);
@@ -263,7 +258,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
 
             // (a) A multi-entry exchange completes under strict completeness on both sides.
             var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(GetStringRequestStream(3), exchangeTimeout: TimeSpan.FromSeconds(20));
-            List<StreamEntry<string>> received = await ReadAllAsync(responses.Entries);
+            List<StreamEntry<string>> received = await ReadAllAsync(responses);
             await exchange.Completion.WaitAsync(Wait);
 
             Assert.Equal(["echo Message 0", "echo Message 1", "echo Message 2"], received.Select(r => r.Payload));
@@ -274,7 +269,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             var (emptyResponses, emptyExchange) = await invoker.InvokeStreamingCommandAsync(
                 GetSingleRequest(EmptyResponseRequest),
                 exchangeTimeout: TimeSpan.FromSeconds(20));
-            List<StreamEntry<string>> emptyReceived = await ReadAllAsync(emptyResponses.Entries);
+            List<StreamEntry<string>> emptyReceived = await ReadAllAsync(emptyResponses);
             await emptyExchange.Completion.WaitAsync(Wait);
 
             Assert.Empty(emptyReceived);
@@ -287,7 +282,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
 
             AkriMqttException executorConfigError = Assert.Throws<AkriMqttException>(() => new CompleteDeliveryItExecutor(new(), executorMqttClient)
             {
-                OnStreamingCommandReceived = (_, _, _) => throw new InvalidOperationException("never invoked"),
+                OnStreamingCommandReceived = (_, _) => throw new InvalidOperationException("never invoked"),
                 RequireCompleteStream = false,
             });
             Assert.Equal(AkriMqttErrorKind.ConfigurationInvalid, executorConfigError.Kind);
@@ -313,13 +308,13 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
 
             await using StrictFailoverItExecutor executor1 = new(new(), executor1MqttClient)
             {
-                OnStreamingCommandReceived = (requests, _, exchange) => TakeFirstRequestThenStall(requests, executor1FirstRequest, exchange.CancellationToken),
+                OnStreamingCommandReceived = (requests, exchange) => TakeFirstRequestThenStall(requests, executor1FirstRequest, exchange.CancellationToken),
             };
             executor1.TopicTokenMap["testId"] = testId;
 
             await using StrictFailoverItExecutor executor2 = new(new(), executor2MqttClient)
             {
-                OnStreamingCommandReceived = (_, _, _) =>
+                OnStreamingCommandReceived = (_, _) =>
                 {
                     Interlocked.Increment(ref executor2Invocations);
                     return GetStringResponseStream(1);
@@ -343,7 +338,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             await executor2.StartAsync();
             releaseSecondRequest.TrySetResult();
 
-            var (received, error) = await CollectUntilFaultAsync(responses.Entries);
+            var (received, error) = await CollectUntilFaultAsync(responses);
 
             Assert.Empty(received);
             StreamIncompleteException incomplete = Assert.IsType<StreamIncompleteException>(error.Exception);
@@ -380,14 +375,14 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
 
             await using PermissiveFailoverItExecutor executor1 = new(new(), executor1MqttClient)
             {
-                OnStreamingCommandReceived = (requests, _, exchange) => DrainRequestsThenStall(requests, executor1RequestStreamClosed, exchange.CancellationToken),
+                OnStreamingCommandReceived = (requests, exchange) => DrainRequestsThenStall(requests, executor1RequestStreamClosed, exchange.CancellationToken),
             };
             executor1.TopicTokenMap["testId"] = testId;
             Assert.False(executor1.RequireCompleteStream);
 
             await using PermissiveFailoverItExecutor executor2 = new(new(), executor2MqttClient)
             {
-                OnStreamingCommandReceived = (_, _, _) =>
+                OnStreamingCommandReceived = (_, _) =>
                 {
                     Interlocked.Increment(ref executor2Invocations);
                     return GetStringResponseStream(1);
@@ -414,7 +409,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             await executor2.StartAsync();
             Stopwatch sinceReplacement = Stopwatch.StartNew();
 
-            var (received, error) = await CollectUntilFaultAsync(responses.Entries);
+            var (received, error) = await CollectUntilFaultAsync(responses);
             sinceReplacement.Stop();
 
             Assert.Empty(received);
@@ -547,7 +542,7 @@ namespace Azure.Iot.Operations.Protocol.IntegrationTests
             }
         }
 
-        private static async IAsyncEnumerable<StreamEntry<string>> RespondOnceReportProgressThenHang(IExchangeHandle exchange)
+        private static async IAsyncEnumerable<StreamEntry<string>> RespondOnceReportProgressThenHang(IExecutorExchangeHandle exchange)
         {
             yield return new("d0");
             await Task.Delay(TimeSpan.FromMilliseconds(800), exchange.CancellationToken);

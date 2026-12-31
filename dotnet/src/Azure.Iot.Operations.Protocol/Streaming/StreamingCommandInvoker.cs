@@ -31,6 +31,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         private readonly Dictionary<Guid, ExchangeHandle<TResp, TReq>> _exchanges = [];
         private readonly bool _requireCompleteStream;
         private int _streamBufferLimit = 1000;
+        private TimeSpan _defaultExchangeTimeout = StreamHeaderCodec.DefaultExchangeTimeout;
         private bool _attached;
         private bool _disposed;
 
@@ -89,6 +90,16 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         public string? ResponseTopicPattern { get; set; }
 
         /// <summary>
+        /// The exchange timeout of a call that sets none. Rounded up to whole seconds; 10 seconds by default,
+        /// at most 4,294,967 seconds.
+        /// </summary>
+        public TimeSpan DefaultExchangeTimeout
+        {
+            get => _defaultExchangeTimeout;
+            set => _defaultExchangeTimeout = StreamHeaderCodec.ValidDuration(value, nameof(DefaultExchangeTimeout), _commandName);
+        }
+
+        /// <summary>
         /// The most responses held until the caller takes them; one more ends the exchange with <c>Overflow</c>. At least 1.
         /// </summary>
         public int StreamBufferLimit
@@ -98,7 +109,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         }
 
         /// <summary>
-        /// Strict completeness for the response stream: a lost response, or a missing tail before the end, ends the exchange
+        /// The completeness check for the response stream: a lost response, or a missing tail before the end, ends the exchange
         /// with <c>Incomplete</c>. Always true, and cannot be set to false, for a command marked
         /// <see cref="CompleteDeliveryAttribute"/>.
         /// </summary>
@@ -124,18 +135,19 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         /// </summary>
         /// <param name="requests">The request entries, possibly none. The request stream ends when they complete, and fails when they throw.</param>
         /// <param name="additionalTopicTokenMap">Topic token replacements for this call, taking precedence over <see cref="TopicTokenMap"/>.</param>
-        /// <param name="exchangeTimeout">The total time the exchange may take, rounded up to whole seconds; 10 seconds by default, at most 4,294,967 seconds.</param>
+        /// <param name="exchangeTimeout">The total time the exchange may take, rounded up to whole seconds, at most 4,294,967 seconds; <see cref="DefaultExchangeTimeout"/> by default.</param>
         /// <param name="livenessInterval">Enables liveness: each side sends a heartbeat when it has sent nothing for this interval, and the exchange ends if the executor is silent for 3 times it. Rounded up to whole seconds, at most 4,294,967 seconds; off by default.</param>
-        /// <param name="correlationId">The exchange's correlation ID; a new one by default.</param>
         /// <param name="cancellationToken">Cancels the call until it returns. Afterwards, cancel the exchange through its handle.</param>
-        /// <returns>The response stream and the exchange handle.</returns>
-        /// <exception cref="NoAvailableStreamingExecutorException">No executor is subscribed to the command topic.</exception>
-        public async Task<(IResponseStream<StreamEntry<TResp>> Responses, IExchangeHandle Exchange)> InvokeStreamingCommandAsync(
+        /// <returns>
+        /// The response entries, in the order they arrived, and the exchange handle. Enumerate the entries once: they end when the
+        /// executor ends its stream, or with the error that ended the exchange, after the entries that arrived before it.
+        /// </returns>
+        /// <exception cref="NoAvailableStreamingExecutorException">No executor is subscribed to the request topic.</exception>
+        public async Task<(IAsyncEnumerable<StreamEntry<TResp>> Responses, IExchangeHandle Exchange)> InvokeStreamingCommandAsync(
             IAsyncEnumerable<StreamEntry<TReq>> requests,
             Dictionary<string, string>? additionalTopicTokenMap = null,
             TimeSpan? exchangeTimeout = default,
             TimeSpan? livenessInterval = default,
-            Guid? correlationId = default,
             CancellationToken cancellationToken = default)
         {
             if (cancellationToken.IsCancellationRequested)
@@ -150,7 +162,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
 
             (TimeSpan timeout, TimeSpan? liveness) = Durations(exchangeTimeout, livenessInterval);
-            Guid id = correlationId ?? Guid.NewGuid();
             Dictionary<string, string> tokens = new(TopicTokenMap);
 
             // The response subscription keeps every token the invoker has a default for, so it is never wider than the invoker's
@@ -183,24 +194,12 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 throw StreamingErrors.Canceled(isRemote: false);
             }
 
-            ExchangeHandle<TResp, TReq> exchange;
+            ExchangeMetadata metadata = new(Guid.NewGuid(), _mqttClient.ClientId, tokens, _mqttClient.ClientId);
+            ExchangeHandle<TResp, TReq> exchange = new(this, metadata, RequireCompleteStream, StreamBufferLimit, timeout, liveness, HeartbeatMode.Automatic, requestTopic, responseTopic);
             lock (_lock)
             {
                 ObjectDisposedException.ThrowIf(_disposed, this);
-                if (_exchanges.ContainsKey(id))
-                {
-                    throw new AkriMqttException($"Command '{_commandName}' invocation failed due to duplicate request with same correlationId")
-                    {
-                        Kind = AkriMqttErrorKind.StateInvalid,
-                        IsShallow = true,
-                        IsRemote = false,
-                        CommandName = _commandName,
-                        CorrelationId = id,
-                    };
-                }
-
-                exchange = new(this, id, RequireCompleteStream, StreamBufferLimit, timeout, liveness, LivenessMode.Automatic, requestTopic, responseTopic);
-                _exchanges[id] = exchange;
+                _exchanges[metadata.CorrelationId] = exchange;
             }
 
             exchange.Start();
@@ -221,7 +220,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
                 // The invocation fails before an exchange is returned, and leaves nothing behind.
                 exchange.Abort();
-                ((IExchangeOwner)this).Forget(id, exchange);
+                ((IExchangeOwner)this).Forget(metadata.CorrelationId, exchange);
                 if (cancellationToken.IsCancellationRequested)
                 {
                     throw StreamingErrors.Canceled(isRemote: false);
@@ -231,11 +230,11 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
 
             exchange.Produce(() => requests);
-            return (exchange, exchange);
+            return (exchange.Entries, exchange);
         }
 
         /// <summary>
-        /// The single-request shortcut: sends one request and returns the response payloads. Strict completeness applies as for
+        /// The single-request shortcut: sends one request and returns the response payloads. The completeness check applies as for
         /// <see cref="InvokeStreamingCommandAsync"/>. Ending the enumeration early cancels the exchange without waiting for the
         /// executor's answer. Arguments are checked when it is called; the exchange starts when the enumeration does.
         /// </summary>
@@ -269,7 +268,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         /// the final batch, which ends the request stream too. Ending the enumeration early cancels the exchange without waiting
         /// for the executor's answer. Arguments are checked when it is called; the exchange starts when the enumeration does.
         /// </summary>
-        /// <param name="batchRequestFactory">Creates the request for a batch from its index, starting at 0, and the batch size.</param>
+        /// <param name="createRequest">Creates the request for a batch from its index, starting at 0, and the batch size.</param>
         /// <param name="batchSize">The most responses per batch; at least 1 and at most <see cref="StreamBufferLimit"/>.</param>
         /// <param name="additionalTopicTokenMap">Topic token replacements for this call, taking precedence over <see cref="TopicTokenMap"/>.</param>
         /// <param name="exchangeTimeout">The total time the exchange may take, as for <see cref="InvokeStreamingCommandAsync"/>.</param>
@@ -277,7 +276,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         /// <param name="cancellationToken">Cancels the exchange and ends the enumeration with a cancellation error.</param>
         /// <returns>The response payloads.</returns>
         public IAsyncEnumerable<TResp> ExecuteStreamingBatchedAsync(
-            Func<int, int, TReq> batchRequestFactory,
+            Func<int, int, TReq> createRequest,
             int batchSize,
             Dictionary<string, string>? additionalTopicTokenMap = null,
             TimeSpan? exchangeTimeout = default,
@@ -285,9 +284,9 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             CancellationToken cancellationToken = default)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            if (batchRequestFactory == null)
+            if (createRequest == null)
             {
-                throw AkriMqttException.GetArgumentInvalidException(_commandName, nameof(batchRequestFactory), null);
+                throw AkriMqttException.GetArgumentInvalidException(_commandName, nameof(createRequest), null);
             }
 
             if (batchSize < 1 || batchSize > StreamBufferLimit)
@@ -296,7 +295,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
 
             _ = Durations(exchangeTimeout, livenessInterval);
-            return ExecuteAsync(batchRequestFactory, batchSize, Channel.CreateUnbounded<int>(), additionalTopicTokenMap, exchangeTimeout, livenessInterval, cancellationToken);
+            return ExecuteAsync(createRequest, batchSize, Channel.CreateUnbounded<int>(), additionalTopicTokenMap, exchangeTimeout, livenessInterval, cancellationToken);
         }
 
         /// <summary>
@@ -403,25 +402,17 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
         }
 
-        // The exchange timeout, 10 s by default, and the liveness interval, off by default, each a whole number of seconds.
+        // The exchange timeout and the liveness interval, off by default, each a whole number of seconds.
         private (TimeSpan Timeout, TimeSpan? Liveness) Durations(TimeSpan? exchangeTimeout, TimeSpan? livenessInterval)
         {
             return (
-                WholeSeconds(exchangeTimeout ?? StreamHeaderCodec.DefaultExchangeTimeout, nameof(exchangeTimeout)),
-                livenessInterval is TimeSpan interval ? WholeSeconds(interval, nameof(livenessInterval)) : null);
-        }
-
-        private TimeSpan WholeSeconds(TimeSpan duration, string name)
-        {
-            // Checked before rounding, which overflows for TimeSpan.MaxValue; the limit is whole seconds, so the result is the same.
-            return duration > TimeSpan.Zero && duration <= StreamHeaderCodec.MaxDuration
-                ? TimeSpan.FromSeconds(Math.Ceiling(duration.TotalSeconds))
-                : throw AkriMqttException.GetArgumentInvalidException(_commandName, name, duration, $"{name} must be positive and at most {StreamHeaderCodec.MaxDuration.TotalSeconds} seconds");
+                StreamHeaderCodec.ValidDuration(exchangeTimeout ?? DefaultExchangeTimeout, nameof(exchangeTimeout), _commandName),
+                livenessInterval is TimeSpan interval ? StreamHeaderCodec.ValidDuration(interval, nameof(livenessInterval), _commandName) : null);
         }
 
         // Both shortcuts: batches is null for a single request.
         private async IAsyncEnumerable<TResp> ExecuteAsync(
-            Func<int, int, TReq> batchRequestFactory,
+            Func<int, int, TReq> createRequest,
             int batchSize,
             Channel<int>? batches,
             Dictionary<string, string>? additionalTopicTokenMap,
@@ -430,11 +421,11 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
             var (responses, exchange) = await InvokeStreamingCommandAsync(
-                Batches(batchRequestFactory, batchSize, batches?.Reader, CancellationToken.None), additionalTopicTokenMap, exchangeTimeout, livenessInterval, cancellationToken: cancellationToken).ConfigureAwait(false);
+                Batches(createRequest, batchSize, batches?.Reader, CancellationToken.None), additionalTopicTokenMap, exchangeTimeout, livenessInterval, cancellationToken).ConfigureAwait(false);
             bool finished = false;
             try
             {
-                IAsyncEnumerator<StreamEntry<TResp>> entries = responses.Entries.GetAsyncEnumerator(cancellationToken);
+                IAsyncEnumerator<StreamEntry<TResp>> entries = responses.GetAsyncEnumerator(cancellationToken);
                 await using ConfiguredAsyncDisposable disposeEntries = entries.ConfigureAwait(false);
                 for (int taken = 1; await NextAsync(entries, cancellationToken).ConfigureAwait(false); taken++)
                 {
@@ -462,17 +453,17 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         }
 
         private static async IAsyncEnumerable<StreamEntry<TReq>> Batches(
-            Func<int, int, TReq> batchRequestFactory,
+            Func<int, int, TReq> createRequest,
             int batchSize,
             ChannelReader<int>? batches,
             [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
-            yield return new(batchRequestFactory(0, batchSize));
+            yield return new(createRequest(0, batchSize));
             if (batches != null)
             {
                 await foreach (int batch in batches.ReadAllAsync(cancellationToken).ConfigureAwait(false))
                 {
-                    yield return new(batchRequestFactory(batch, batchSize));
+                    yield return new(createRequest(batch, batchSize));
                 }
             }
         }

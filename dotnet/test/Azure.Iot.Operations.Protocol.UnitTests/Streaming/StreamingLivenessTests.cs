@@ -25,11 +25,11 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             ManualTimeProvider time = new();
             WireTap tap = await WireTap.CreateAsync(broker, "#");
             TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            TaskCompletionSource<IExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource<IExecutorExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
             await using Executor executor = new(new(), await broker.ConnectClientAsync("executor"))
             {
                 TimeProvider = time,
-                OnStreamingCommandReceived = (_, _, exchange) =>
+                OnStreamingCommandReceived = (_, exchange) =>
                 {
                     executorExchange.TrySetResult(exchange);
                     return EndAfter(release.Task);
@@ -91,8 +91,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
 
             AkriMqttException error = await FaultOf(exchange.Completion);
             Assert.Equal((AkriMqttErrorKind.Timeout, TimeSpan.FromSeconds(1), false), (error.Kind, error.TimeoutValue, error.IsRemote));
-            Assert.True(exchange.HasTimedOut);
-            Assert.Equal(AkriMqttErrorKind.Timeout, (await ReadUntilErrorAsync(responses.Entries).WaitAsync(Wait)).Error.Kind);
+            Assert.Equal(AkriMqttErrorKind.Timeout, (await ReadUntilErrorAsync(responses).WaitAsync(Wait)).Error.Kind);
             await WaitForAsync(() => fakeExecutor.Messages.Count == 6);
             Assert.Equal(["c:0:first:60:1", "d:0", "d:1", "c:2:alive", "c:2:alive", "s:0"], fakeExecutor.Streams(Topic));
             Assert.Equal("408", Property(fakeExecutor.Messages[5], AkriSystemProperties.Status));
@@ -107,11 +106,11 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             ManualTimeProvider time = new();
             WireTap fakeInvoker = await WireTap.CreateAsync(broker, TapResponses);
             TaskCompletionSource respond = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            TaskCompletionSource<IExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource<IExecutorExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
             await using Executor executor = new(new(), await broker.ConnectClientAsync("executor"))
             {
                 TimeProvider = time,
-                OnStreamingCommandReceived = (_, _, exchange) =>
+                OnStreamingCommandReceived = (_, exchange) =>
                 {
                     executorExchange.TrySetResult(exchange);
                     return RespondThenWait(respond.Task);
@@ -119,7 +118,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             };
             await executor.StartAsync();
             await fakeInvoker.PublishRequestAsync(Guid.NewGuid(), "c:0:first:60:1");
-            IExchangeHandle exchange = await executorExchange.Task.WaitAsync(Wait);
+            IExecutorExchangeHandle exchange = await executorExchange.Task.WaitAsync(Wait);
             time.Advance(Half);
             respond.TrySetResult();
             await WaitForAsync(() => fakeInvoker.Messages.Count == 1);
@@ -130,7 +129,6 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
 
             AkriMqttException error = await FaultOf(exchange.Completion);
             Assert.Equal(AkriMqttErrorKind.Timeout, error.Kind);
-            Assert.True(exchange.HasTimedOut);
             Assert.True(exchange.CancellationToken.IsCancellationRequested);
             await WaitForAsync(() => fakeInvoker.Messages.Count == 4);
             Assert.Equal(["d:0", "c:1:alive", "c:1:alive", "s:0"], fakeInvoker.Streams(TapResponses));
@@ -145,12 +143,12 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             InMemoryMqttBroker broker = new();
             ManualTimeProvider time = new();
             WireTap fakeInvoker = await WireTap.CreateAsync(broker, TapResponses);
-            TaskCompletionSource<IExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource<IExecutorExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
             await using Executor executor = new(new(), await broker.ConnectClientAsync("executor"))
             {
                 TimeProvider = time,
-                DefaultLivenessMode = LivenessMode.ReportedProgress,
-                OnStreamingCommandReceived = (_, _, exchange) =>
+                DefaultHeartbeatMode = HeartbeatMode.ReportedProgress,
+                OnStreamingCommandReceived = (_, exchange) =>
                 {
                     executorExchange.TrySetResult(exchange);
                     return EndAfter(Task.Delay(Timeout.Infinite, exchange.CancellationToken));
@@ -159,8 +157,8 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             await executor.StartAsync();
             Guid correlationId = Guid.NewGuid();
             await fakeInvoker.PublishRequestAsync(correlationId, "c:0:first:60:2");
-            IExchangeHandle exchange = await executorExchange.Task.WaitAsync(Wait);
-            Assert.Equal(LivenessMode.ReportedProgress, exchange.LivenessMode);
+            IExecutorExchangeHandle exchange = await executorExchange.Task.WaitAsync(Wait);
+            Assert.Equal(HeartbeatMode.ReportedProgress, exchange.HeartbeatMode);
 
             time.Advance(TimeSpan.FromSeconds(2));
             await broker.WaitForIdleAsync();
@@ -180,7 +178,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             time.Advance(TimeSpan.FromSeconds(2));
             await broker.WaitForIdleAsync();
             Assert.Equal(2, fakeInvoker.Messages.Count);
-            exchange.LivenessMode = LivenessMode.Automatic;
+            exchange.HeartbeatMode = HeartbeatMode.Automatic;
             await WaitForAsync(() => fakeInvoker.Messages.Count == 3);
 
             Assert.Equal(["c:0:alive", "c:0:alive", "c:0:alive"], fakeInvoker.Streams(TapResponses));
@@ -197,8 +195,8 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             await using Executor executor = new(new(), await broker.ConnectClientAsync("executor"))
             {
                 TimeProvider = time,
-                DefaultLivenessMode = LivenessMode.ReportedProgress,
-                OnStreamingCommandReceived = (_, _, _) => Responses(),
+                DefaultHeartbeatMode = HeartbeatMode.ReportedProgress,
+                OnStreamingCommandReceived = (_, _) => Responses(),
             };
             await executor.StartAsync();
             await fakeInvoker.PublishRequestAsync(Guid.NewGuid(), "c:0:first:60:1");
@@ -219,11 +217,11 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             InMemoryMqttBroker broker = new();
             ManualTimeProvider time = new();
             WireTap fakeInvoker = await WireTap.CreateAsync(broker, TapResponses);
-            TaskCompletionSource<IExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource<IExecutorExchangeHandle> executorExchange = new(TaskCreationOptions.RunContinuationsAsynchronously);
             await using Executor executor = new(new(), await broker.ConnectClientAsync("executor"))
             {
                 TimeProvider = time,
-                OnStreamingCommandReceived = (_, _, exchange) =>
+                OnStreamingCommandReceived = (_, exchange) =>
                 {
                     executorExchange.TrySetResult(exchange);
                     return EndAfter(Task.Delay(Timeout.Infinite, exchange.CancellationToken));
@@ -231,7 +229,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             };
             await executor.StartAsync();
             await fakeInvoker.PublishRequestAsync(Guid.NewGuid(), "c:0:first:60:1");
-            IExchangeHandle exchange = await executorExchange.Task.WaitAsync(Wait);
+            IExecutorExchangeHandle exchange = await executorExchange.Task.WaitAsync(Wait);
             time.Advance(Half);
             Task cancel = exchange.CancelAsync(new() { ["reason"] = "stop" });
             await WaitForAsync(() => fakeInvoker.Messages.Count == 1);
@@ -243,8 +241,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             time.Advance(Half);
 
             await cancel.WaitAsync(Wait);
-            Assert.True(exchange.IsCanceled);
-            Assert.False(exchange.HasTimedOut);
+            Assert.True(exchange.Completion.IsCanceled);
             await broker.WaitForIdleAsync();
             Assert.Equal(3, fakeInvoker.Messages.Count);
             Assert.All(fakeInvoker.Messages, m => Assert.Equal(("499", "stop"), (Property(m, AkriSystemProperties.Status), Property(m, "reason"))));
@@ -257,7 +254,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         {
             InMemoryMqttBroker broker = new();
             WireTap fakeInvoker = await WireTap.CreateAsync(broker, TapResponses);
-            await using StrictExecutor executor = new(new(), await broker.ConnectClientAsync("executor")) { OnStreamingCommandReceived = (requests, _, _) => Echo(requests) };
+            await using StrictExecutor executor = new(new(), await broker.ConnectClientAsync("executor")) { OnStreamingCommandReceived = (requests, _) => Echo(requests) };
             await executor.StartAsync();
             Guid correlationId = Guid.NewGuid();
 
@@ -280,7 +277,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             InMemoryMqttBroker broker = new();
             ManualTimeProvider time = new();
             WireTap fakeInvoker = await WireTap.CreateAsync(broker, TapResponses);
-            await using Executor executor = new(new(), await broker.ConnectClientAsync("executor")) { TimeProvider = time, OnStreamingCommandReceived = (requests, _, _) => Echo(requests) };
+            await using Executor executor = new(new(), await broker.ConnectClientAsync("executor")) { TimeProvider = time, OnStreamingCommandReceived = (requests, _) => Echo(requests) };
             await executor.StartAsync();
             Guid completed = Guid.NewGuid();
 
@@ -299,7 +296,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         public async Task LivenessSettingsAreValidated()
         {
             InMemoryMqttBroker broker = new();
-            await using Executor executor = new(new(), await broker.ConnectClientAsync("executor")) { OnStreamingCommandReceived = (requests, _, _) => Echo(requests) };
+            await using Executor executor = new(new(), await broker.ConnectClientAsync("executor")) { OnStreamingCommandReceived = (requests, _) => Echo(requests) };
             await executor.StartAsync();
             await using Invoker invoker = new(new(), await broker.ConnectClientAsync("invoker"));
 
@@ -310,9 +307,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
             }
 
             var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(Requests("a"), livenessInterval: TimeSpan.FromSeconds(4_294_967));
-            Assert.Equal(LivenessMode.Automatic, exchange.LivenessMode);
-            Assert.Equal(AkriMqttErrorKind.ConfigurationInvalid, Assert.Throws<AkriMqttException>(() => exchange.LivenessMode = LivenessMode.ReportedProgress).Kind);
-            await ReadAllAsync(responses.Entries).WaitAsync(Wait);
+            await ReadAllAsync(responses).WaitAsync(Wait);
             await exchange.Completion.WaitAsync(Wait);
         }
 
@@ -324,7 +319,7 @@ namespace Azure.Iot.Operations.Protocol.UnitTests.Streaming
         {
             InMemoryMqttBroker broker = new();
             WireTap fakeInvoker = await WireTap.CreateAsync(broker, TapResponses);
-            await using Executor executor = new(new(), await broker.ConnectClientAsync("executor")) { OnStreamingCommandReceived = (requests, _, _) => Echo(requests) };
+            await using Executor executor = new(new(), await broker.ConnectClientAsync("executor")) { OnStreamingCommandReceived = (requests, _) => Echo(requests) };
             await executor.StartAsync();
             Guid correlationId = Guid.NewGuid();
 

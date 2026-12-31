@@ -25,6 +25,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         private readonly Dictionary<Guid, ExchangeHandle<TReq, TResp>> _exchanges = [];
         private readonly bool _requireCompleteStream;
         private int _streamBufferLimit = 1000;
+        private TimeSpan _defaultExchangeTimeout = StreamHeaderCodec.DefaultExchangeTimeout;
 
         // Exchanges whose handler runs; guarded by _lock.
         private int _running;
@@ -58,14 +59,12 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         }
 
         /// <summary>
-        /// Called once per exchange, when it begins, with the request stream, its metadata and
-        /// the exchange handle. Returns the response stream: the SDK sends its entries, then ends it when the stream completes, or
+        /// Called once per exchange, when it begins, with the request stream and the exchange handle. Returns the response stream: the SDK sends its entries, then ends it when the stream completes, or
         /// fails it when the stream or the handler throws.
         /// </summary>
         public required Func<
             IAsyncEnumerable<StreamEntry<TReq>>,
-            RequestStreamMetadata,
-            IExchangeHandle,
+            IExecutorExchangeHandle,
             IAsyncEnumerable<StreamEntry<TResp>>> OnStreamingCommandReceived { get; set; }
 
         /// <summary>
@@ -104,10 +103,20 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         }
 
         /// <summary>
-        /// What keeps each exchange's heartbeats going when its invoker enabled liveness; a handler may override it per exchange
-        /// through <see cref="IExchangeHandle.LivenessMode"/>.
+        /// How long this executor remembers an exchange it answered but did not start, and how long that answer is valid. Rounded up to whole seconds; 10 seconds by default,
+        /// at most 4,294,967 seconds.
         /// </summary>
-        public LivenessMode DefaultLivenessMode { get; set; } = LivenessMode.Automatic;
+        public TimeSpan DefaultExchangeTimeout
+        {
+            get => _defaultExchangeTimeout;
+            set => _defaultExchangeTimeout = StreamHeaderCodec.ValidDuration(value, nameof(DefaultExchangeTimeout), _commandName);
+        }
+
+        /// <summary>
+        /// What keeps each exchange's heartbeats going when its invoker enabled liveness; a handler may override it per exchange
+        /// through <see cref="IExecutorExchangeHandle.HeartbeatMode"/>.
+        /// </summary>
+        public HeartbeatMode DefaultHeartbeatMode { get; set; } = HeartbeatMode.Automatic;
 
         /// <summary>
         /// The most exchanges this executor runs at once; one more is answered with <c>Busy</c> (503), which
@@ -116,7 +125,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         public int? MaxConcurrentExchanges { get; set; }
 
         /// <summary>
-        /// Strict completeness for the request stream: a lost request, or a missing tail before the end, ends the exchange
+        /// The completeness check for the request stream: a lost request, or a missing tail before the end, ends the exchange
         /// with <c>Incomplete</c>. Always true, and cannot be set to false, for a command marked
         /// <see cref="CompleteDeliveryAttribute"/>.
         /// </summary>
@@ -138,7 +147,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         HybridLogicalClock IExchangeOwner.Clock => _applicationContext.ApplicationHlc;
 
         /// <summary>
-        /// Subscribes to the command topic and begins accepting exchanges.
+        /// Subscribes to the request topic and begins accepting exchanges.
         /// </summary>
         /// <param name="cancellationToken">Cancellation token.</param>
         public async Task StartAsync(CancellationToken cancellationToken = default)
@@ -180,7 +189,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         }
 
         /// <summary>
-        /// Unsubscribes from the command topic. Exchanges already running continue.
+        /// Unsubscribes from the request topic. Exchanges already running continue.
         /// </summary>
         /// <param name="cancellationToken">Cancellation token.</param>
         public async Task StopAsync(CancellationToken cancellationToken = default)
@@ -317,7 +326,12 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             // Begin decides on a handle no one else can reach yet, so it, and the end of the exchange it may cause, run outside the
             // lock. The receive callback takes one message at a time: no other one registers this correlation meanwhile, and the
             // running count can only fall.
-            exchange = new(this, packet.CorrelationId, RequireCompleteStream, StreamBufferLimit, Received(packet.Timeout) ?? StreamHeaderCodec.DefaultExchangeTimeout, Received(packet.Liveness), DefaultLivenessMode, packet.ResponseTopic, null);
+            ExchangeMetadata metadata = new(
+                packet.CorrelationId,
+                StreamHeaderCodec.Property(message, AkriSystemProperties.SourceId),
+                MqttTopicProcessor.GetReplacementMap(FullTopicPattern, message.Topic),
+                StreamHeaderCodec.Property(message, StreamHeaderCodec.Partition));
+            exchange = new(this, metadata, RequireCompleteStream, StreamBufferLimit, Received(packet.Timeout) ?? DefaultExchangeTimeout, Received(packet.Liveness), DefaultHeartbeatMode, packet.ResponseTopic, null);
             Decision begun = exchange.Begin(packet, atCapacity);
             if (begun == default)
             {
@@ -343,9 +357,8 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             exchange.Start();
             if (begun.Effect == Effect.Begin)
             {
-                RequestStreamMetadata metadata = new(message, packet.CorrelationId, FullTopicPattern);
                 ExchangeHandle<TReq, TResp> started = exchange;
-                started.Produce(() => OnStreamingCommandReceived(started.Entries, metadata, started));
+                started.Produce(() => OnStreamingCommandReceived(started.Entries, started));
             }
 
             exchange.Apply(packet, begun);

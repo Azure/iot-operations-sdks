@@ -29,14 +29,13 @@ namespace Azure.Iot.Operations.Protocol.Streaming
     // One exchange on one side, from its first message until its tombstone is forgotten. It consumes TIn payloads and produces TOut
     // payloads. The state machine decides; this class does the I/O those decisions call for.
 #pragma warning disable CA1001 // Types that own disposable fields should be disposable. Reason: the application may read CancellationToken after the exchange is forgotten, and none of these fields holds unmanaged resources once the exchange timeout has passed.
-    internal sealed class ExchangeHandle<TIn, TOut> : IExchangeHandle, IResponseStream<StreamEntry<TIn>>
+    internal sealed class ExchangeHandle<TIn, TOut> : IExecutorExchangeHandle
 #pragma warning restore CA1001
         where TIn : class
         where TOut : class
     {
         private readonly object _lock = new();
         private readonly IExchangeOwner _owner;
-        private readonly Guid _correlationId;
         private readonly byte[] _correlationData;
         private readonly Guid _producerId = Guid.NewGuid();
         private readonly TimeSpan _exchangeTimeout;
@@ -55,7 +54,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         private long _started;
         private string? _publishTopic;
         private uint _sent;
-        private LivenessMode _livenessMode;
+        private HeartbeatMode _heartbeatMode;
         private ITimer? _heartbeatTimer;
         private ITimer? _silenceTimer;
         private bool _progressReported;
@@ -64,36 +63,36 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
         internal ExchangeHandle(
             IExchangeOwner owner,
-            Guid correlationId,
+            ExchangeMetadata metadata,
             bool strict,
             int bufferLimit,
             TimeSpan exchangeTimeout,
             TimeSpan? livenessInterval,
-            LivenessMode livenessMode,
+            HeartbeatMode heartbeatMode,
             string? publishTopic,
             string? responseTopic)
         {
             _owner = owner;
-            _correlationId = correlationId;
-            _correlationData = correlationId.ToByteArray();
+            Metadata = metadata;
+            _correlationData = metadata.CorrelationId.ToByteArray();
             _exchangeTimeout = exchangeTimeout;
             _livenessInterval = livenessInterval;
-            _livenessMode = livenessMode;
+            _heartbeatMode = heartbeatMode;
             _publishTopic = publishTopic;
             ResponseTopic = responseTopic;
             _machine = new ExchangeStateMachine(strict, OnEnded);
             _consumed = Channel.CreateBounded<StreamEntry<TIn>>(bufferLimit);
         }
 
+        public ExchangeMetadata Metadata { get; }
+
         public Task Completion => _machine.Completion;
 
         public CancellationToken CancellationToken => _canceled.Token;
 
-        public bool IsCanceled => _machine.IsCanceled;
+        public Dictionary<string, string>? CancellationReason => _machine.PeerCancelProperties;
 
-        public bool HasTimedOut => _machine.HasTimedOut;
-
-        public IAsyncEnumerable<StreamEntry<TIn>> Entries => _consumed.Reader.ReadAllAsync();
+        internal IAsyncEnumerable<StreamEntry<TIn>> Entries => _consumed.Reader.ReadAllAsync();
 
         // Invoker only: the topic its responses arrive on, carried on every request-direction message so the executor knows where
         // to reply.
@@ -101,8 +100,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming
 
         // What ended the exchange, unless it completed.
         internal AkriMqttException? Error => _machine.Error;
-
-        public Dictionary<string, string>? GetCancellationRequestUserProperties() => _machine.PeerCancelProperties;
 
         public async Task CancelAsync(Dictionary<string, string>? userProperties = null, CancellationToken cancellationToken = default)
         {
@@ -116,28 +113,23 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             cancellationToken.ThrowIfCancellationRequested();
         }
 
-        public LivenessMode LivenessMode
+        public HeartbeatMode HeartbeatMode
         {
             get
             {
                 lock (_lock)
                 {
-                    return _livenessMode;
+                    return _heartbeatMode;
                 }
             }
 
             set
             {
-                if (ResponseTopic != null)
-                {
-                    throw AkriMqttException.GetConfigurationInvalidException(nameof(LivenessMode), value, "An invoker always sends its heartbeats automatically.");
-                }
-
                 bool send;
                 lock (_lock)
                 {
-                    _livenessMode = value;
-                    send = _heartbeatDue && value == LivenessMode.Automatic;
+                    _heartbeatMode = value;
+                    send = _heartbeatDue && value == HeartbeatMode.Automatic;
                     if (send)
                     {
                         _heartbeatDue = false;
@@ -270,7 +262,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                     }
                     catch (Exception ex)
                     {
-                        Trace.TraceWarning($"Disposing the produced stream of exchange {_correlationId} failed: {ex}");
+                        Trace.TraceWarning($"Disposing the produced stream of exchange {Metadata.CorrelationId} failed: {ex}");
                     }
                 }
             });
@@ -465,7 +457,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             bool send;
             lock (_lock)
             {
-                send = _livenessMode == LivenessMode.Automatic || _progressReported || _machine.NextHeartbeat().Kind != Outgoing.Alive;
+                send = _heartbeatMode == HeartbeatMode.Automatic || _progressReported || _machine.NextHeartbeat().Kind != Outgoing.Alive;
                 _heartbeatDue = !send;
             }
 
@@ -514,7 +506,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
                 _forgetTimer!.Dispose();
             }
 
-            _owner.Forget(_correlationId, this);
+            _owner.Forget(Metadata.CorrelationId, this);
         }
     }
 }

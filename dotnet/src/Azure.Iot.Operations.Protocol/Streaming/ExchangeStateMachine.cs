@@ -80,10 +80,6 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
         }
 
-        internal bool IsCanceled => State == ExchangeState.Canceled;
-
-        internal bool HasTimedOut => State == ExchangeState.TimedOut;
-
         internal bool IsTerminal => State >= ExchangeState.Completed;
 
         internal AkriMqttException? Error
@@ -120,7 +116,7 @@ namespace Azure.Iot.Operations.Protocol.Streaming
             }
         }
 
-        private ExchangeState State
+        internal ExchangeState State
         {
             get
             {

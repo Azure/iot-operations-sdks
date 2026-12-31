@@ -117,14 +117,12 @@ public partial class StreamingPocTests(ITestOutputHelper output)
 
         await using AsyncPingPongInvoker invoker = new(appContext, invokerClient);
 
-        Guid correlationId = Guid.NewGuid();
-        Log($"invoking async ping-pong: {count} ping(s), correlationId={correlationId}");
-
-        var (responses, _) = await invoker.InvokeStreamingCommandAsync(
-            AsyncPingStream(count), correlationId: correlationId);
+        var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(
+            AsyncPingStream(count));
+        Log($"invoked async ping-pong: {count} ping(s), correlationId={exchange.Metadata.CorrelationId}");
 
         List<string> received = new();
-        await foreach (StreamEntry<string> response in responses.Entries)
+        await foreach (StreamEntry<string> response in responses)
         {
             received.Add(response.Payload);
         }
@@ -140,8 +138,7 @@ public partial class StreamingPocTests(ITestOutputHelper output)
 
     private IAsyncEnumerable<StreamEntry<string>> PingPongHandler(
         IAsyncEnumerable<StreamEntry<string>> requests,
-        RequestStreamMetadata requestMetadata,
-        IExchangeHandle exchange) =>
+        IExecutorExchangeHandle exchange) =>
         PongResponses(requests);
 
     private async IAsyncEnumerable<StreamEntry<string>> PongResponses(
@@ -184,14 +181,12 @@ public partial class StreamingPocTests(ITestOutputHelper output)
         // Released once per received pong; gates the next ping so only one entry is in flight at a time.
         using SemaphoreSlim pongReceived = new(0);
 
-        Guid correlationId = Guid.NewGuid();
-        Log($"invoking sync ping-pong: {count} ping(s), correlationId={correlationId}");
-
-        var (responses, _) = await invoker.InvokeStreamingCommandAsync(
-            SyncPingStream(count, pongReceived), correlationId: correlationId);
+        var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(
+            SyncPingStream(count, pongReceived));
+        Log($"invoked sync ping-pong: {count} ping(s), correlationId={exchange.Metadata.CorrelationId}");
 
         List<string> received = new();
-        await foreach (StreamEntry<string> response in responses.Entries)
+        await foreach (StreamEntry<string> response in responses)
         {
             received.Add(response.Payload);
             pongReceived.Release();
@@ -240,14 +235,12 @@ public partial class StreamingPocTests(ITestOutputHelper output)
         int[] numbers = Enumerable.Range(0, count).Select(_ => rng.Next(0, 100)).ToArray();
         int[] expected = numbers.OrderBy(n => n).ToArray();
 
-        Guid correlationId = Guid.NewGuid();
-        Log($"invoking sort: [{string.Join(", ", numbers)}], correlationId={correlationId}");
-
-        var (responses, _) = await invoker.InvokeStreamingCommandAsync(
-            NumberStream(numbers), correlationId: correlationId);
+        var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(
+            NumberStream(numbers));
+        Log($"invoked sort: [{string.Join(", ", numbers)}], correlationId={exchange.Metadata.CorrelationId}");
 
         List<int> received = new();
-        await foreach (StreamEntry<string> response in responses.Entries)
+        await foreach (StreamEntry<string> response in responses)
         {
             received.Add(int.Parse(response.Payload));
         }
@@ -259,8 +252,7 @@ public partial class StreamingPocTests(ITestOutputHelper output)
 
     private IAsyncEnumerable<StreamEntry<string>> SortHandler(
         IAsyncEnumerable<StreamEntry<string>> requests,
-        RequestStreamMetadata requestMetadata,
-        IExchangeHandle exchange) =>
+        IExecutorExchangeHandle exchange) =>
         SortResponses(requests);
 
     private async IAsyncEnumerable<StreamEntry<string>> SortResponses(
@@ -314,16 +306,14 @@ public partial class StreamingPocTests(ITestOutputHelper output)
 
         await using FileTransferInvoker invoker = new(appContext, invokerClient);
 
-        Guid correlationId = Guid.NewGuid();
-        Log($"invoking file transfer: '{AdrRelativePath}', correlationId={correlationId}");
-
         // The file is streamed a line at a time, so the exchange budget has to cover hundreds of entries.
-        var (responses, _) = await invoker.InvokeStreamingCommandAsync(
-            FileRequestStream(AdrRelativePath), correlationId: correlationId,
+        var (responses, exchange) = await invoker.InvokeStreamingCommandAsync(
+            FileRequestStream(AdrRelativePath),
             exchangeTimeout: TimeSpan.FromMinutes(5));
+        Log($"invoked file transfer: '{AdrRelativePath}', correlationId={exchange.Metadata.CorrelationId}");
 
         List<string> received = new();
-        await foreach (StreamEntry<string> response in responses.Entries)
+        await foreach (StreamEntry<string> response in responses)
         {
             received.Add(response.Payload);
         }
@@ -350,8 +340,7 @@ public partial class StreamingPocTests(ITestOutputHelper output)
 
     private IAsyncEnumerable<StreamEntry<string>> FileTransferHandler(
         IAsyncEnumerable<StreamEntry<string>> requests,
-        RequestStreamMetadata requestMetadata,
-        IExchangeHandle exchange) =>
+        IExecutorExchangeHandle exchange) =>
         FileLineResponses(requests);
 
     private async IAsyncEnumerable<StreamEntry<string>> FileLineResponses(
@@ -431,8 +420,7 @@ public partial class StreamingPocTests(ITestOutputHelper output)
 
     private IAsyncEnumerable<StreamEntry<string>> BrowseHandler(
         IAsyncEnumerable<StreamEntry<string>> requests,
-        RequestStreamMetadata requestMetadata,
-        IExchangeHandle exchange) =>
+        IExecutorExchangeHandle exchange) =>
         BrowseResponses(requests);
 
     private async IAsyncEnumerable<StreamEntry<string>> BrowseResponses(
@@ -496,8 +484,7 @@ public partial class StreamingPocTests(ITestOutputHelper output)
 
     private IAsyncEnumerable<StreamEntry<string>> HistoricReadHandler(
         IAsyncEnumerable<StreamEntry<string>> requests,
-        RequestStreamMetadata requestMetadata,
-        IExchangeHandle exchange) =>
+        IExecutorExchangeHandle exchange) =>
         HistoricReadResponses(requests);
 
     private async IAsyncEnumerable<StreamEntry<string>> HistoricReadResponses(
@@ -557,8 +544,7 @@ public partial class StreamingPocTests(ITestOutputHelper output)
 
     private IAsyncEnumerable<StreamEntry<string>> WotTdHandler(
         IAsyncEnumerable<StreamEntry<string>> requests,
-        RequestStreamMetadata requestMetadata,
-        IExchangeHandle exchange) =>
+        IExecutorExchangeHandle exchange) =>
         WotTdResponses(requests);
 
     private async IAsyncEnumerable<StreamEntry<string>> WotTdResponses(
@@ -631,8 +617,7 @@ public partial class StreamingPocTests(ITestOutputHelper output)
 
     private IAsyncEnumerable<StreamEntry<string>> OpenUsdHandler(
         IAsyncEnumerable<StreamEntry<string>> requests,
-        RequestStreamMetadata requestMetadata,
-        IExchangeHandle exchange) =>
+        IExecutorExchangeHandle exchange) =>
         OpenUsdLayerResponses(requests);
 
     private async IAsyncEnumerable<StreamEntry<string>> OpenUsdLayerResponses(

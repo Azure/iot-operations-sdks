@@ -15,22 +15,22 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         /// <summary>
         /// The entry's position in its stream. Set by the SDK.
         /// </summary>
-        public uint Index { get; init; }
+        public uint Index { get; internal init; }
 
         /// <summary>
         /// When the producer sent the entry; null if the entry carries no time. Set by the SDK.
         /// </summary>
-        public HybridLogicalClock? Timestamp { get; init; }
+        public HybridLogicalClock? Timestamp { get; internal init; }
 
         /// <summary>
         /// The payload's content type. Set by the SDK.
         /// </summary>
-        public string? ContentType { get; init; }
+        public string? ContentType { get; internal init; }
 
         /// <summary>
         /// The payload's format. Set by the SDK.
         /// </summary>
-        public MqttPayloadFormatIndicator PayloadFormatIndicator { get; init; }
+        public MqttPayloadFormatIndicator PayloadFormatIndicator { get; internal init; }
 
         /// <summary>
         /// Application user properties sent with the entry. Names starting with <c>__</c> or <c>$</c> are reserved.

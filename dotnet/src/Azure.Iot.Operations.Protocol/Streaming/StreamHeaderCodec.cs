@@ -84,6 +84,14 @@ namespace Azure.Iot.Operations.Protocol.Streaming
         // and the timers derived from them are limited to it.
         internal static readonly TimeSpan MaxDuration = TimeSpan.FromSeconds(4_294_967);
 
+        // A configured duration, rounded up to whole seconds. Checked before rounding, which overflows for TimeSpan.MaxValue.
+        internal static TimeSpan ValidDuration(TimeSpan duration, string name, string commandName)
+        {
+            return duration > TimeSpan.Zero && duration <= MaxDuration
+                ? TimeSpan.FromSeconds(Math.Ceiling(duration.TotalSeconds))
+                : throw AkriMqttException.GetArgumentInvalidException(commandName, name, duration, $"{name} must be positive and at most {MaxDuration.TotalSeconds} seconds");
+        }
+
         internal static TimeSpan Limit(TimeSpan duration) => duration < MaxDuration ? duration : MaxDuration;
 
         private const int MajorProtocolVersion = 1;
